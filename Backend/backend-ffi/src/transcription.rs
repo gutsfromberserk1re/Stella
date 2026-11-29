@@ -1,13 +1,16 @@
-
 //! Offline Whisper transcription for a selected timeline clip.
 //!
 //! Audio is decoded in-process through the existing static FFmpeg libraries.
-//! Rubato performs sample-rate conversion; Whisper receives mono 16 kHz f32 samples.
+//! Rubato performs the only conversion FFmpeg's decode-only SDK does not ship
+//! (sample-rate conversion); Whisper receives mono 16 kHz f32 samples.
 
 use ffmpeg_next as ffmpeg;
 use rubato::{
-    Resampler, SincFixedIn, SincInterpolationParameters,
-    SincInterpolationType, WindowFunction,
+    Resampler,
+    SincFixedIn,
+    SincInterpolationParameters,
+    SincInterpolationType,
+    WindowFunction,
 };
 use serde_json::{json, Value};
 use std::{
@@ -20,7 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
+    FullParams,
+    SamplingStrategy,
+    WhisperContext,
+    WhisperContextParameters,
 };
 
 const WHISPER_RATE: u32 = 16_000;
@@ -87,22 +93,25 @@ fn sample_from_bytes(
         }
         Sample::I32(_) => {
             i32::from_ne_bytes(
-                bytes[offset..offset + 4].try_into().unwrap()
+                bytes[offset..offset + 4].try_into().unwrap(),
             ) as f32 / 2_147_483_648.0
         }
         Sample::I64(_) => {
-            (i64::from_ne_bytes(
-                bytes[offset..offset + 8].try_into().unwrap()
-            ) as f64 / 9_223_372_036_854_775_808.0) as f32
+            (
+                i64::from_ne_bytes(
+                    bytes[offset..offset + 8].try_into().unwrap(),
+                ) as f64
+                    / 9_223_372_036_854_775_808.0
+            ) as f32
         }
         Sample::F32(_) => {
             f32::from_ne_bytes(
-                bytes[offset..offset + 4].try_into().unwrap()
+                bytes[offset..offset + 4].try_into().unwrap(),
             )
         }
         Sample::F64(_) => {
             f64::from_ne_bytes(
-                bytes[offset..offset + 8].try_into().unwrap()
+                bytes[offset..offset + 8].try_into().unwrap(),
             ) as f32
         }
         Sample::None => {
@@ -178,13 +187,12 @@ fn append_frame_mono(
             }
 
             output.push(
-                (sum / channels as f32).clamp(-1.0, 1.0)
+                (sum / channels as f32).clamp(-1.0, 1.0),
             );
         }
     }
 
-    *sample_cursor = (*sample_cursor)
-        .saturating_add(count as u64);
+    *sample_cursor = (*sample_cursor).saturating_add(count as u64);
 
     Ok(())
 }
@@ -212,7 +220,8 @@ fn decode_selected_audio(
 
     if source_duration > MAX_AUDIO_SECONDS {
         return Err(
-            "Transcription is limited to 30 minutes per clip to keep memory use predictable".into()
+            "Transcription is limited to 30 minutes per clip to keep memory use predictable"
+                .into(),
         );
     }
 
@@ -221,37 +230,37 @@ fn decode_selected_audio(
     })?;
 
     let mut input = ffmpeg::format::input(path)
-        .map_err(|error| {
-            format!("Could not open selected media: {error}")
-        })?;
+        .map_err(|error| format!("Could not open selected media: {error}"))?;
 
     let (stream_index, mut decoder) = {
         let stream = input
             .streams()
             .best(ffmpeg::media::Type::Audio)
-            .ok_or_else(|| {
-                "The selected clip has no audio stream".to_owned()
-            })?;
+            .ok_or_else(|| "The selected clip has no audio stream".to_owned())?;
 
         let index = stream.index();
 
         let context =
             ffmpeg::codec::context::Context::from_parameters(
-                stream.parameters()
+                stream.parameters(),
             )
             .map_err(|error| {
                 format!("Could not configure audio decoder: {error}")
             })?;
 
-        let mut decoder = context.decoder().audio()
+        let mut decoder = context
+            .decoder()
+            .audio()
             .map_err(|error| {
                 format!("Could not open audio decoder: {error}")
             })?;
 
+        // Request float planar output to minimize conversion work.
+        // The converter below also accepts integer/packed formats.
         decoder.request_format(
             ffmpeg::format::Sample::F32(
-                ffmpeg::format::sample::Type::Planar
-            )
+                ffmpeg::format::sample::Type::Planar,
+            ),
         );
 
         (index, decoder)
@@ -275,17 +284,18 @@ fn decode_selected_audio(
             continue;
         }
 
-        decoder.send_packet(&packet)
-            .map_err(|error| {
-                format!("Audio decode failed: {error}")
-            })?;
+        decoder
+            .send_packet(&packet)
+            .map_err(|error| format!("Audio decode failed: {error}"))?;
 
         while decoder.receive_frame(&mut decoded).is_ok() {
             if sample_rate == 0 {
                 sample_rate = decoded.rate();
 
                 if sample_rate == 0 {
-                    return Err("Audio stream reported a zero sample rate".into());
+                    return Err(
+                        "Audio stream reported a zero sample rate".into(),
+                    );
                 }
 
                 selected_start =
@@ -293,14 +303,17 @@ fn decode_selected_audio(
 
                 selected_end =
                     ((source_offset + source_duration)
-                        * sample_rate as f64).round() as u64;
+                        * sample_rate as f64)
+                        .round() as u64;
 
                 let expected = selected_end
                     .saturating_sub(selected_start)
-                    .min((MAX_AUDIO_SECONDS * sample_rate as f64) as u64);
+                    .min(
+                        (MAX_AUDIO_SECONDS * sample_rate as f64) as u64,
+                    );
 
                 samples.reserve(
-                    expected.min(32_000_000) as usize
+                    expected.min(32_000_000) as usize,
                 );
             }
 
@@ -349,7 +362,8 @@ fn decode_selected_audio(
         }
     }
 
-    decoder.send_eof()
+    decoder
+        .send_eof()
         .map_err(|error| {
             format!("Audio decoder could not flush: {error}")
         })?;
@@ -370,7 +384,7 @@ fn decode_selected_audio(
 
     if sample_rate == 0 || samples.is_empty() {
         return Err(
-            "No audio samples were found in the selected clip range".into()
+            "No audio samples were found in the selected clip range".into(),
         );
     }
 
@@ -423,7 +437,7 @@ fn resample_16khz(
     let mut output = Vec::with_capacity(
         ((input.len() as u64 * WHISPER_RATE as u64)
             / input_rate as u64) as usize
-            + 4096
+            + 4096,
     );
 
     let mut offset = 0usize;
@@ -432,7 +446,8 @@ fn resample_16khz(
         let chunk = input[offset..offset + chunk_size].to_vec();
         let input_refs: [&[f32]; 1] = [&chunk];
 
-        let converted = resampler.process(&input_refs, None)
+        let converted = resampler
+            .process(&input_refs, None)
             .map_err(|error| {
                 format!("Audio resampling failed: {error:?}")
             })?;
@@ -443,30 +458,32 @@ fn resample_16khz(
 
     if offset < input.len() {
         let remaining = input.len() - offset;
-        let mut padded = vec![0.0f32; chunk_size];
 
-        padded[..remaining]
-            .copy_from_slice(&input[offset..]);
+        let mut padded = vec![0.0f32; chunk_size];
+        padded[..remaining].copy_from_slice(&input[offset..]);
 
         let input_refs: [&[f32]; 1] = [&padded];
 
-        let converted = resampler.process(&input_refs, None)
+        let converted = resampler
+            .process(&input_refs, None)
             .map_err(|error| {
                 format!("Final audio resampling failed: {error:?}")
             })?;
 
         let expected = (
-            (remaining as f64
-                * WHISPER_RATE as f64
+            (remaining as f64 * WHISPER_RATE as f64
                 / input_rate as f64)
                 .ceil() as usize
-        ).min(converted[0].len());
+        )
+        .min(converted[0].len());
 
         output.extend_from_slice(&converted[0][..expected]);
     }
 
     if output.len() < 1600 {
-        return Err("The selected audio is too short to transcribe".into());
+        return Err(
+            "The selected audio is too short to transcribe".into(),
+        );
     }
 
     Ok(output)
@@ -507,7 +524,8 @@ fn transcribe(
 
     let source_duration = timeline_duration * speed;
 
-    let model_path = crate::models::model_path_for_tier(tier)?;
+    let model_path =
+        crate::models::model_path_for_tier(tier)?;
 
     emit(
         events,
@@ -535,6 +553,7 @@ fn transcribe(
 
     let audio = resample_16khz(&mono, input_rate)?;
 
+    // Release the higher-rate decode buffer before loading Whisper.
     drop(mono);
 
     if cancel.load(Ordering::Acquire) {
@@ -559,14 +578,14 @@ fn transcribe(
         format!("Could not load Whisper model: {error:?}")
     })?;
 
-    let mut state = context.create_state()
+    let mut state = context
+        .create_state()
         .map_err(|error| {
             format!("Could not create Whisper state: {error:?}")
         })?;
 
-    let mut params = FullParams::new(
-        SamplingStrategy::Greedy { best_of: 1 }
-    );
+    let mut params =
+        FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
 
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -584,10 +603,11 @@ fn transcribe(
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
 
+    // Explicitly type the callback. whisper-rs 0.16 uses generic
+    // callback parameters, so an untyped closure cannot be inferred here.
     let progress_events = events.clone();
     let progress_source = source_id.to_owned();
 
-    // Explicitly provide F for whisper-rs 0.16.0.
     let progress_callback: Box<dyn FnMut(i32)> =
         Box::new(move |percent: i32| {
             emit(
@@ -609,23 +629,20 @@ fn transcribe(
     let abort = Arc::clone(&cancel);
 
     let abort_callback: Box<dyn FnMut() -> bool> =
-        Box::new(move || {
-            abort.load(Ordering::Acquire)
-        });
+        Box::new(move || abort.load(Ordering::Acquire));
 
     params.set_abort_callback_safe::<
         _,
-        Box<dyn FnMut() -> bool,
+        Box<dyn FnMut() -> bool>,
     >(Some(abort_callback));
 
-    state.full(params, &audio)
-        .map_err(|error| {
-            if cancel.load(Ordering::Acquire) {
-                "Transcription cancelled".to_owned()
-            } else {
-                format!("Whisper transcription failed: {error:?}")
-            }
-        })?;
+    state.full(params, &audio).map_err(|error| {
+        if cancel.load(Ordering::Acquire) {
+            "Transcription cancelled".to_owned()
+        } else {
+            format!("Whisper transcription failed: {error:?}")
+        }
+    })?;
 
     if cancel.load(Ordering::Acquire) {
         return Err("Transcription cancelled".into());
@@ -640,18 +657,21 @@ fn transcribe(
             continue;
         }
 
-        let start = (
-            segment.start_timestamp().max(0) as f64 / 100.0
-        ).min(source_duration);
+        let start = (segment.start_timestamp().max(0) as f64
+            / 100.0)
+            .min(source_duration);
 
-        let end = (
-            segment.end_timestamp().max(0) as f64 / 100.0
-        ).min(source_duration);
+        let end = (segment.end_timestamp().max(0) as f64
+            / 100.0)
+            .min(source_duration);
 
         if end <= start {
             continue;
         }
 
+        // Whisper timestamps are relative to the trimmed audio range.
+        // Keep them relative in the result; the C timeline adapter maps
+        // through speed.
         cues.push(json!({
             "start": start,
             "end": end,
@@ -661,7 +681,7 @@ fn transcribe(
 
     if cues.is_empty() {
         return Err(
-            "Whisper did not detect any speech in the selected clip".into()
+            "Whisper did not detect any speech in the selected clip".into(),
         );
     }
 
@@ -682,7 +702,7 @@ pub fn transcription_worker(
     )>,
     events: Sender<String>,
     cancellations: Arc<
-        Mutex<std::collections::HashMap<u64, Arc<AtomicBool>>>
+        Mutex<std::collections::HashMap<u64, Arc<AtomicBool>>>,
     >,
 ) {
     while let Ok((request_id, request, cancel)) = tasks.recv() {
@@ -699,7 +719,7 @@ pub fn transcription_worker(
                     Arc::clone(&cancel),
                     &events,
                 )
-            })
+            }),
         );
 
         match result {
@@ -712,7 +732,7 @@ pub fn transcription_worker(
                     100.0,
                     Some("Subtitle transcription complete"),
                     Some(result["cues"].clone()),
-                );
+                )
             }
 
             Ok(Err(error))
@@ -727,7 +747,7 @@ pub fn transcription_worker(
                     0.0,
                     Some("Transcription cancelled"),
                     None,
-                );
+                )
             }
 
             Ok(Err(error)) => {
@@ -739,7 +759,7 @@ pub fn transcription_worker(
                     0.0,
                     Some(&error),
                     None,
-                );
+                )
             }
 
             Err(_) => {
@@ -749,9 +769,11 @@ pub fn transcription_worker(
                     &source_id,
                     "error",
                     0.0,
-                    Some("Transcription worker encountered an internal error"),
+                    Some(
+                        "Transcription worker encountered an internal error",
+                    ),
                     None,
-                );
+                )
             }
         }
 
