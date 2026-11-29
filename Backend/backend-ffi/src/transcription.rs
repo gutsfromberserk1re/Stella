@@ -258,11 +258,34 @@ fn transcribe(
     params.set_print_timestamps(false);
     let progress_events = events.clone();
     let progress_source = source_id.to_owned();
-    params.set_progress_callback_safe(Some(move |percent: i32| {
-        emit(&progress_events, request_id, &progress_source, "recognizing", 22.0 + percent as f64 * 0.76, Some("Transcribing speech"), None);
-    }));
+   
+    let progress_callback: Box<dyn FnMut(i32)> =
+        Box::new(move |percent: i32| {
+            emit(
+                &progress_events,
+                request_id,
+                &progress_source,
+                "recognizing",
+                22.0 + percent as f64 * 0.76,
+                Some("Transcribing speech"),
+                None,
+            );
+        });
+
+    params.set_progress_callback_safe::<
+        Option<Box<dyn FnMut(i32)>>,
+        Box<dyn FnMut(i32)>,
+    >(Some(progress_callback));
+
     let abort = Arc::clone(&cancel);
-    params.set_abort_callback_safe(Some(move || abort.load(Ordering::Acquire)));
+    let abort_callback: Box<dyn FnMut() -> bool> =
+        Box::new(move || abort.load(Ordering::Acquire));
+
+    params.set_abort_callback_safe::<
+        Option<Box<dyn FnMut() -> bool>>,
+        Box<dyn FnMut() -> bool>,
+    >(Some(abort_callback));
+
     state.full(params, &audio).map_err(|error| {
         if cancel.load(Ordering::Acquire) { "Transcription cancelled".to_owned() }
         else { format!("Whisper transcription failed: {error:?}") }
