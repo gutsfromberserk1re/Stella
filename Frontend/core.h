@@ -243,6 +243,9 @@ static char gSubtitleSourcePath[1024];
 static char gSubtitleSourceLabel[260];
 static float gSubtitleSourceStart, gSubtitleSourceDuration, gSubtitleSourceOffset, gSubtitleSourceSpeed;
 static double gSubtitlePopupOpenedAt;
+/* Export drawer state is shared by core input capture, backend bridge, and UI. */
+static bool gExportPanelOpen;
+static double gExportPanelOpenedAt;
 typedef struct {
     bool installed;
     bool downloading;
