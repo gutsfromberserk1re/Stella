@@ -41,6 +41,53 @@ struct VertexOut {
     @location(0) uv: vec2<f32>,
 };
 
+/* Inverse projective mapping for a four-corner pin. The former bilinear
+   displacement made diagonal detail bend. A homography keeps straight source
+   lines straight while allowing each corner to move independently. */
+fn inverse_corner_pin(uv: vec2<f32>, distort_px: vec4<f32>) -> vec2<f32> {
+    let p0 = vec2<f32>(0.0, distort_px.x / 1080.0);
+    let p1 = vec2<f32>(1.0, distort_px.y / 1080.0);
+    let p2 = vec2<f32>(1.0, 1.0 + distort_px.z / 1080.0);
+    let p3 = vec2<f32>(0.0, 1.0 + distort_px.w / 1080.0);
+
+    let dx1 = p1.x - p2.x;
+    let dx2 = p3.x - p2.x;
+    let dx3 = p0.x - p1.x + p2.x - p3.x;
+    let dy1 = p1.y - p2.y;
+    let dy2 = p3.y - p2.y;
+    let dy3 = p0.y - p1.y + p2.y - p3.y;
+    let projective_denom = dx1 * dy2 - dx2 * dy1;
+
+    var g: f32 = 0.0;
+    var h: f32 = 0.0;
+    if (abs(projective_denom) > 0.000001) {
+        g = (dx3 * dy2 - dx2 * dy3) / projective_denom;
+        h = (dx1 * dy3 - dx3 * dy1) / projective_denom;
+    }
+
+    let a = p1.x - p0.x + g * p1.x;
+    let b = p3.x - p0.x + h * p3.x;
+    let c = p0.x;
+    let d = p1.y - p0.y + g * p1.y;
+    let e = p3.y - p0.y + h * p3.y;
+    let f = p0.y;
+
+    let aa = a - uv.x * g;
+    let bb = b - uv.x * h;
+    let cc = uv.x - c;
+    let dd = d - uv.y * g;
+    let ee = e - uv.y * h;
+    let ff = uv.y - f;
+    let determinant = aa * ee - bb * dd;
+    if (abs(determinant) < 0.000001) {
+        return vec2<f32>(-1.0, -1.0);
+    }
+
+    let source_u = (cc * ee - bb * ff) / determinant;
+    let source_v = (aa * ff - cc * dd) / determinant;
+    return vec2<f32>(source_u, source_v);
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
     var positions = array<vec2<f32>, 3>(
@@ -196,10 +243,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     if (u.geo1.z > 0.5) { l.x = 1.0 - l.x; } // mirror
 
-    // Corner displacement uses the same four transform.distort values as export.
-    let distort_top = mix(u.distort.x, u.distort.y, l.x);
-    let distort_bottom = mix(u.distort.w, u.distort.z, l.x);
-    l.y = l.y + mix(distort_top, distort_bottom, l.y) * 0.001;
+    // Corner pin is expressed in 1080p reference pixels. Invert the projective
+    // mapping at the destination pixel to recover its source coordinate.
+    l = inverse_corner_pin(l, u.distort);
+    if (any(l < vec2<f32>(0.0, 0.0)) || any(l > vec2<f32>(1.0, 1.0))) {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
 
     // pixelate (block size in reference px)
     let ref_px = base_px / k; // layer size in reference px

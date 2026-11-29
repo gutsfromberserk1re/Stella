@@ -14,6 +14,23 @@ static float PreviewClamp(float value, float low, float high) {
     return fmaxf(low, fminf(high, value));
 }
 
+/* Match the rectangle produced by the WGPU text-layout + clip transform.
+   The inspector transform changes the displayed frame, not its local anchor. */
+static Rectangle PlutoTextScreenRect(Rectangle frame) {
+    float scaleX = PreviewClamp(gNum[2] / 100.f, .01f, 10.f);
+    float scaleY = PreviewClamp(gNum[3] / 100.f, .01f, 10.f);
+    float width = gTextBoxW * scaleX * frame.width;
+    float height = gTextBoxH * scaleY * frame.height;
+    float angle = gRot * DEG2RAD;
+    float cs = fabsf(cosf(angle));
+    float sn = fabsf(sinf(angle));
+    float boundsW = cs * width + sn * height;
+    float boundsH = sn * width + cs * height;
+    float centerX = frame.x + (gTextPosX + gNum[0] / 1920.f) * frame.width;
+    float centerY = frame.y + (gTextPosY + gNum[1] / 1080.f) * frame.height;
+    return (Rectangle){centerX - boundsW * .5f, centerY - boundsH * .5f, boundsW, boundsH};
+}
+
 static void UpdateTextToolBox(Clay_ElementId previewFrameId) {
     Clay_BoundingBox bounds = Clay_GetElementData(previewFrameId).boundingBox;
     Rectangle frame = {bounds.x, bounds.y, bounds.width, bounds.height};
@@ -23,13 +40,7 @@ static void UpdateTextToolBox(Clay_ElementId previewFrameId) {
 
     gTextBoxScreenRectValid = false;
     if (textToolActive && gTextTitleSelected && frameValid && !gTextBoxDragging) {
-        float width = gTextBoxW * frame.width;
-        float height = gTextBoxH * frame.height;
-        gTextBoxScreenRect = (Rectangle){
-            frame.x + PreviewClamp(gTextPosX - gTextBoxW * .5f, 0.f, 1.f - gTextBoxW) * frame.width,
-            frame.y + PreviewClamp(gTextPosY - gTextBoxH * .5f, 0.f, 1.f - gTextBoxH) * frame.height,
-            width, height
-        };
+        gTextBoxScreenRect = PlutoTextScreenRect(frame);
         gTextBoxScreenRectValid = true;
     }
 
@@ -56,9 +67,7 @@ static void UpdateTextToolBox(Clay_ElementId previewFrameId) {
                                lastTitleBoxClickAt > 0.0 && now - lastTitleBoxClickAt <= .42 &&
                                clickDistance <= 10.f;
             if (doubleClick) {
-                gTextInputFocused = true;
-                gTextFocusStartedAt = now;
-                gTextCaretT = now;
+                PlutoTextBeginDraft();
                 gRightTab = 3;
                 gTextBoxMoving = false;
                 lastTitleBoxClickAt = 0.0;
@@ -110,39 +119,34 @@ static void UpdateTextToolBox(Clay_ElementId previewFrameId) {
         if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
             float centerX = mouse.x + gTextBoxMoveOffset.x;
             float centerY = mouse.y + gTextBoxMoveOffset.y;
-            float nextX = PreviewClamp((centerX - frame.x) / frame.width,
-                                       gTextBoxW * .5f, 1.f - gTextBoxW * .5f);
-            float nextY = PreviewClamp((centerY - frame.y) / frame.height,
-                                       gTextBoxH * .5f, 1.f - gTextBoxH * .5f);
+            /* The title's stored local anchor is offset by the clip Transform
+               position. Subtract that offset so the overlay and rendered title
+               remain aligned even when the clip itself has been moved. */
+            float nextX = PreviewClamp((centerX - frame.x) / frame.width - gNum[0] / 1920.f,
+                                       .03f, .97f);
+            float nextY = PreviewClamp((centerY - frame.y) / frame.height - gNum[1] / 1080.f,
+                                       .04f, .96f);
             if (fabsf(nextX - gTextPosX) > .0002f || fabsf(nextY - gTextPosY) > .0002f) {
                 gTextPosX = nextX;
                 gTextPosY = nextY;
                 gTextBoxMoveChanged = true;
-                /* Observe here rather than relying on TextView(): Select-tool
-                   dragging must work even when another inspector tab is open. */
-                PlutoTextAutoUpdateObserve();
-                gPreviewDirty = true;
+                /* Keep the gesture local while the pointer is down. One timeline
+                   update is committed on release, not one per preview frame. */
             }
         } else {
             gTextBoxMoving = false;
             if (gTextBoxMoveChanged) {
-                /* Flush the final pointer position now. The text auto-update
-                   debounce closes the entire gesture as one undo operation. */
-                PlutoTextAutoUpdateObserve();
-                PlutoTextAutoUpdateFlush();
+                /* Commit the final position once so Select-tool dragging creates
+                   one clean undo step and cannot be overwritten by stale props. */
+                (void)PlutoTextApply(false, false);
+                PlutoTextAutoUpdateAcknowledge();
                 gPreviewDirty = true;
                 gPreviewDebounce = 0.f;
             }
             gTextBoxMoveChanged = false;
         }
         if (gTextTitleSelected && frameValid) {
-            float width = gTextBoxW * frame.width;
-            float height = gTextBoxH * frame.height;
-            gTextBoxScreenRect = (Rectangle){
-                frame.x + PreviewClamp(gTextPosX - gTextBoxW * .5f, 0.f, 1.f - gTextBoxW) * frame.width,
-                frame.y + PreviewClamp(gTextPosY - gTextBoxH * .5f, 0.f, 1.f - gTextBoxH) * frame.height,
-                width, height
-            };
+            gTextBoxScreenRect = PlutoTextScreenRect(frame);
             gTextBoxScreenRectValid = true;
         }
     }

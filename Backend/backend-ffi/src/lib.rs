@@ -2249,10 +2249,12 @@ impl PreviewEngine {
                     }));
                 }
                 Err(error) => {
-                    // If every shared slot is still being sampled, fall back for
-                    // this frame to the async readback path. Do not stop playback
-                    // or overwrite a texture that the UI may still be drawing.
-                    eprintln!("Stella shared GL preview fallback for this frame: {error}");
+                    // If shared presentation cannot provide a safe slot, use the
+                    // asynchronous readback path for this frame. Emit the exact
+                    // first failure through the Windows debugger for diagnosis.
+                    renderer::report_shared_gl_fallback(&format!(
+                        "Stella shared GL preview fell back to CPU readback: {error}\n"
+                    ));
                 }
             }
         }

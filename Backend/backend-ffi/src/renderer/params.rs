@@ -235,10 +235,10 @@ impl LayerUniforms {
 
         let distort = &transform["distort"];
         u.distort = [
-            n(distort, "tl", 0.0) as f32,
-            n(distort, "tr", 0.0) as f32,
-            n(distort, "br", 0.0) as f32,
-            n(distort, "bl", 0.0) as f32,
+            n(distort, "tl", 0.0).clamp(-540.0, 540.0) as f32,
+            n(distort, "tr", 0.0).clamp(-540.0, 540.0) as f32,
+            n(distort, "br", 0.0).clamp(-540.0, 540.0) as f32,
+            n(distort, "bl", 0.0).clamp(-540.0, 540.0) as f32,
         ];
 
         if let Some((kind, progress)) = transition_in {
@@ -770,6 +770,15 @@ mod tests {
         let u = LayerUniforms::from_props_with_transition(&props, 0.0, Some(("wiperight", 0.5)));
         assert_eq!(u.distort, [10.0, 20.0, 30.0, 40.0]);
         assert_eq!(u.transition, [-1.0, 0.0, 0.5, 2.0]);
+    }
+
+    #[test]
+    fn corner_distortion_is_clamped_to_half_frame() {
+        let props = json!({"transform": {"distort": {
+            "tl": -2000.0, "tr": 900.0, "br": 1200.0, "bl": -800.0
+        }}});
+        let uniforms = LayerUniforms::from_props(&props, 0.0);
+        assert_eq!(uniforms.distort, [-540.0, 540.0, 540.0, -540.0]);
     }
 
     #[test]

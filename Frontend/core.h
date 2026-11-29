@@ -198,6 +198,8 @@ static uint64_t gClipSerial = 1;
    positioned by the shared WGPU compositor for both preview and final export. */
 #define STELLA_TEXT_MAX 512
 static char gTextContent[STELLA_TEXT_MAX] = "Your title";
+/* Uncommitted editor buffer: content reaches the preview only after Enter. */
+static char gTextDraft[STELLA_TEXT_MAX] = {0};
 static int gTextFontSize = 96;
 static int gTextColorIndex = 0; /* legacy palette index, used when loading older title clips */
 static const Color gStellaTextColors[8] = {
@@ -284,8 +286,13 @@ static bool gTextHasCroppedAsset;
 static uint64_t gTextRenderedSignature;
 static float gTextDuration = 5.f;
 static void PlutoTextCreateBox(float x, float y, float width, float height);
+static void PlutoTextBeginDraft(void);
+static void PlutoTextCancelDraft(void);
+static void PlutoTextCommitDraft(void);
+static bool PlutoTextApply(bool forceNew, bool liveUpdate);
 static void PlutoTextAutoUpdateFlush(void);
 static void PlutoTextAutoUpdateObserve(void);
+static void PlutoTextAutoUpdateAcknowledge(void);
 static uint64_t PlutoTextRasterSignature(void);
 static void PlutoTimelineEndPropertyEdit(void);
 static void PlutoDrawTextCaret(void);

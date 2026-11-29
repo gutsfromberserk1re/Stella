@@ -88,11 +88,25 @@ static bool PlutoBackendLoad(void) {
 
 static bool PlutoBackendShareHostGLContext(void) {
 #ifdef _WIN32
-    if (!gBackend.setGlShareContext) return false;
+    if (!gBackend.setGlShareContext) {
+        OutputDebugStringA("Stella WGL startup: backend DLL does not export pluto_backend_set_gl_share_context.\n");
+        return false;
+    }
     HGLRC context = wglGetCurrentContext();
     HDC deviceContext = wglGetCurrentDC();
-    return context && deviceContext &&
-        gBackend.setGlShareContext((void *)context, (void *)deviceContext) == 1;
+    if (!context || !deviceContext) {
+        OutputDebugStringA("Stella WGL startup: Raylib has no current HGLRC/HDC after InitWindow.\n");
+        return false;
+    }
+    if (gBackend.setGlShareContext((void *)context, (void *)deviceContext) != 1) {
+        OutputDebugStringA("Stella WGL startup: backend rejected Raylib's host GL context (renderer may already be initialized).\n");
+        return false;
+    }
+    OutputDebugStringA("Stella WGL startup: Raylib host GL context registered with backend.\n");
+    if (!gBackend.takeGlPreview || !gBackend.finishGlPreview || !gBackend.releaseGlPreviewFenced) {
+        OutputDebugStringA("Stella WGL startup: one or more shared-preview frame ABI exports are missing.\n");
+    }
+    return true;
 #else
     return false;
 #endif

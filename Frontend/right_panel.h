@@ -212,6 +212,7 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
            the renderer and project format continue storing reference pixels. */
         gMini[i] = i < 4 ? stored * 100.f / ((i == 0 || i == 3) ? 1080.f : 1920.f) : stored;
         if (i < 4) gMini[i] = fmaxf(0.f, fminf(45.f, gMini[i]));
+        else gMini[i] = fmaxf(-540.f, fminf(540.f, gMini[i]));
     }
 
     gHsl = (int)roundf(PlutoReadNumber(clipBegin, clipEnd, "props.colors.hsl.selected", 0.f));
@@ -768,7 +769,7 @@ static void MiniField(int n, const char *lab) {
     static const char *paths[8] = {"props.transform.crop.top", "props.transform.crop.left", "props.transform.crop.right", "props.transform.crop.bottom",
                                    "props.transform.distort.tl", "props.transform.distort.tr", "props.transform.distort.bl", "props.transform.distort.br"};
     if (n >= 0 && n < 4) gMini[n] = fmaxf(0.f, fminf(45.f, gMini[n]));
-    else if (n >= 4 && n < 8) gMini[n] = fmaxf(-2000.f, fminf(2000.f, gMini[n]));
+    else if (n >= 4 && n < 8) gMini[n] = fmaxf(-540.f, fminf(540.f, gMini[n]));
     float storeValue = n < 4 ? gMini[n] * ((n == 0 || n == 3) ? 1080.f : 1920.f) / 100.f : gMini[n];
     if (gValueDragging && gValueDragId == scrubId.id && n >= 0 && n < 8) {
         if (n < 4 && gLink[2]) {
@@ -1950,33 +1951,46 @@ static void EffectsView(void) {
 
 /* ---------------- integrated title editor ---------------- */
 
+static void PlutoTextBeginDraft(void) {
+    snprintf(gTextDraft, sizeof(gTextDraft), "%s", gTextContent);
+    gTextInputFocused = true;
+    gTextFocusStartedAt = GetTime();
+    gTextCaretT = gTextFocusStartedAt;
+}
+
+static void PlutoTextCancelDraft(void) {
+    gTextDraft[0] = 0;
+    gTextInputFocused = false;
+    gTextFocusStartedAt = 0.0;
+}
+
 static void PlutoTextAppendCodepoint(int cp) {
-    size_t used = strlen(gTextContent);
-    if ((cp < 32 && cp != '\n') || cp > 0x10ffff || used + 5 >= sizeof(gTextContent)) return;
-    if (cp < 0x80) gTextContent[used++] = (char)cp;
+    size_t used = strlen(gTextDraft);
+    if ((cp < 32 && cp != '\n') || cp > 0x10ffff || used + 5 >= sizeof(gTextDraft)) return;
+    if (cp < 0x80) gTextDraft[used++] = (char)cp;
     else if (cp < 0x800) {
-        gTextContent[used++] = (char)(0xc0 | (cp >> 6));
-        gTextContent[used++] = (char)(0x80 | (cp & 0x3f));
+        gTextDraft[used++] = (char)(0xc0 | (cp >> 6));
+        gTextDraft[used++] = (char)(0x80 | (cp & 0x3f));
     } else if (cp < 0x10000) {
-        gTextContent[used++] = (char)(0xe0 | (cp >> 12));
-        gTextContent[used++] = (char)(0x80 | ((cp >> 6) & 0x3f));
-        gTextContent[used++] = (char)(0x80 | (cp & 0x3f));
+        gTextDraft[used++] = (char)(0xe0 | (cp >> 12));
+        gTextDraft[used++] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        gTextDraft[used++] = (char)(0x80 | (cp & 0x3f));
     } else {
-        gTextContent[used++] = (char)(0xf0 | (cp >> 18));
-        gTextContent[used++] = (char)(0x80 | ((cp >> 12) & 0x3f));
-        gTextContent[used++] = (char)(0x80 | ((cp >> 6) & 0x3f));
-        gTextContent[used++] = (char)(0x80 | (cp & 0x3f));
+        gTextDraft[used++] = (char)(0xf0 | (cp >> 18));
+        gTextDraft[used++] = (char)(0x80 | ((cp >> 12) & 0x3f));
+        gTextDraft[used++] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        gTextDraft[used++] = (char)(0x80 | (cp & 0x3f));
     }
-    gTextContent[used] = 0;
+    gTextDraft[used] = 0;
     gTextCaretT = GetTime();
 }
 
 static void PlutoTextBackspace(void) {
-    size_t n = strlen(gTextContent);
+    size_t n = strlen(gTextDraft);
     if (!n) return;
     n--;
-    while (n > 0 && (((unsigned char)gTextContent[n] & 0xc0u) == 0x80u)) n--;
-    gTextContent[n] = 0;
+    while (n > 0 && (((unsigned char)gTextDraft[n] & 0xc0u) == 0x80u)) n--;
+    gTextDraft[n] = 0;
     gTextCaretT = GetTime();
 }
 
@@ -1985,7 +1999,8 @@ static void PlutoTextBackspace(void) {
 static int PlutoTextBuildLines(Font font, int fontSize, float maxWidth,
                                char lines[STELLA_TEXT_MAX_LINES][STELLA_TEXT_MAX]) {
     char source[STELLA_TEXT_MAX];
-    strncpy(source, gTextContent, sizeof(source) - 1);
+    const char *visibleText = gTextInputFocused ? gTextDraft : gTextContent;
+    strncpy(source, visibleText, sizeof(source) - 1);
     source[sizeof(source) - 1] = 0;
     int count = 0;
     char *lineStart = source;
@@ -2062,7 +2077,7 @@ static int PlutoTextFontSlot(void) {
 }
 
 static Font PlutoTextFontAt(int px) {
-    StellaFontEnsureTextCodepoints(gTextContent);
+    StellaFontEnsureTextCodepoints(gTextInputFocused ? gTextDraft : gTextContent);
     if (gTextFontPath[0] && FileExists(gTextFontPath)) return FontPxFromPath(gTextFontPath, px);
     return FontPx(PlutoTextFontSlot(), px);
 }
@@ -2536,8 +2551,11 @@ static bool PlutoTextBuildPropsJson(char *out, size_t capacity) {
     else fitX = sourceAspect / targetAspect;
     float scaleW = Clampf(gTextBoxW / fmaxf(.001f, fitX) * 100.f, 1.f, 1000.f);
     float scaleH = Clampf(gTextBoxH / fmaxf(.001f, fitY) * 100.f, 1.f, 1000.f);
-    float effectiveX = Clampf(gTextPosX, gTextBoxW * .5f, 1.f - gTextBoxW * .5f);
-    float effectiveY = Clampf(gTextPosY, gTextBoxH * .5f, 1.f - gTextBoxH * .5f);
+    /* x/y are the editable anchor, not a request to keep the whole box
+       inside the frame. Clamping by half the box size made user positions snap
+       back toward the middle whenever the title was serialized. */
+    float effectiveX = Clampf(gTextPosX, 0.f, 1.f);
+    float effectiveY = Clampf(gTextPosY, 0.f, 1.f);
     float posX = (effectiveX - .5f) * 1920.f;
     float posY = (effectiveY - .5f) * 1080.f;
     int n = snprintf(out, capacity,
@@ -2877,6 +2895,13 @@ static void PlutoTextAutoUpdateObserve(void) {
     if (gTextTitleSelected && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount)
         strncpy(currentClip, gTimelineClips[gTimelineSelected].id, sizeof(currentClip) - 1);
     uint64_t signature = PlutoTextStateSignature();
+    /* Pointer movement is a local gesture. Do not turn every drag frame into
+       a delayed title-property update; the final position is committed once
+       when the mouse is released. */
+    if (gTextBoxMoving) {
+        gTextAutoObservedSignature = signature;
+        return;
+    }
     if (!gTextAutoObserverInitialized || strcmp(currentClip, gTextAutoObservedClipId) != 0) {
         strncpy(gTextAutoObservedClipId, currentClip, sizeof(gTextAutoObservedClipId) - 1);
         gTextAutoObservedClipId[sizeof(gTextAutoObservedClipId) - 1] = 0;
@@ -2907,6 +2932,34 @@ static void PlutoTextAutoUpdateFlush(void) {
         /* Consecutive updates inside one editing burst share one undo step. */
         gTextAutoUpdateCommitAt = now + .65;
     }
+}
+
+/* Rebase the auto-update observer after an explicit edit/drag commit. */
+static void PlutoTextAutoUpdateAcknowledge(void) {
+    char currentClip[64] = {0};
+    if (gTextTitleSelected && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount)
+        snprintf(currentClip, sizeof(currentClip), "%s", gTimelineClips[gTimelineSelected].id);
+    snprintf(gTextAutoObservedClipId, sizeof(gTextAutoObservedClipId), "%s", currentClip);
+    gTextAutoObservedSignature = PlutoTextStateSignature();
+    gTextAutoObserverInitialized = true;
+    gTextAutoUpdatePending = false;
+}
+
+/* Enter commits the staged text once; Escape/click-away discards the draft. */
+static void PlutoTextCommitDraft(void) {
+    char previous[STELLA_TEXT_MAX];
+    snprintf(previous, sizeof(previous), "%s", gTextContent);
+    snprintf(gTextContent, sizeof(gTextContent), "%s", gTextDraft);
+    gTextDraft[0] = 0;
+    gTextInputFocused = false;
+    gTextFocusStartedAt = 0.0;
+
+    if (gTextTitleSelected && gTimelineSelected >= 0 &&
+        gTimelineSelected < gTimelineClipCount && !PlutoTextApply(false, false)) {
+        /* Do not leave the editor showing text that failed to reach the title. */
+        snprintf(gTextContent, sizeof(gTextContent), "%s", previous);
+    }
+    PlutoTextAutoUpdateAcknowledge();
 }
 
 static void PlutoTextAutoUpdateTick(void) {
@@ -3305,105 +3358,259 @@ static void DrawTextFontMenuOverlay(void) {
     EndScissorMode();
 }
 
+static void PlutoWhisperFitLabel(char *out, size_t capacity, const char *source,
+                                 float maxWidth, float fontSize) {
+    if (!out || capacity == 0) return;
+    snprintf(out, capacity, "%s", source && source[0] ? source : "—");
+    if (TxtW(0, out, fontSize) <= maxWidth) return;
+
+    char original[512];
+    snprintf(original, sizeof(original), "%s", out);
+    size_t length = strlen(original);
+    while (length > 0) {
+        length--;
+        /* Do not leave a UTF-8 continuation byte at the end of the label. */
+        while (length > 0 && (((unsigned char)original[length] & 0xC0u) == 0x80u))
+            length--;
+        snprintf(out, capacity, "%.*s...", (int)length, original);
+        if (TxtW(0, out, fontSize) <= maxWidth) return;
+    }
+    snprintf(out, capacity, "...");
+}
+
 static void DrawSubtitleTranscribePopup(void) {
     if (!gSubtitleTranscribePopupOpen) return;
-    const int selected = gSubtitleSelectedTier < 0 || gSubtitleSelectedTier > 2 ? 1 : gSubtitleSelectedTier;
+
     static const char *tierNames[3] = {"Performance", "Balanced", "Quality"};
-    static const char *tierSpecs[3] = {"Base Q8_0 · fastest · 78 MiB", "Small Q8_0 · balanced · 252 MiB", "Medium Q5_0 · best accuracy · 514 MiB"};
-    const float width = fminf(560.f, (float)GetScreenWidth() - 36.f);
-    const float height = 390.f;
-    Rectangle card = {(GetScreenWidth() - width) * .5f, (GetScreenHeight() - height) * .5f, width, height};
+    static const char *tierTags[3] = {"FASTEST", "RECOMMENDED", "ACCURACY"};
+    static const char *modelNames[3] = {"Base Q8_0", "Small Q8_0", "Medium Q5_0"};
+    static const char *modelSizes[3] = {"78 MiB", "252 MiB", "514 MiB"};
+
+    const int screenW = GetScreenWidth();
+    const int screenH = GetScreenHeight();
+    const float scale = fminf(1.f, fminf((screenW - 32.f) / 520.f, (screenH - 32.f) / 404.f));
+    const float s = fmaxf(.72f, scale);
+    const float width = fminf(520.f * s, (float)screenW - 32.f);
+    const float height = fminf(404.f * s, (float)screenH - 32.f);
+    Rectangle card = {(screenW - width) * .5f, (screenH - height) * .5f, width, height};
+    const float pad = 24.f * s;
+    const float innerW = width - pad * 2.f;
+    const float fontScale = s;
     Vector2 mouse = GetMousePosition();
-    Rectangle closeRect = {card.x + card.width - 43.f, card.y + 15.f, 28.f, 28.f};
-    Rectangle toggle = {card.x + 24.f, card.y + 104.f, card.width - 48.f, 58.f};
-    float segmentWidth = toggle.width / 3.f;
-    FillRR((Rectangle){0, 0, (float)GetScreenWidth(), (float)GetScreenHeight()}, 0.f, (Color){0, 0, 0, 166});
-    FillRR(card, 17.f, (Color){25, 26, 30, 255});
-    StrokeRR(card, 17.f, 1.f, (Color){65, 68, 77, 255});
-    TxtAt(0, "Generate subtitles", card.x + 25.f, card.y + 22.f, 20.f, (Color){246, 247, 250, 255});
-    TxtAt(0, "Choose a transcription quality · up to 30 minutes per clip", card.x + 25.f, card.y + 54.f, 12.f, (Color){158, 162, 172, 255});
-    FillRR(closeRect, 8.f, CheckCollisionPointRec(mouse, closeRect) ? (Color){57, 59, 67, 255} : (Color){38, 39, 44, 255});
-    TxtAt(0, "×", closeRect.x + 9.f, closeRect.y + 3.f, 20.f, (Color){205, 208, 215, 255});
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, closeRect)) {
+
+    const bool transcribing = gSubtitleTranscriptionState == 1 && gSubtitleTranscriptionRequestId != 0;
+    const int selected = gSubtitleSelectedTier < 0 || gSubtitleSelectedTier > 2 ? 1 : gSubtitleSelectedTier;
+    StellaWhisperModelUi *model = &gWhisperModels[selected];
+
+    /* Modal backdrop and the same restrained charcoal palette as Stella's
+       redesigned Clay mockup. */
+    FillRR((Rectangle){0, 0, (float)screenW, (float)screenH}, 0.f,
+           (Color){6, 7, 9, 166});
+    FillRR((Rectangle){card.x + 2.f * s, card.y + 5.f * s, card.width, card.height},
+           18.f * s, (Color){0, 0, 0, 90});
+    FillRR(card, 18.f * s, (Color){22, 23, 27, 255});
+    StrokeRR(card, 18.f * s, 1.f * s, (Color){38, 39, 45, 255});
+
+    /* Header: icon tile, title/subtitle and close button. */
+    Rectangle iconTile = {card.x + pad, card.y + 22.f * s, 40.f * s, 40.f * s};
+    FillRR(iconTile, 12.f * s, (Color){30, 31, 37, 255});
+    StrokeRR(iconTile, 12.f * s, 1.f * s, (Color){38, 39, 45, 255});
+    DrawLineEx((Vector2){iconTile.x + 12.f * s, iconTile.y + 13.f * s},
+               (Vector2){iconTile.x + 28.f * s, iconTile.y + 13.f * s}, 2.f * s, (Color){236, 236, 240, 255});
+    DrawLineEx((Vector2){iconTile.x + 12.f * s, iconTile.y + 20.f * s},
+               (Vector2){iconTile.x + 28.f * s, iconTile.y + 20.f * s}, 2.f * s, (Color){236, 236, 240, 255});
+    DrawLineEx((Vector2){iconTile.x + 12.f * s, iconTile.y + 27.f * s},
+               (Vector2){iconTile.x + 23.f * s, iconTile.y + 27.f * s}, 2.f * s, (Color){236, 236, 240, 255});
+
+    TxtAt(0, "Generate subtitles", iconTile.x + 52.f * s, card.y + 23.f * s,
+          20.f * fontScale, (Color){242, 242, 244, 255});
+    TxtAt(0, "Choose a transcription quality · up to 30 minutes per clip",
+          iconTile.x + 52.f * s, card.y + 49.f * s, 11.5f * fontScale,
+          (Color){154, 156, 165, 255});
+
+    Rectangle closeRect = {card.x + width - pad - 34.f * s, card.y + 25.f * s,
+                           34.f * s, 34.f * s};
+    bool closeHover = CheckCollisionPointRec(mouse, closeRect);
+    FillRR(closeRect, 10.f * s, closeHover ? (Color){38, 39, 45, 255} : (Color){30, 31, 37, 255});
+    StrokeRR(closeRect, 10.f * s, 1.f * s, (Color){38, 39, 45, 255});
+    TxtAt(0, "×", closeRect.x + 10.f * s, closeRect.y + 5.f * s,
+          18.f * fontScale, (Color){201, 202, 208, 255});
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && closeHover) {
         gSubtitleTranscribePopupOpen = false;
         return;
     }
+
+    /* Three-way model selector. Keep the existing Balanced default and lock
+       tier changes while an active transcription is using the selected model. */
+    Rectangle tabBar = {card.x + pad, card.y + 82.f * s, innerW, 58.f * s};
+    FillRR(tabBar, 15.f * s, (Color){14, 15, 18, 255});
+    StrokeRR(tabBar, 15.f * s, 1.f * s, (Color){32, 33, 38, 255});
+    const float segmentW = tabBar.width / 3.f;
     for (int i = 0; i < 3; i++) {
-        Rectangle segment = {toggle.x + segmentWidth * i, toggle.y, segmentWidth, toggle.height};
+        Rectangle segment = {tabBar.x + segmentW * i + 4.f * s, tabBar.y + 4.f * s,
+                             segmentW - 8.f * s, tabBar.height - 8.f * s};
         bool active = i == selected;
-        bool hover = CheckCollisionPointRec(mouse, segment);
-        FillRR(segment, i == 0 || i == 2 ? 8.f : 0.f,
-               active ? (Color){59, 82, 121, 255} : hover ? (Color){43, 45, 52, 255} : (Color){32, 33, 38, 255});
-        if (active) StrokeRR(segment, i == 0 || i == 2 ? 8.f : 0.f, 1.3f, (Color){112, 158, 232, 255});
-        TxtAt(0, tierNames[i], segment.x + 9.f, segment.y + 12.f, 12.5f,
-              active ? (Color){250, 251, 255, 255} : (Color){190, 193, 201, 255});
-        if (active) TxtAt(0, "SELECTED", segment.x + 9.f, segment.y + 34.f, 8.5f, (Color){190, 211, 245, 255});
-        else TxtAt(0, i == 0 ? "FAST" : i == 1 ? "RECOMMENDED" : "ACCURACY", segment.x + 9.f, segment.y + 34.f, 8.5f, (Color){125, 129, 139, 255});
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && hover) gSubtitleSelectedTier = i;
+        bool hover = CheckCollisionPointRec(mouse, segment) && !transcribing;
+        if (active) {
+            FillRR(segment, 11.f * s, (Color){38, 39, 45, 255});
+            StrokeRR(segment, 11.f * s, 1.f * s, (Color){58, 59, 67, 255});
+        } else if (hover) {
+            FillRR(segment, 11.f * s, (Color){27, 28, 33, 255});
+        }
+        TxtAt(0, tierNames[i], segment.x + 10.f * s, segment.y + 11.f * s,
+              12.5f * fontScale, active ? (Color){242, 242, 244, 255} :
+              (Color){190, 192, 200, 255});
+        const char *tag = active ? "SELECTED" : tierTags[i];
+        TxtAt(0, tag, segment.x + 10.f * s, segment.y + 34.f * s,
+              8.5f * fontScale, active ? (Color){190, 202, 221, 255} :
+              (Color){133, 136, 145, 255});
+        if (!transcribing && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && hover)
+            gSubtitleSelectedTier = i;
     }
-    /* Re-read the selected value after processing a segment click. */
+
+    /* The model card is dynamic: no hard-coded project filename or model state. */
     const int tier = gSubtitleSelectedTier < 0 || gSubtitleSelectedTier > 2 ? 1 : gSubtitleSelectedTier;
-    StellaWhisperModelUi *model = &gWhisperModels[tier];
-    TxtAt(0, tierSpecs[tier], card.x + 27.f, card.y + 178.f, 11.f, (Color){166, 169, 178, 255});
-    if (gSubtitleSourceValid) {
-        char sourceLine[320];
-        snprintf(sourceLine, sizeof(sourceLine), "Selected audio: %.42s", gSubtitleSourceLabel[0] ? gSubtitleSourceLabel : "Timeline clip");
-        TxtAt(0, sourceLine, card.x + 27.f, card.y + 201.f, 11.f, (Color){200, 203, 211, 255});
-    } else {
-        TxtAt(0, "Select an audio clip or a video clip with audio on the timeline.", card.x + 27.f, card.y + 201.f, 10.5f, (Color){220, 163, 137, 255});
+    model = &gWhisperModels[tier];
+    const bool downloading = model->downloading;
+    const bool busy = transcribing || downloading;
+    const char *sourceName = gSubtitleSourceValid ?
+        (gSubtitleSourceLabel[0] ? gSubtitleSourceLabel : "Timeline clip") : "No audio clip selected";
+    char fittedSource[512];
+    PlutoWhisperFitLabel(fittedSource, sizeof(fittedSource), sourceName,
+                         innerW - 148.f * s, 12.5f * fontScale);
+
+    Rectangle info = {card.x + pad, card.y + 156.f * s, innerW, 126.f * s};
+    FillRR(info, 14.f * s, (Color){26, 27, 32, 255});
+    StrokeRR(info, 14.f * s, 1.f * s, (Color){35, 36, 42, 255});
+    const char *values[3] = {modelNames[tier], modelSizes[tier], fittedSource};
+    const char *labels[3] = {"Model", "Download size", "Audio"};
+    const float rowH = info.height / 3.f;
+    for (int row = 0; row < 3; row++) {
+        float rowY = info.y + rowH * row;
+        if (row > 0)
+            DrawLineEx((Vector2){info.x + 1.f * s, rowY},
+                       (Vector2){info.x + info.width - 1.f * s, rowY},
+                       1.f * s, (Color){35, 36, 42, 255});
+        TxtAt(0, labels[row], info.x + 14.f * s, rowY + 13.f * s,
+              12.f * fontScale, (Color){154, 156, 165, 255});
+        float valueWidth = TxtW(0, values[row], 12.5f * fontScale);
+        TxtAt(0, values[row], info.x + info.width - 14.f * s - valueWidth,
+              rowY + 12.5f * s, 12.5f * fontScale,
+              (Color){236, 236, 240, 255});
     }
 
-    Rectangle info = {card.x + 24.f, card.y + 228.f, card.width - 48.f, 46.f};
-    FillRR(info, 9.f, (Color){19, 20, 23, 255});
-    const char *message = model->downloading ? (model->state == 2 ? "Verifying downloaded model…" : "Downloading model…") :
-        model->installed ? "Model is installed and ready for offline transcription." :
-        "This model is optional and must be downloaded before it can be used.";
-    TxtAt(0, message, info.x + 12.f, info.y + 15.f, 10.5f,
-          model->installed ? (Color){151, 210, 169, 255} : (Color){178, 181, 190, 255});
+    /* Status replaces the prototype's placeholder Ready row with the live
+       download/transcription state and retains the existing progress events. */
+    const char *status = NULL;
+    Color statusColor = (Color){154, 156, 165, 255};
+    if (transcribing) {
+        status = gSubtitleTranscriptionDetail[0] ? gSubtitleTranscriptionDetail : "Transcribing selected audio…";
+        statusColor = (Color){190, 211, 245, 255};
+    } else if (model->downloading) {
+        status = model->detail[0] ? model->detail : "Downloading model…";
+        statusColor = (Color){190, 211, 245, 255};
+    } else if (model->state == 5) {
+        status = model->detail[0] ? model->detail : "Model download failed.";
+        statusColor = (Color){225, 154, 139, 255};
+    } else if (gSubtitleTranscriptionState == 4 || gSubtitleTranscriptionState == 3) {
+        status = gSubtitleTranscriptionDetail[0] ? gSubtitleTranscriptionDetail :
+                 (gSubtitleTranscriptionState == 3 ? "Transcription cancelled." : "Transcription failed.");
+        statusColor = gSubtitleTranscriptionState == 4 ? (Color){225, 154, 139, 255} :
+                      (Color){190, 194, 202, 255};
+    } else if (!gSubtitleSourceValid) {
+        status = gSubtitleTranscriptionDetail[0] ? gSubtitleTranscriptionDetail :
+                 "Select an audio clip or a video clip containing audio.";
+        statusColor = (Color){220, 174, 145, 255};
+    } else if (model->installed) {
+        status = "Model is installed and ready for offline transcription.";
+        statusColor = (Color){151, 210, 169, 255};
+    } else {
+        status = "This model is optional and downloads only when selected.";
+    }
 
-    Rectangle action = {card.x + 24.f, card.y + 291.f, card.width - 48.f, 48.f};
-    bool transcribing = gSubtitleTranscriptionState == 1 && gSubtitleTranscriptionRequestId != 0;
-    bool busy = model->downloading || transcribing;
-    bool canTranscribe = model->installed && gSubtitleSourceValid && !busy;
-    Color actionColor = busy ? (Color){71, 49, 49, 255} : canTranscribe ? (Color){57, 91, 143, 255} :
-                        model->installed ? (Color){46, 48, 54, 255} : (Color){52, 75, 112, 255};
-    FillRR(action, 10.f, CheckCollisionPointRec(mouse, action) ? (Color){(unsigned char)fminf(255, actionColor.r + 12), (unsigned char)fminf(255, actionColor.g + 12), (unsigned char)fminf(255, actionColor.b + 12), 255} : actionColor);
-    StrokeRR(action, 10.f, 1.f, (Color){82, 88, 100, 255});
-    char actionText[120];
-    if (transcribing) snprintf(actionText, sizeof(actionText), "Cancel transcription");
-    else if (model->downloading) snprintf(actionText, sizeof(actionText), "Cancel download");
-    else if (model->installed && gSubtitleSourceValid) snprintf(actionText, sizeof(actionText), "Transcribe selected audio");
-    else if (model->installed) snprintf(actionText, sizeof(actionText), "Select an audio clip first");
-    else snprintf(actionText, sizeof(actionText), "Download %s model · %s", tierNames[tier], tier == 0 ? "78 MiB" : tier == 1 ? "252 MiB" : "514 MiB");
-    Vector2 textSize = MeasureTextEx(GetFontDefault(), actionText, 13.f, 1.f);
-    TxtAt(0, actionText, action.x + (action.width - textSize.x) * .5f, action.y + 16.f, 13.f,
-          (model->installed && !gSubtitleSourceValid && !busy) ? (Color){137, 140, 149, 255} : (Color){245, 247, 252, 255});
+    const float statusY = card.y + 297.f * s;
+    DrawCircleV((Vector2){card.x + pad + 6.f * s, statusY + 8.f * s},
+                4.f * s, statusColor);
+    char fittedStatus[320];
+    PlutoWhisperFitLabel(fittedStatus, sizeof(fittedStatus), status,
+                         innerW - 26.f * s, 11.f * fontScale);
+    TxtAt(0, fittedStatus, card.x + pad + 18.f * s, statusY + 1.f * s,
+          11.f * fontScale, statusColor);
 
     if (busy) {
         float progress = transcribing ? gSubtitleTranscriptionProgress : model->progress;
-        Rectangle bar = {card.x + 25.f, card.y + 347.f, card.width - 50.f, 4.f};
-        FillRR(bar, 2.f, (Color){48, 50, 57, 255});
-        FillRR((Rectangle){bar.x, bar.y, bar.width * fminf(1.f, fmaxf(0.f, progress)), bar.height}, 2.f, (Color){111, 160, 236, 255});
+        progress = Clampf(progress, 0.f, 1.f);
+        Rectangle bar = {card.x + pad, card.y + 320.f * s, innerW, 4.f * s};
+        FillRR(bar, 2.f * s, (Color){38, 39, 45, 255});
+        FillRR((Rectangle){bar.x, bar.y, bar.width * progress, bar.height},
+               2.f * s, (Color){76, 201, 240, 255});
     }
 
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, action)) {
-        if (transcribing) PlutoWhisperTranscribeCancel();
-        else if (model->downloading) PlutoWhisperModelCancel(tier);
-        else if (model->installed && gSubtitleSourceValid) {
+    /* Footer: secondary close action and primary download/transcribe/cancel action. */
+    const float footerY = card.y + 342.f * s;
+    Rectangle cancelRect = {card.x + pad, footerY, 96.f * s, 44.f * s};
+    bool cancelHover = CheckCollisionPointRec(mouse, cancelRect);
+    FillRR(cancelRect, 11.f * s,
+           cancelHover ? (Color){27, 28, 33, 255} : (Color){22, 23, 27, 255});
+    StrokeRR(cancelRect, 11.f * s, 1.f * s, (Color){42, 43, 50, 255});
+    const char *cancelLabel = "Cancel";
+    float cancelTextW = TxtW(0, cancelLabel, 13.f * fontScale);
+    TxtAt(0, cancelLabel,
+          cancelRect.x + (cancelRect.width - cancelTextW) * .5f,
+          cancelRect.y + 14.f * s, 13.f * fontScale,
+          (Color){201, 202, 208, 255});
+
+    Rectangle action = {cancelRect.x + cancelRect.width + 10.f * s, footerY,
+                        innerW - cancelRect.width - 10.f * s, 44.f * s};
+    bool canTranscribe = model->installed && gSubtitleSourceValid && !busy;
+    bool actionEnabled = busy || !model->installed || canTranscribe;
+    bool actionHover = actionEnabled && CheckCollisionPointRec(mouse, action);
+    Color actionColor = busy ? (Color){42, 43, 50, 255} :
+                        canTranscribe ? (Color){42, 43, 50, 255} :
+                        model->installed ? (Color){30, 31, 37, 255} :
+                        (Color){42, 43, 50, 255};
+    if (actionHover) actionColor = (Color){49, 50, 58, 255};
+    FillRR(action, 11.f * s, actionColor);
+    StrokeRR(action, 11.f * s, 1.f * s, (Color){58, 59, 67, 255});
+
+    char actionText[128];
+    if (transcribing) snprintf(actionText, sizeof(actionText), "Cancel transcription");
+    else if (downloading) snprintf(actionText, sizeof(actionText), "Cancel download");
+    else if (model->installed && gSubtitleSourceValid)
+        snprintf(actionText, sizeof(actionText), "Transcribe selected audio");
+    else if (model->installed)
+        snprintf(actionText, sizeof(actionText), "Select an audio clip first");
+    else
+        snprintf(actionText, sizeof(actionText), "Download %s model · %s", tierNames[tier], modelSizes[tier]);
+
+    float actionTextSize = 13.f * fontScale;
+    float actionTextW = TxtW(0, actionText, actionTextSize);
+    TxtAt(0, actionText, action.x + (action.width - actionTextW) * .5f,
+          action.y + 14.f * s, actionTextSize,
+          actionEnabled ? (Color){242, 242, 244, 255} : (Color){133, 136, 145, 255});
+
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, cancelRect)) {
+        gSubtitleTranscribePopupOpen = false;
+        return;
+    }
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && actionHover) {
+        if (transcribing) {
+            PlutoWhisperTranscribeCancel();
+        } else if (downloading) {
+            PlutoWhisperModelCancel(tier);
+        } else if (model->installed && gSubtitleSourceValid) {
             if (!PlutoWhisperTranscribeStart(tier)) {
                 gSubtitleTranscriptionState = 4;
-                snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail), "Could not start transcription. Check the selected clip and model.");
+                snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail),
+                         "Could not start transcription. Check the selected clip and model.");
             }
-        } else if (!model->installed) PlutoWhisperModelStart(tier);
+        } else if (!model->installed) {
+            PlutoWhisperModelStart(tier);
+        }
     }
 
-    const char *status = transcribing ? gSubtitleTranscriptionDetail : model->downloading ? model->detail :
-        model->state == 5 ? model->detail :
-        (gSubtitleTranscriptionState == 4 || gSubtitleTranscriptionState == 3) ? gSubtitleTranscriptionDetail : NULL;
-    if (status && status[0]) TxtAt(0, status, card.x + 27.f, card.y + 360.f, 9.5f, (Color){167, 171, 181, 255});
-    if (gSubtitleTranscriptionState == 4 && gSubtitleTranscriptionDetail[0])
-        TxtAt(0, gSubtitleTranscriptionDetail, card.x + 27.f, card.y + 360.f, 9.f, (Color){225, 154, 139, 255});
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(mouse, card) && GetTime() - gSubtitlePopupOpenedAt > .12)
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+        !CheckCollisionPointRec(mouse, card) && GetTime() - gSubtitlePopupOpenedAt > .12)
         gSubtitleTranscribePopupOpen = false;
     if (IsKeyPressed(KEY_ESCAPE)) gSubtitleTranscribePopupOpen = false;
 }
@@ -3507,9 +3714,7 @@ static void TextView(void) {
         bool over = Clay_PointerOver(field);
         Bs fb = Interact(field);
         if (fb.clicked) {
-            gTextInputFocused = true;
-            gTextFocusStartedAt = GetTime();
-            gTextCaretT = gTextFocusStartedAt;
+            PlutoTextBeginDraft();
             gTextColorEditorOpen = false;
             gTextColorEditIndex = -1;
             gTextColorHexFocused = false;
@@ -3519,23 +3724,27 @@ static void TextView(void) {
                                CheckCollisionPointRec(pointer, gTextBoxScreenRect);
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !over && !overPreviewText && gTextInputFocused &&
             GetTime() - gTextFocusStartedAt > 0.08) {
-            gTextInputFocused = false;
-            gTextFocusStartedAt = 0.0;
+            PlutoTextCancelDraft();
         }
         if (gTextInputFocused) {
             if (IsKeyPressed(KEY_ESCAPE)) {
-                gTextInputFocused = false;
-                gTextFocusStartedAt = 0.0;
+                PlutoTextCancelDraft();
+            } else if (IsKeyPressed(KEY_ENTER)) {
+                if (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT))
+                    PlutoTextAppendCodepoint('\n');
+                else
+                    PlutoTextCommitDraft();
+            } else {
+                if (IsKeyPressed(KEY_BACKSPACE)) PlutoTextBackspace();
+                int cp;
+                while ((cp = GetCharPressed()) != 0) PlutoTextAppendCodepoint(cp);
             }
-            if (IsKeyPressed(KEY_BACKSPACE)) PlutoTextBackspace();
-            if (IsKeyPressed(KEY_ENTER)) PlutoTextAppendCodepoint('\n');
-            int cp;
-            while ((cp = GetCharPressed()) != 0) PlutoTextAppendCodepoint(cp);
         }
         char contentPreview[STELLA_TEXT_MAX + 2];
+        const char *editingContent = gTextInputFocused ? gTextDraft : gTextContent;
         bool showCaret = gTextInputFocused && fmod(GetTime() - gTextCaretT, 1.08) <= .58;
-        if (gTextContent[0]) {
-            snprintf(contentPreview, sizeof(contentPreview), "%s%s", gTextContent, showCaret ? "|" : "");
+        if (editingContent[0]) {
+            snprintf(contentPreview, sizeof(contentPreview), "%s%s", editingContent, showCaret ? "|" : "");
         } else {
             snprintf(contentPreview, sizeof(contentPreview), "%s", gTextInputFocused && showCaret ? "|" : "Click here and type your title");
         }
@@ -3545,9 +3754,11 @@ static void TextView(void) {
                      .border = {.color = gTextInputFocused ? RGB(104, 108, 120) : Mix(C_RFIELD, RGB(76, 79, 88), fb.hover),
                                 .width = CLAY_BORDER_OUTSIDE(1)}}) {
             TxWrap(contentPreview, 16,
-                   gTextContent[0] || gTextInputFocused ? C_TEXT : C_MUTED, 0);
+                   editingContent[0] || gTextInputFocused ? C_TEXT : C_MUTED, 0);
         }
-        if (!gTextTitleSelected)
+        if (gTextTitleSelected)
+            TxWrap("Press Enter to apply text  ·  Shift+Enter for a new line  ·  Escape to discard", 12.5f, C_MUTED, 0);
+        else
             TxWrap("Choose the Text tool, then drag on the preview to create a text box.", 12.5f, C_MUTED, 0);
     }
 

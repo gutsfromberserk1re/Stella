@@ -11,6 +11,31 @@ use std::time::Duration;
 use super::params::LayerUniforms;
 
 #[cfg(windows)]
+fn wgl_debug_log(message: &str) {
+    use std::ffi::CString;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OutputDebugStringA(message: *const u8);
+    }
+    if let Ok(message) = CString::new(message.replace('\0', " ")) {
+        unsafe { OutputDebugStringA(message.as_ptr() as *const u8); }
+    }
+}
+
+#[cfg(not(windows))]
+fn wgl_debug_log(message: &str) {
+    eprintln!("{message}");
+}
+
+static SHARED_GL_FALLBACK_REPORTED: AtomicBool = AtomicBool::new(false);
+
+pub fn report_shared_gl_fallback(message: &str) {
+    if !SHARED_GL_FALLBACK_REPORTED.swap(true, Ordering::AcqRel) {
+        wgl_debug_log(message);
+    }
+}
+
+#[cfg(windows)]
 use glow::HasContext;
 
 const SHADER: &str = include_str!("preview.wgsl");
@@ -204,10 +229,16 @@ fn init_state() -> Result<RendererState, String> {
         #[cfg(windows)]
         let host_gl_dc = HOST_GL_DC.load(Ordering::Acquire);
         #[cfg(windows)]
-        let wants_shared_gl = std::env::var_os("STELLA_DISABLE_WGPU_GL_INTEROP").is_none()
-            && host_gl_context != 0 && host_gl_dc != 0;
+        let interop_env_disabled = std::env::var_os("STELLA_DISABLE_WGPU_GL_INTEROP").is_some();
+        #[cfg(windows)]
+        let wants_shared_gl = !interop_env_disabled && host_gl_context != 0 && host_gl_dc != 0;
         #[cfg(not(windows))]
         let wants_shared_gl = false;
+        #[cfg(windows)]
+        wgl_debug_log(&format!(
+            "Stella WGL init: requested={} env_disabled={} host_hglrc={} host_hdc={}\n",
+            wants_shared_gl, interop_env_disabled, host_gl_context != 0, host_gl_dc != 0
+        ));
         #[cfg(windows)]
         if wants_shared_gl {
             // The WGPU HAL creates a hidden WGL window. Give it Raylib's pixel
@@ -240,7 +271,7 @@ fn init_state() -> Result<RendererState, String> {
                 // because the zero-copy route cannot initialize. Clear the
                 // interop request before retrying so an ordinary, unshared GL
                 // adapter remains eligible for the CPU-readback fallback.
-                eprintln!("Stella WGL adapter unavailable; retrying WGPU with the normal backend set");
+                wgl_debug_log("Stella WGL adapter unavailable; retrying WGPU with the normal backend set\n");
                 #[cfg(windows)]
                 {
                     wgpu::hal::gles::set_host_gl_share_context(std::ptr::null_mut());
@@ -285,7 +316,7 @@ fn init_state() -> Result<RendererState, String> {
         #[cfg(windows)]
         let (_instance, adapter, shared_gl_context) =
             if wants_shared_gl && initial_info.backend == wgpu::Backend::Gl && shared_gl_context.is_none() {
-                eprintln!("Stella WGL texture sharing failed; retrying WGPU with the normal backend set");
+                wgl_debug_log("Stella WGL texture sharing failed: adapter was GL but its HAL share-context handle was missing; retrying with the normal backend set\n");
                 drop(adapter);
                 drop(instance);
                 // Do not leak the rejected host share handles into the retry.
@@ -310,10 +341,17 @@ fn init_state() -> Result<RendererState, String> {
         eprintln!("wgpu adapter: {} | backend: {:?} | type: {:?} | driver: {}",
             info.name, info.backend, info.device_type, info.driver);
 
+        #[cfg(windows)]
         if shared_gl_context.is_some() {
-            eprintln!("Stella WGPU/OpenGL shared-texture interop enabled (WGL)");
-        } else if wants_shared_gl {
-            eprintln!("Stella WGPU/OpenGL interop unavailable; using asynchronous readback fallback");
+            wgl_debug_log(&format!(
+                "Stella WGPU/OpenGL shared-texture interop ENABLED (WGL); adapter={} driver={}\n",
+                info.name, info.driver
+            ));
+        } else {
+            wgl_debug_log(&format!(
+                "Stella WGPU/OpenGL shared-texture interop UNAVAILABLE; using asynchronous CPU readback. requested={} backend={:?} adapter={} driver={}\n",
+                wants_shared_gl, info.backend, info.name, info.driver
+            ));
         }
 
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
@@ -980,7 +1018,10 @@ impl GpuPreviewRenderer {
     /// visibility check fails. The initialized WGPU renderer remains valid and
     /// future frames use the asynchronous CPU-readback fallback.
     pub fn disable_shared_gl() {
-        SHARED_GL_DISABLED.store(true, Ordering::Release);
+        if !SHARED_GL_DISABLED.swap(true, Ordering::AcqRel) {
+            #[cfg(windows)]
+            wgl_debug_log("Stella WGL interop disabled after the host rejected a shared texture; preview is now using CPU readback.\n");
+        }
     }
 
     pub fn shared_gl_available() -> bool {
