@@ -1,567 +1,568 @@
-/* Stella export drawer - faithful native integration of the supplied
-   Clay/raylib export-panel design. The panel is drawn by Stella's existing
-   raylib layer; no second window, Clay arena, or standalone main() is created. */
-#ifndef STELLA_EXPORT_PANEL_H
-#define STELLA_EXPORT_PANEL_H
+// Export panel (Image / Video tabs) in Clay + raylib.
+// Every size below was measured from the target screenshots (panel = 396 px wide).
+//
+// Needs next to this file:
+//   clay.h, clay_renderer_raylib.c          (from the Clay repo)
+//   Inter-Regular.ttf / -Medium.ttf / -SemiBold.ttf   (three DIFFERENT files: weights matter)
+//   icons/*.png  - white glyph on transparent background, ~64x64 (see ICON_FILES)
+// Written against Clay v0.14 (id is the first CLAY() argument, .clip for scrolling).
 
-#ifdef _WIN32
-#include <shlobj.h>
-#include <objbase.h>
-#endif
+#define CLAY_IMPLEMENTATION
+#include "clay.h"
+#include "clay_renderer_raylib.c"
 
-/* Keep the source panel's option groups and defaults. Video is selected by
-   default because MP4 is the export format currently implemented by Stella. */
-static float gExportPanelT;
-static float gExportScroll;
-static int gExportTab = 1;                 /* 0 Image, 1 Video */
-static int gExportImageFormat = 0;          /* PNG, JPG, WebP, AVIF */
-static int gExportColorSpace = 0;           /* sRGB, Display P3 */
-static bool gExportTransparent = false;
-static bool gExportMetadata = true;
-static int gExportVideoFormat = 0;          /* MP4, WebM, GIF */
-static int gExportFpsIndex = 1;             /* 30 fps */
-static int gExportQuality = 2;              /* High */
-static bool gExportAudio = true;
-static int gExportPreset = 0;               /* Original */
-static int gExportWidth = 1920;
-static int gExportHeight = 1080;
-static bool gExportAspectLock = true;
-static char gExportName[128] = "Untitled Project";
-static char gExportFolder[1024];
-static char gExportFeedback[192];
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-static const char *gExportImageLabels[] = {"PNG", "JPG", "WebP", "AVIF"};
-static const char *gExportImageExts[] = {"png", "jpg", "webp", "avif"};
-static const char *gExportVideoLabels[] = {"MP4", "WebM", "GIF"};
-static const char *gExportVideoExts[] = {"mp4", "webm", "gif"};
-static const int gExportFpsValues[] = {24, 30, 60};
-static const char *gExportQualityLabels[] = {"Low", "Medium", "High", "Max"};
-static const char *gExportPresetLabels[] = {"Original", "4K", "1080p", "720p", "Custom"};
+// ---------- measurements (px). Tweak here if something is 1 px off ----------
+#define WIN_W          396
+#define WIN_H          934
+#define PANEL_PAD      18     // panel edge -> cards
+#define GAP            13     // between header / tabs / cards / footer
+#define HEADER_H       28
+#define CARD_PAD       14
+#define CARD_GAP       10     // between items inside a card
+#define CARD_RADIUS    16
+#define BAR_PAD        3      // dark selector bar padding
+#define PILL_H         32     // -> bar is 38 tall
+#define BAR_RADIUS     14
+#define PILL_RADIUS    11
+#define FIELD_H        40     // project name + folder rows
+#define NUM_H          34     // W / H boxes
+#define FIELD_RADIUS   10
+#define TOGGLE_W       41
+#define TOGGLE_H       25
+#define KNOB           19
+#define ICON_SIZE_PX   16
+#define EXPORT_H       52
 
-static float ExportClamp(float value, float low, float high) {
-    return value < low ? low : value > high ? high : value;
-}
-static int ExportClampWidth(int value) {
-    return value < 320 ? 320 : value > 3840 ? 3840 : value;
-}
-static int ExportClampHeight(int value) {
-    return value < 180 ? 180 : value > 2160 ? 2160 : value;
-}
-static bool ExportPressed(void) {
-    return IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-}
-static bool ExportBackendAvailable(void) {
-#ifdef _WIN32
-    return gBackend.submit != NULL;
-#else
-    return false;
-#endif
-}
-static bool ExportHover(Rectangle rect) {
-    return CheckCollisionPointRec(GetMousePosition(), rect);
-}
-static void ExportText(const char *text, float x, float y, float size, Color color) {
-    TxtAt(0, text ? text : "", x, y, size, color);
-}
-static float ExportTextWidth(const char *text, float size) {
-    return TxtW(0, text ? text : "", size);
+// font sizes
+#define FS_TITLE       18     // "Export"
+#define FS_CARD_TITLE  15     // Format / Size / Save to
+#define FS_LABEL       15     // toggle labels, project name, W/H numbers
+#define FS_SEG         12     // selector labels
+#define FS_SUB         12     // "Frame rate (fps)", "Quality", summary, px, Change
+#define FS_FOLDER      13     // "Choose a folder..."
+#define FS_TAG         11     // "W" / "H"
+#define FS_BTN         16     // Export button
+
+// ---------- palette ----------
+#define RGB(r, g, b)    ((Clay_Color){ r, g, b, 255 })
+#define C_PANEL         RGB(19, 20, 24)
+#define C_CARD          RGB(23, 24, 28)
+#define C_CARD_BORDER   RGB(35, 36, 42)
+#define C_FIELD         RGB(30, 31, 36)
+#define C_BAR           RGB(12, 13, 16)
+#define C_BAR_BORDER    RGB(30, 31, 36)
+#define C_PILL          RGB(44, 45, 52)
+#define C_PILL_BORDER   RGB(58, 59, 67)
+#define C_TEXT          RGB(242, 242, 244)
+#define C_MUTED         RGB(154, 156, 165)
+#define C_MUTED_HOVER   RGB(214, 215, 220)
+#define C_BLUE          RGB(59, 130, 246)
+#define C_BLUE_GLOW     ((Clay_Color){ 59, 130, 246, 38 })
+#define C_TOGGLE_OFF    RGB(58, 59, 66)
+#define C_WHITE         RGB(255, 255, 255)
+#define C_BTN_WHITE     RGB(244, 244, 246)
+#define C_BTN_HOVER     RGB(228, 228, 232)
+#define C_DARK          RGB(20, 20, 24)
+#define C_NONE          ((Clay_Color){ 0, 0, 0, 0 })
+
+enum { FONT_REGULAR, FONT_MEDIUM, FONT_SEMIBOLD, FONT_COUNT };
+
+enum { ICON_UPLOAD, ICON_CLOSE, ICON_IMAGE, ICON_VIDEO, ICON_SIZE, ICON_FOLDER,
+       ICON_LINK, ICON_CHEV_UP, ICON_CHEV_DOWN, ICON_COUNT };
+static const char *ICON_FILES[ICON_COUNT] = {
+    "icons/upload.png", "icons/x.png", "icons/image.png", "icons/video.png",
+    "icons/maximize-2.png", "icons/folder.png", "icons/link.png",
+    "icons/chevron-up.png", "icons/chevron-down.png" };
+static Texture2D g_icons[ICON_COUNT];
+
+// ---------- project + export state ----------
+#define PROJ_W 1920
+#define PROJ_H 1080
+#define PROJ_SECONDS 8.11   // replace with the real timeline length
+
+typedef struct {
+    int  tab;                       // 0 Image, 1 Video
+    int  imgFmt, colorSpace;        // PNG/JPG/WebP/AVIF, sRGB/P3
+    bool transparent, metadata;
+    int  vidFmt, fps, quality;      // MP4/WebM/GIF, index into FPS_VALUES, Low..Max
+    bool audio;
+    int  preset;                    // Original, 4K, 1080p, 720p, Custom
+    int  w, h;
+    bool lock;                      // keep aspect ratio
+    char name[128];
+    char folder[512];
+} ExportState;
+
+static ExportState g = {
+    .tab = 0, .imgFmt = 0, .colorSpace = 0, .transparent = false, .metadata = true,
+    .vidFmt = 0, .fps = 1, .quality = 2, .audio = true,
+    .preset = 0, .w = PROJ_W, .h = PROJ_H, .lock = true,
+    .name = "Untitled Project", .folder = "" };
+
+static const char *IMG_LABEL[] = { "PNG", "JPG", "WebP", "AVIF" };
+static const char *IMG_EXT[]   = { "png", "jpg", "webp", "avif" };
+static const char *VID_LABEL[] = { "MP4", "WebM", "GIF" };
+static const char *VID_EXT[]   = { "mp4", "webm", "gif" };
+static const int   FPS_VALUES[] = { 24, 30, 60 };
+
+static bool g_quit = false;
+static int  g_uid  = 0;                       // reset every frame
+#define AUTO_ID() CLAY_IDI("Auto", g_uid++)   // unique id for elements nobody looks up
+
+static void OnClayError(Clay_ErrorData err) { fprintf(stderr, "Clay error: %s\n", err.errorText.chars); }
+
+// ---------- string helpers ----------
+static Clay_String Str(const char *s) { return (Clay_String){ .length = (int32_t)strlen(s), .chars = s }; }
+
+// printf into a small ring of buffers; strings stay valid until the frame is rendered
+static const char *Tmp(const char *fmt, ...) {
+    static char ring[32][160];
+    static int next;
+    char *out = ring[next++ & 31];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(out, sizeof ring[0], fmt, ap);
+    va_end(ap);
+    return out;
 }
 
-static void UpdateExportPanel(void) {
-    float target = gExportPanelOpen ? 1.f : 0.f;
-    float dt = ExportClamp(gDt, 0.f, .05f);
-    /* Responsive ease-out: visually settles in about 0.2 seconds. */
-    float follow = 1.f - expf(-22.f * dt);
-    gExportPanelT += (target - gExportPanelT) * follow;
-    if (fabsf(target - gExportPanelT) < .001f) gExportPanelT = target;
-    if (gExportPanelOpen && IsKeyPressed(KEY_ESCAPE)) gExportPanelOpen = false;
+static bool Pressed(void) { return IsMouseButtonPressed(MOUSE_BUTTON_LEFT); }
+
+// ---------- tiny building blocks ----------
+static void Text(Clay_String s, int font, uint16_t size, Clay_Color color) {
+    CLAY_TEXT(s, CLAY_TEXT_CONFIG({
+        .fontId = (uint16_t)font, .fontSize = size, .textColor = color,
+        .wrapMode = CLAY_TEXT_WRAP_NONE }));
 }
 
-static void ExportPanelCard(Rectangle rect, const char *title, int icon) {
-    FillRR(rect, 15.f, (Color){26, 27, 32, 255});
-    StrokeRR(rect, 15.f, 1.f, (Color){35, 36, 42, 255});
-    DrawIcon(icon, (Rectangle){rect.x + 14.f, rect.y + 12.f, 18.f, 18.f},
-             (Color){154, 156, 165, 255}, 0.f);
-    ExportText(title, rect.x + 40.f, rect.y + 12.f, 15.f,
-               (Color){242, 242, 244, 255});
+static void Spacer(void) {
+    CLAY(AUTO_ID(), { .layout = { .sizing = { .width = CLAY_SIZING_GROW(0) } } }) {}
 }
 
-/* Same inset segmented control used by the supplied panel's Clay component. */
-static bool ExportSegmented(Rectangle rect, const char *const *labels, int count,
-                            int *selected, float fontSize) {
-    FillRR(rect, 14.f, (Color){14, 15, 18, 255});
-    StrokeRR(rect, 14.f, 1.f, (Color){32, 33, 38, 255});
-    float inset = 4.f;
-    float gap = 2.f;
-    float itemW = (rect.width - inset * 2.f - gap * (count - 1)) / count;
+// Tinted icon. Without a texture it just reserves the space (so layout never shifts).
+static void Icon(int id, uint16_t size, Clay_Color tint) {
+    if (g_icons[id].id) {
+        CLAY(AUTO_ID(), {
+            .layout = { .sizing = { CLAY_SIZING_FIXED(size), CLAY_SIZING_FIXED(size) } },
+            .backgroundColor = tint,                       // used as the image tint
+            .image = { .imageData = &g_icons[id] } }) {}
+    } else {
+        CLAY(AUTO_ID(), {
+            .layout = { .sizing = { CLAY_SIZING_FIXED(size), CLAY_SIZING_FIXED(size) } } }) {}
+    }
+}
+
+// Pill selector: one dark bar, selected option = gray pill, the rest plain text.
+static bool Segmented(Clay_String group, const Clay_String *labels, int n, int *sel, const int *icons) {
     bool changed = false;
-    for (int i = 0; i < count; i++) {
-        Rectangle item = {rect.x + inset + i * (itemW + gap), rect.y + inset,
-                          itemW, rect.height - inset * 2.f};
-        bool hover = ExportHover(item);
-        bool active = *selected == i;
-        if (hover && ExportPressed() && !active) {
-            *selected = i;
-            active = true;
-            changed = true;
+
+    CLAY(AUTO_ID(), {
+        .layout = {
+            .sizing = { .width = CLAY_SIZING_GROW(0) },
+            .padding = { BAR_PAD, BAR_PAD, BAR_PAD, BAR_PAD },
+            .childGap = 2 },
+        .backgroundColor = C_BAR,
+        .cornerRadius = CLAY_CORNER_RADIUS(BAR_RADIUS),
+        .border = { .color = C_BAR_BORDER, .width = { 1, 1, 1, 1, 0 } } }) {
+
+        for (int i = 0; i < n; i++) {
+            Clay_ElementId id = CLAY_SIDI(group, i);
+            bool hov = Clay_PointerOver(id);
+            if (hov && Pressed() && *sel != i) { *sel = i; changed = true; }
+            bool on = (*sel == i);
+            Clay_Color fg = on ? C_TEXT : (hov ? C_MUTED_HOVER : C_MUTED);
+
+            CLAY(id, {
+                .layout = {
+                    .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(PILL_H) },
+                    .childGap = 7,
+                    .childAlignment = { CLAY_ALIGN_X_CENTER, CLAY_ALIGN_Y_CENTER } },
+                .backgroundColor = on ? C_PILL : C_NONE,
+                .cornerRadius = CLAY_CORNER_RADIUS(PILL_RADIUS),
+                .border = { .color = on ? C_PILL_BORDER : C_NONE, .width = { 1, 1, 1, 1, 0 } } }) {
+                if (icons) Icon(icons[i], ICON_SIZE_PX - 1, fg);
+                Text(labels[i], on ? FONT_SEMIBOLD : FONT_MEDIUM, FS_SEG, fg);
+            }
         }
-        if (active) {
-            FillRR(item, 10.f, (Color){38, 39, 45, 255});
-            StrokeRR(item, 10.f, 1.f, (Color){48, 49, 56, 255});
-        }
-        float tw = ExportTextWidth(labels[i], fontSize);
-        ExportText(labels[i], item.x + (item.width - tw) * .5f,
-                   item.y + (item.height - fontSize) * .5f - 1.f,
-                   fontSize, active ? (Color){242, 242, 244, 255} :
-                   hover ? (Color){214, 215, 220, 255} : (Color){154, 156, 165, 255});
     }
     return changed;
 }
 
-static void ExportToggle(Rectangle row, const char *label, bool *value, float fontSize) {
-    ExportText(label, row.x, row.y + (row.height - fontSize) * .5f - 1.f,
-               fontSize, (Color){201, 202, 208, 255});
-    Rectangle track = {row.x + row.width - 44.f, row.y + (row.height - 26.f) * .5f,
-                       44.f, 26.f};
-    bool hover = ExportHover(row);
-    if (hover && ExportPressed()) *value = !*value;
-    FillRR(track, 13.f, *value ? (Color){59, 130, 246, 255} : (Color){58, 59, 66, 255});
-    float knobX = *value ? track.x + 21.f : track.x + 3.f;
-    FillRR((Rectangle){knobX, track.y + 3.f, 20.f, 20.f}, 10.f,
-           (Color){255, 255, 255, 255});
-}
+// "Include metadata ........ [switch]"
+static void Toggle(Clay_String id, Clay_String label, bool *value) {
+    Clay_ElementId eid = CLAY_SID(id);
+    if (Clay_PointerOver(eid) && Pressed()) *value = !*value;
 
-static void ExportApplyPreset(int preset) {
-    static const int widths[] = {1920, 3840, 1920, 1280};
-    static const int heights[] = {1080, 2160, 1080, 720};
-    if (preset >= 0 && preset < 4) {
-        gExportPreset = preset;
-        gExportWidth = widths[preset];
-        gExportHeight = heights[preset];
-    } else {
-        gExportPreset = 4;
+    CLAY(eid, {
+        .layout = {
+            .sizing = { .width = CLAY_SIZING_GROW(0) },
+            .padding = { 0, 0, 7, 4 },
+            .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+        Text(label, FONT_MEDIUM, FS_LABEL, C_TEXT);
+        Spacer();
+        CLAY(AUTO_ID(), {
+            .layout = {
+                .sizing = { CLAY_SIZING_FIXED(TOGGLE_W), CLAY_SIZING_FIXED(TOGGLE_H) },
+                .padding = { 3, 3, 0, 0 },
+                .childAlignment = { *value ? CLAY_ALIGN_X_RIGHT : CLAY_ALIGN_X_LEFT, CLAY_ALIGN_Y_CENTER } },
+            .backgroundColor = *value ? C_BLUE : C_TOGGLE_OFF,
+            .cornerRadius = CLAY_CORNER_RADIUS(TOGGLE_H / 2.0f) }) {
+            CLAY(AUTO_ID(), {
+                .layout = { .sizing = { CLAY_SIZING_FIXED(KNOB), CLAY_SIZING_FIXED(KNOB) } },
+                .backgroundColor = C_WHITE,
+                .cornerRadius = CLAY_CORNER_RADIUS(KNOB / 2.0f) }) {}
+        }
     }
 }
 
-static void ExportChangeDimension(bool isWidth, int delta) {
-    if (isWidth) {
-        gExportWidth = ExportClampWidth(gExportWidth + delta);
-        if (gExportAspectLock)
-            gExportHeight = ExportClampHeight((int)lround((double)gExportWidth * 1080.0 / 1920.0));
-    } else {
-        gExportHeight = ExportClampHeight(gExportHeight + delta);
-        if (gExportAspectLock)
-            gExportWidth = ExportClampWidth((int)lround((double)gExportHeight * 1920.0 / 1080.0));
-    }
-    gExportPreset = 4;
-}
-
-static double ExportTimelineDuration(void) {
-    double duration = 0.0;
-    for (int i = 0; i < gTimelineClipCount; i++) {
-        const TimelineClipUi *clip = &gTimelineClips[i];
-        double end = (double)clip->start + (double)clip->duration;
-        if (end > duration) duration = end;
-    }
-    return duration;
-}
-
-static double ExportEstimateMB(void) {
-    double pixels = (double)gExportWidth * (double)gExportHeight;
-    if (gExportTab == 0) {
-        static const double bytesPerPixel[] = {1.7, .25, .2, .1};
-        return pixels * bytesPerPixel[gExportImageFormat] / 1.0e6;
-    }
-    static const double mbpsAt1080p30[] = {3.0, 6.0, 10.0, 20.0};
-    double duration = ExportTimelineDuration();
-    double rate = mbpsAt1080p30[gExportQuality] *
-                  (pixels / (1920.0 * 1080.0)) *
-                  pow((double)gExportFpsValues[gExportFpsIndex] / 30.0, .7);
-    return rate * duration / 8.0;
-}
-
-static const char *ExportSummary(void) {
-    static char summary[192];
-    const char *format = gExportTab == 0 ? gExportImageLabels[gExportImageFormat] :
-                                          gExportVideoLabels[gExportVideoFormat];
-    if (gExportTab == 0)
-        snprintf(summary, sizeof(summary), "%d × %d  ·  %s  ·  ~%.1f MB",
-                 gExportWidth, gExportHeight, format, ExportEstimateMB());
-    else
-        snprintf(summary, sizeof(summary), "%d × %d  ·  %s  ·  %d fps  ·  ~%.1f MB",
-                 gExportWidth, gExportHeight, format, gExportFpsValues[gExportFpsIndex],
-                 ExportEstimateMB());
-    return summary;
-}
-
-static void ExportDrawFormatCard(Rectangle card, float s) {
-    ExportPanelCard(card, "Format", I_MOUNTAIN);
-    float x = card.x + 14.f * s;
-    float y = card.y + 42.f * s;
-    float w = card.width - 28.f * s;
-    if (gExportTab == 0) {
-        const char *const formats[] = {"PNG", "JPG", "WebP", "AVIF"};
-        ExportSegmented((Rectangle){x, y, w, 32.f * s}, formats, 4,
-                        &gExportImageFormat, 12.f * s);
-        y += 38.f * s;
-        ExportToggle((Rectangle){x, y, w, 24.f * s}, "Transparent background",
-                     &gExportTransparent, 13.f * s);
-        y += 31.f * s;
-        ExportText("Color space", x, y, 12.f * s, (Color){154, 156, 165, 255});
-        y += 16.f * s;
-        const char *const spaces[] = {"sRGB", "Display P3"};
-        ExportSegmented((Rectangle){x, y, w, 30.f * s}, spaces, 2,
-                        &gExportColorSpace, 12.f * s);
-        y += 35.f * s;
-        ExportToggle((Rectangle){x, y, w, 24.f * s}, "Include metadata",
-                     &gExportMetadata, 13.f * s);
-    } else {
-        const char *const formats[] = {"MP4", "WebM", "GIF"};
-        ExportSegmented((Rectangle){x, y, w, 32.f * s}, formats, 3,
-                        &gExportVideoFormat, 12.f * s);
-        y += 38.f * s;
-        ExportText("Frame rate (fps)", x, y, 12.f * s, (Color){154, 156, 165, 255});
-        y += 16.f * s;
-        const char *const fps[] = {"24", "30", "60"};
-        ExportSegmented((Rectangle){x, y, w, 30.f * s}, fps, 3,
-                        &gExportFpsIndex, 12.f * s);
-        y += 36.f * s;
-        ExportText("Quality", x, y, 12.f * s, (Color){154, 156, 165, 255});
-        y += 16.f * s;
-        ExportSegmented((Rectangle){x, y, w, 30.f * s}, gExportQualityLabels, 4,
-                        &gExportQuality, 11.f * s);
-        y += 36.f * s;
-        ExportToggle((Rectangle){x, y, w, 24.f * s}, "Include audio",
-                     &gExportAudio, 13.f * s);
+// small muted caption above a selector ("Frame rate (fps)", "Quality")
+static void SubLabel(Clay_String s) {
+    CLAY(AUTO_ID(), {
+        .layout = { .sizing = { .height = CLAY_SIZING_FIXED(15) }, .padding = { 4, 0, 0, 0 },
+                    .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+        Text(s, FONT_REGULAR, FS_SUB, C_MUTED);
     }
 }
 
-static void ExportDrawDimensionField(Rectangle field, const char *label,
-                                     int value, bool isWidth, float s) {
-    FillRR(field, 10.f * s, (Color){30, 31, 36, 255});
-    StrokeRR(field, 10.f * s, 1.f, (Color){43, 44, 50, 255});
-    ExportText(label, field.x + 10.f * s, field.y + 14.f * s, 11.f * s,
-               (Color){143, 147, 157, 255});
-    float valueX = field.x + 35.f * s;
-    ExportText(TextFormat("%d", value), valueX, field.y + 11.f * s, 15.f * s,
-               (Color){238, 239, 243, 255});
-    float valueW = ExportTextWidth(TextFormat("%d", value), 15.f * s);
-    ExportText("px", valueX + valueW + 3.f * s, field.y + 15.f * s, 10.f * s,
-               (Color){143, 147, 157, 255});
-    Rectangle up = {field.x + field.width - 25.f * s, field.y + 4.f * s,
-                    20.f * s, 17.f * s};
-    Rectangle down = {field.x + field.width - 25.f * s, field.y + 22.f * s,
-                      20.f * s, 17.f * s};
-    bool upHover = ExportHover(up), downHover = ExportHover(down);
-    if (upHover) FillRR(up, 5.f * s, (Color){49, 51, 58, 255});
-    if (downHover) FillRR(down, 5.f * s, (Color){49, 51, 58, 255});
-    DrawIcon(I_CHEV_UP, (Rectangle){up.x + 5.f * s, up.y + 2.f * s, 10.f * s, 10.f * s},
-             upHover ? (Color){242, 242, 244, 255} : (Color){154, 156, 165, 255}, 0.f);
-    DrawIcon(I_CHEV_DN, (Rectangle){down.x + 5.f * s, down.y + 2.f * s, 10.f * s, 10.f * s},
-             downHover ? (Color){242, 242, 244, 255} : (Color){154, 156, 165, 255}, 0.f);
+// "W   1920 px  [^v]". Returns the requested change (0 if none); Shift = steps of 10.
+static int NumberField(Clay_String id, Clay_String label, int value) {
+    int delta = 0;
     int step = (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT)) ? 10 : 1;
-    if (upHover && ExportPressed()) ExportChangeDimension(isWidth, step);
-    if (downHover && ExportPressed()) ExportChangeDimension(isWidth, -step);
-}
+    Clay_ElementId up = CLAY_SIDI(id, 1), down = CLAY_SIDI(id, 2);
+    bool upHov = Clay_PointerOver(up), downHov = Clay_PointerOver(down);
+    if (upHov && Pressed())   delta = step;
+    if (downHov && Pressed()) delta = -step;
 
-static void ExportDrawSizeCard(Rectangle card, float s) {
-    ExportPanelCard(card, "Size", I_SCALE);
-    float x = card.x + 14.f * s;
-    float y = card.y + 41.f * s;
-    float w = card.width - 28.f * s;
-    ExportSegmented((Rectangle){x, y, w, 34.f * s}, gExportPresetLabels, 5,
-                    &gExportPreset, 9.5f * s);
-    if (gExportPreset < 4) ExportApplyPreset(gExportPreset);
-
-    y += 44.f * s;
-    float fieldGap = 7.f * s;
-    float lockW = 34.f * s;
-    float fieldW = (w - lockW - fieldGap * 2.f) * .5f;
-    ExportDrawDimensionField((Rectangle){x, y, fieldW, 43.f * s}, "W",
-                             gExportWidth, true, s);
-    Rectangle lock = {x + fieldW + fieldGap, y + 2.f * s, lockW, 39.f * s};
-    bool lockHover = ExportHover(lock);
-    if (lockHover && ExportPressed()) gExportAspectLock = !gExportAspectLock;
-    FillRR(lock, 10.f * s, lockHover ? (Color){39, 42, 50, 255} : (Color){29, 30, 35, 255});
-    StrokeRR(lock, 10.f * s, 1.f, gExportAspectLock ? (Color){69, 111, 183, 255} : (Color){43, 45, 52, 255});
-    DrawIcon(I_LINK, (Rectangle){lock.x + 9.f * s, lock.y + 10.f * s, 16.f * s, 16.f * s},
-             gExportAspectLock ? (Color){76, 145, 255, 255} : (Color){154, 156, 165, 255}, 0.f);
-    ExportDrawDimensionField((Rectangle){x + fieldW + fieldGap * 2.f + lockW, y,
-                                          fieldW, 43.f * s}, "H",
-                             gExportHeight, false, s);
-    ExportText(gExportAspectLock ? "Aspect ratio locked" : "Aspect ratio unlocked",
-               x, y + 49.f * s, 11.f * s, (Color){154, 156, 165, 255});
-}
-
-static void ExportPickFolder(void) {
-#ifdef _WIN32
-    HRESULT comResult = CoInitialize(NULL);
-    bool uninitializeCom = SUCCEEDED(comResult);
-    BROWSEINFOW browse;
-    memset(&browse, 0, sizeof(browse));
-    browse.hwndOwner = GetWindowHandle();
-    browse.lpszTitle = L"Choose export folder";
-    browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_EDITBOX;
-    if (uninitializeCom) browse.ulFlags |= BIF_NEWDIALOGSTYLE;
-    LPITEMIDLIST item = SHBrowseForFolderW(&browse);
-    if (!item) {
-        if (uninitializeCom) CoUninitialize();
-        return;
-    }
-    wchar_t widePath[MAX_PATH] = {0};
-    bool found = SHGetPathFromIDListW(item, widePath) != 0;
-    CoTaskMemFree(item);
-    if (uninitializeCom) CoUninitialize();
-    if (found) {
-        int required = WideCharToMultiByte(CP_UTF8, 0, widePath, -1, NULL, 0, NULL, NULL);
-        if (required > 0 && (size_t)required <= sizeof(gExportFolder))
-            WideCharToMultiByte(CP_UTF8, 0, widePath, -1, gExportFolder, required, NULL, NULL);
-        else
-            snprintf(gExportFeedback, sizeof(gExportFeedback), "Selected folder path is too long");
-    }
-#else
-    snprintf(gExportFeedback, sizeof(gExportFeedback), "Folder selection is not available on this platform");
-#endif
-}
-
-static void ExportDrawFolderPath(const char *path, Rectangle area, float s) {
-    char display[160];
-    const char *value = (path && path[0]) ? path : "Choose a folder...";
-    snprintf(display, sizeof(display), "%s", value);
-    const float maxWidth = area.width;
-    if (ExportTextWidth(display, 12.f * s) > maxWidth) {
-        size_t length = strlen(display);
-        while (length > 8) {
-            const char *suffix = display + (length > 34 ? length - 34 : 0);
-            char candidate[160];
-            snprintf(candidate, sizeof(candidate), "…%s", suffix);
-            if (ExportTextWidth(candidate, 12.f * s) <= maxWidth) {
-                snprintf(display, sizeof(display), "%s", candidate);
-                break;
+    CLAY(CLAY_SID(id), {
+        .layout = {
+            .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(NUM_H) },
+            .padding = { 10, 6, 0, 0 },
+            .childGap = 5,
+            .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } },
+        .backgroundColor = C_FIELD,
+        .cornerRadius = CLAY_CORNER_RADIUS(FIELD_RADIUS) }) {
+        Text(label, FONT_SEMIBOLD, FS_TAG, C_MUTED);
+        Spacer();
+        Text(Str(Tmp("%d", value)), FONT_SEMIBOLD, FS_LABEL, C_TEXT);
+        Text(CLAY_STRING("px"), FONT_REGULAR, FS_SUB, C_MUTED);
+        CLAY(AUTO_ID(), { .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM } }) {
+            CLAY(up, {
+                .layout = { .sizing = { CLAY_SIZING_FIXED(22), CLAY_SIZING_FIXED(16) },
+                            .childAlignment = { CLAY_ALIGN_X_CENTER, CLAY_ALIGN_Y_CENTER } } }) {
+                Icon(ICON_CHEV_UP, 13, upHov ? C_TEXT : C_MUTED);
             }
-            length--;
-            display[length] = '\0';
+            CLAY(down, {
+                .layout = { .sizing = { CLAY_SIZING_FIXED(22), CLAY_SIZING_FIXED(16) },
+                            .childAlignment = { CLAY_ALIGN_X_CENTER, CLAY_ALIGN_Y_CENTER } } }) {
+                Icon(ICON_CHEV_DOWN, 13, downHov ? C_TEXT : C_MUTED);
+            }
         }
     }
-    ExportText(display, area.x, area.y, 12.f * s,
-               (Color){154, 156, 165, 255});
+    return delta;
 }
 
-static void ExportDrawSaveCard(Rectangle card, float s) {
-    ExportPanelCard(card, "Save to", I_LIBRARY);
-    float x = card.x + 14.f * s;
-    float y = card.y + 41.f * s;
-    float w = card.width - 28.f * s;
-    const char *ext = gExportTab == 0 ? gExportImageExts[gExportImageFormat] :
-                                       gExportVideoExts[gExportVideoFormat];
-    Rectangle filename = {x, y, w, 43.f * s};
-    FillRR(filename, 10.f * s, (Color){30, 31, 36, 255});
-    ExportText(gExportName, filename.x + 13.f * s, filename.y + 13.f * s,
-               13.f * s, (Color){236, 236, 240, 255});
-    char extension[24];
-    snprintf(extension, sizeof(extension), ".%s", ext);
-    float extW = ExportTextWidth(extension, 13.f * s);
-    ExportText(extension, filename.x + filename.width - extW - 13.f * s,
-               filename.y + 13.f * s, 13.f * s, (Color){154, 156, 165, 255});
-
-    y += 51.f * s;
-    Rectangle folder = {x, y, w, 43.f * s};
-    FillRR(folder, 10.f * s, (Color){30, 31, 36, 255});
-    DrawIcon(I_LIBRARY, (Rectangle){folder.x + 11.f * s, folder.y + 13.f * s,
-                                     17.f * s, 17.f * s},
-             (Color){154, 156, 165, 255}, 0.f);
-    float changeW = 59.f * s;
-    Rectangle change = {folder.x + folder.width - changeW - 6.f * s,
-                         folder.y + 6.f * s, changeW, 31.f * s};
-    bool hover = ExportHover(change);
-    FillRR(change, 8.f * s, hover ? (Color){42, 43, 50, 255} : (Color){0, 0, 0, 0});
-    ExportText("Change", change.x + 9.f * s, change.y + 9.f * s, 11.f * s,
-               hover ? (Color){242, 242, 244, 255} : (Color){154, 156, 165, 255});
-    Rectangle pathArea = {folder.x + 37.f * s, folder.y + 14.f * s,
-                          folder.width - 37.f * s - changeW - 18.f * s, 17.f * s};
-    ExportDrawFolderPath(gExportFolder, pathArea, s);
-    if (hover && ExportPressed()) ExportPickFolder();
-}
-
-static void ExportDrawTabBar(Rectangle rect) {
-    FillRR(rect, 15.f, (Color){14, 15, 18, 255});
-    StrokeRR(rect, 15.f, 1.f, (Color){32, 33, 38, 255});
-    const char *labels[] = {"Image", "Video"};
-    const int icons[] = {I_MOUNTAIN, I_FILM};
-    float pad = 6.f;
-    float gap = 4.f;
-    float w = (rect.width - pad * 2.f - gap) * .5f;
-    for (int i = 0; i < 2; i++) {
-        Rectangle item = {rect.x + pad + i * (w + gap), rect.y + pad,
-                          w, rect.height - pad * 2.f};
-        bool hover = ExportHover(item);
-        bool selected = gExportTab == i;
-        if (hover && ExportPressed()) {
-            gExportTab = i;
-            gExportScroll = 0.f;
-            gExportFeedback[0] = 0;
+// A bordered section: icon + title, then whatever `body` lays out.
+static void Card(int icon, Clay_String title, void (*body)(void)) {
+    CLAY(CLAY_SID(title), {
+        .layout = {
+            .sizing = { .width = CLAY_SIZING_GROW(0) },
+            .padding = { CARD_PAD, CARD_PAD, CARD_PAD, CARD_PAD },
+            .childGap = CARD_GAP,
+            .layoutDirection = CLAY_TOP_TO_BOTTOM },
+        .backgroundColor = C_CARD,
+        .cornerRadius = CLAY_CORNER_RADIUS(CARD_RADIUS),
+        .border = { .color = C_CARD_BORDER, .width = { 1, 1, 1, 1, 0 } } }) {
+        CLAY(AUTO_ID(), {
+            .layout = { .sizing = { .height = CLAY_SIZING_FIXED(18) },
+                        .padding = { 6, 0, 0, 0 }, .childGap = 13,
+                        .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+            Icon(icon, ICON_SIZE_PX, C_MUTED);
+            Text(title, FONT_SEMIBOLD, FS_CARD_TITLE, C_TEXT);
         }
-        if (selected) {
-            FillRR(item, 11.f, (Color){38, 39, 45, 255});
-            StrokeRR(item, 11.f, 1.f, (Color){48, 49, 56, 255});
-        }
-        Color fg = selected ? (Color){242, 242, 244, 255} :
-                   hover ? (Color){214, 215, 220, 255} : (Color){154, 156, 165, 255};
-        float tw = ExportTextWidth(labels[i], 13.f);
-        float groupW = 17.f + 7.f + tw;
-        float groupX = item.x + (item.width - groupW) * .5f;
-        DrawIcon(icons[i], (Rectangle){groupX, item.y + (item.height - 17.f) * .5f,
-                                       17.f, 17.f}, fg, 0.f);
-        ExportText(labels[i], groupX + 24.f,
-                   item.y + (item.height - 13.f) * .5f - 1.f, 13.f, fg);
+        body();
     }
 }
 
-static void ExportDrawHeader(Rectangle panel, float s, Rectangle *closeRect) {
-    float pad = 17.f * s;
-    DrawIcon(I_EXPORT, (Rectangle){panel.x + pad, panel.y + 18.f * s,
-                                   21.f * s, 21.f * s},
-             (Color){224, 227, 234, 255}, 0.f);
-    ExportText("Export", panel.x + pad + 31.f * s, panel.y + 17.f * s,
-               20.f * s, (Color){242, 242, 244, 255});
-    *closeRect = (Rectangle){panel.x + panel.width - pad - 36.f * s,
-                             panel.y + 12.f * s, 36.f * s, 36.f * s};
-    bool hover = ExportHover(*closeRect);
-    FillRR(*closeRect, 10.f * s, hover ? (Color){40, 42, 49, 255} : (Color){28, 29, 34, 255});
-    StrokeRR(*closeRect, 10.f * s, 1.f, (Color){47, 49, 56, 255});
-    DrawIcon(I_CLOSE, (Rectangle){closeRect->x + 9.f * s, closeRect->y + 9.f * s,
-                                  18.f * s, 18.f * s},
-             hover ? (Color){242, 242, 244, 255} : (Color){205, 207, 214, 255}, 0.f);
+// ---------- size logic ----------
+static int ClampDim(int v) { return v < 16 ? 16 : (v > 8192 ? 8192 : v); }
+
+static void ApplyPreset(void) {
+    static const int PW[] = { PROJ_W, 3840, 1920, 1280 };
+    static const int PH[] = { PROJ_H, 2160, 1080, 720 };
+    if (g.preset < 4) { g.w = PW[g.preset]; g.h = PH[g.preset]; }
 }
 
-static void ExportDrawFooter(Rectangle panel, float s, float innerX, float innerW,
-                             float footerY, double duration) {
-    DrawLineEx((Vector2){innerX, footerY - 11.f * s},
-               (Vector2){innerX + innerW, footerY - 11.f * s},
-               1.f, (Color){40, 42, 48, 255});
-    ExportText(ExportSummary(), innerX + 1.f * s, footerY - 1.f * s,
-               11.5f * s, (Color){151, 155, 164, 255});
-
-    bool hasVideoFormat = gExportTab == 1 && gExportVideoFormat == 0;
-    bool canExport = hasVideoFormat && duration > 0.0 && ExportBackendAvailable();
-    const char *buttonText = gExportTab == 0 ? "Image export coming soon" :
-                             gExportVideoFormat != 0 ? "Format export coming soon" :
-                             duration <= 0.0 ? "Add a clip to export" :
-                             !ExportBackendAvailable() ? "Export backend unavailable" : "Export";
-    Rectangle button = {innerX, footerY + 20.f * s, innerW, 51.f * s};
-    bool hover = canExport && ExportHover(button);
-    FillRR(button, 16.f * s, canExport ?
-           (hover ? (Color){228, 230, 235, 255} : (Color){244, 244, 246, 255}) :
-                    (Color){42, 43, 49, 255});
-    StrokeRR(button, 16.f * s, 1.f, canExport ? (Color){255, 255, 255, 255} :
-                                                    (Color){61, 63, 70, 255});
-    float iconW = 18.f * s;
-    float textW = ExportTextWidth(buttonText, 15.f * s);
-    float groupW = iconW + 9.f * s + textW;
-    float groupX = button.x + (button.width - groupW) * .5f;
-    DrawIcon(I_EXPORT, (Rectangle){groupX, button.y + 16.f * s, iconW, iconW},
-             canExport ? (Color){20, 21, 24, 255} : (Color){146, 149, 158, 255}, 0.f);
-    ExportText(buttonText, groupX + iconW + 9.f * s, button.y + 17.f * s,
-               15.f * s, canExport ? (Color){20, 21, 24, 255} : (Color){146, 149, 158, 255});
-
-    if (hover && ExportPressed()) {
-        bool ok = PlutoSubmitExport(gExportWidth, gExportHeight,
-                                    gExportFpsValues[gExportFpsIndex],
-                                    gExportQuality, gExportAudio,
-                                    gExportFolder, gExportName);
-        if (ok) {
-            gExportPanelOpen = false;
-            gExportFeedback[0] = 0;
-        } else if (gBackendMessage[0]) {
-            snprintf(gExportFeedback, sizeof(gExportFeedback), "%s", gBackendMessage);
-        }
+static void ChangeSize(bool isWidth, int delta) {
+    if (isWidth) {
+        g.w = ClampDim(g.w + delta);
+        if (g.lock) g.h = ClampDim((int)lround((double)g.w * PROJ_H / PROJ_W));
+    } else {
+        g.h = ClampDim(g.h + delta);
+        if (g.lock) g.w = ClampDim((int)lround((double)g.h * PROJ_W / PROJ_H));
     }
-    if (gExportFeedback[0]) {
-        ExportText(gExportFeedback, innerX + 1.f * s, footerY - 25.f * s,
-                   10.5f * s, (Color){231, 171, 107, 255});
-    }
-    (void)panel;
+    g.preset = 4;   // Custom
 }
 
-static void DrawExportPanel(void) {
-    if (gExportPanelT < .005f) return;
+// Rough size guess so the summary line changes with the settings. Swap for a real estimate.
+static double EstimateMB(void) {
+    double px = (double)g.w * g.h;
+    if (g.tab == 0) {
+        static const double bytesPerPx[] = { 1.7, 0.25, 0.2, 0.1 };
+        return px * bytesPerPx[g.imgFmt] / 1e6;
+    }
+    static const double mbps1080p30[] = { 3, 6, 10, 20 };
+    static const double fmtMul[] = { 1.0, 0.8, 3.0 };
+    double rate = mbps1080p30[g.quality] * (px / (1920.0 * 1080.0)) * pow(FPS_VALUES[g.fps] / 30.0, 0.7);
+    return rate * fmtMul[g.vidFmt] * PROJ_SECONDS / 8.0;
+}
 
-    int screenW = GetScreenWidth();
-    int screenH = GetScreenHeight();
-    float s = ExportClamp(fminf(1.f, ((float)screenH - 60.f) / 760.f), .78f, 1.f);
-    float width = fminf(430.f * s, (float)screenW - 16.f);
-    float height = (float)screenH - 16.f;
-    float x = (float)screenW - width - 8.f + (1.f - gExportPanelT) * (width + 22.f);
-    float y = 8.f;
-    Rectangle panel = {x, y, width, height};
-    Vector2 mouse = GetMousePosition();
-    Color scrim = (Color){5, 6, 8, (unsigned char)(54.f * gExportPanelT)};
-    FillRR((Rectangle){0.f, 0.f, (float)screenW, (float)screenH}, 0.f, scrim);
+static const char *SummaryText(void) {
+    if (g.tab == 0)
+        return Tmp("%d \xC3\x97 %d \xC2\xB7 %s \xC2\xB7 ~%.1f MB", g.w, g.h, IMG_LABEL[g.imgFmt], EstimateMB());
+    return Tmp("%d \xC3\x97 %d \xC2\xB7 %s \xC2\xB7 %d fps \xC2\xB7 ~%.1f MB",
+               g.w, g.h, VID_LABEL[g.vidFmt], FPS_VALUES[g.fps], EstimateMB());
+}
 
-    BeginScissorMode(0, 0, screenW, screenH);
-    FillRR((Rectangle){panel.x - 5.f * s, panel.y + 5.f * s,
-                       panel.width, panel.height}, 18.f * s,
-           (Color){0, 0, 0, (unsigned char)(90.f * gExportPanelT)});
-    FillRR(panel, 18.f * s, (Color){19, 20, 24, 255});
-    StrokeRR(panel, 18.f * s, 1.f * s, (Color){42, 44, 50, 255});
+// ---------- hooks you fill in ----------
+static void PickFolder(void) {
+    // const char *p = tinyfd_selectFolderDialog("Save to", NULL);   // tinyfiledialogs
+    // if (p) snprintf(g.folder, sizeof g.folder, "%s", p);
+    printf("TODO: open a folder picker\n");
+}
 
-    Rectangle close;
-    ExportDrawHeader(panel, s, &close);
-    if (ExportHover(close) && ExportPressed()) gExportPanelOpen = false;
-
-    float pad = 17.f * s;
-    float innerX = panel.x + pad;
-    float innerW = panel.width - pad * 2.f;
-    Rectangle tabs = {innerX, panel.y + 59.f * s, innerW, 43.f * s};
-    ExportDrawTabBar(tabs);
-
-    float contentY = panel.y + 111.f * s;
-    float footerY = panel.y + panel.height - 90.f * s;
-    Rectangle content = {innerX, contentY, innerW,
-                          fmaxf(40.f * s, footerY - contentY - 13.f * s)};
-    float formatH = 224.f * s;
-    float sizeH = 166.f * s;
-    float saveH = 143.f * s;
-    float gap = 12.f * s;
-    float totalContent = formatH + gap + sizeH + gap + saveH;
-    float maxScroll = fmaxf(0.f, totalContent - content.height);
-    if (ExportHover(content) && fabsf(gWheelDelta) > .001f)
-        gExportScroll = ExportClamp(gExportScroll - gWheelDelta * 36.f * s, 0.f, maxScroll);
+static void DoExport(void) {
+    if (g.tab == 0)
+        printf("export image: %s.%s %dx%d metadata=%d transparent=%d\n",
+               g.name, IMG_EXT[g.imgFmt], g.w, g.h, g.metadata, g.transparent);
     else
-        gExportScroll = ExportClamp(gExportScroll, 0.f, maxScroll);
-
-    BeginScissorMode((int)content.x, (int)content.y,
-                     (int)fmaxf(1.f, content.width), (int)fmaxf(1.f, content.height));
-    float cardY = content.y - gExportScroll;
-    Rectangle formatCard = {content.x, cardY, content.width, formatH};
-    Rectangle sizeCard = {content.x, cardY + formatH + gap, content.width, sizeH};
-    Rectangle saveCard = {content.x, cardY + formatH + gap + sizeH + gap,
-                          content.width, saveH};
-    ExportDrawFormatCard(formatCard, s);
-    ExportDrawSizeCard(sizeCard, s);
-    ExportDrawSaveCard(saveCard, s);
-    EndScissorMode();
-
-    if (maxScroll > 0.f) {
-        float trackH = content.height;
-        float thumbH = fmaxf(24.f * s, trackH * (content.height / totalContent));
-        float thumbY = content.y + (trackH - thumbH) * (gExportScroll / maxScroll);
-        FillRR((Rectangle){panel.x + panel.width - 5.f * s, content.y,
-                           2.f * s, trackH}, 1.f, (Color){38, 39, 45, 180});
-        FillRR((Rectangle){panel.x + panel.width - 5.f * s, thumbY,
-                           2.f * s, thumbH}, 1.f, (Color){99, 102, 113, 220});
-    }
-
-    double duration = ExportTimelineDuration();
-    ExportDrawFooter(panel, s, innerX, innerW, footerY, duration);
-
-    /* Outside-click dismissal is delayed until the drawer has settled so the
-       opening click cannot instantly close it. */
-    if (gExportPanelOpen && gExportPanelT > .82f &&
-        GetTime() - gExportPanelOpenedAt > .18 && ExportPressed() &&
-        !CheckCollisionPointRec(mouse, panel))
-        gExportPanelOpen = false;
-    EndScissorMode();
+        printf("export video: %s.%s %dx%d %dfps quality=%d audio=%d\n",
+               g.name, VID_EXT[g.vidFmt], g.w, g.h, FPS_VALUES[g.fps], g.quality, g.audio);
 }
 
-#endif /* STELLA_EXPORT_PANEL_H */
+// ---------- card bodies ----------
+static void FormatImageBody(void) {
+    const Clay_String fmt[] = { CLAY_STRING("PNG"), CLAY_STRING("JPG"), CLAY_STRING("WebP"), CLAY_STRING("AVIF") };
+    const Clay_String cs[]  = { CLAY_STRING("sRGB"), CLAY_STRING("Display P3") };
+    Segmented(CLAY_STRING("ImgFmt"), fmt, 4, &g.imgFmt, NULL);
+    Toggle(CLAY_STRING("TglTransparent"), CLAY_STRING("Transparent background"), &g.transparent);
+    SubLabel(CLAY_STRING("Color space"));
+    Segmented(CLAY_STRING("ColorSpace"), cs, 2, &g.colorSpace, NULL);
+    Toggle(CLAY_STRING("TglMeta"), CLAY_STRING("Include metadata"), &g.metadata);
+}
+
+static void FormatVideoBody(void) {
+    const Clay_String fmt[] = { CLAY_STRING("MP4"), CLAY_STRING("WebM"), CLAY_STRING("GIF") };
+    const Clay_String fps[] = { CLAY_STRING("24"), CLAY_STRING("30"), CLAY_STRING("60") };
+    const Clay_String q[]   = { CLAY_STRING("Low"), CLAY_STRING("Medium"), CLAY_STRING("High"), CLAY_STRING("Max") };
+    Segmented(CLAY_STRING("VidFmt"), fmt, 3, &g.vidFmt, NULL);
+    SubLabel(CLAY_STRING("Frame rate (fps)"));
+    Segmented(CLAY_STRING("Fps"), fps, 3, &g.fps, NULL);
+    SubLabel(CLAY_STRING("Quality"));
+    Segmented(CLAY_STRING("Quality"), q, 4, &g.quality, NULL);
+    Toggle(CLAY_STRING("TglAudio"), CLAY_STRING("Include audio"), &g.audio);
+}
+
+static void SizeBody(void) {
+    const Clay_String presets[] = { CLAY_STRING("Original"), CLAY_STRING("4K"), CLAY_STRING("1080p"),
+                                    CLAY_STRING("720p"), CLAY_STRING("Custom") };
+    if (Segmented(CLAY_STRING("Preset"), presets, 5, &g.preset, NULL)) ApplyPreset();
+
+    CLAY(AUTO_ID(), {
+        .layout = { .sizing = { .width = CLAY_SIZING_GROW(0) }, .childGap = 4,
+                    .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+        int dw = NumberField(CLAY_STRING("FieldW"), CLAY_STRING("W"), g.w);
+
+        // link button: soft blue glow behind a blue icon while the ratio is locked
+        Clay_ElementId link = CLAY_ID("LinkBtn");
+        if (Clay_PointerOver(link) && Pressed()) g.lock = !g.lock;
+        CLAY(link, {
+            .layout = { .sizing = { CLAY_SIZING_FIXED(30), CLAY_SIZING_FIXED(30) },
+                        .childAlignment = { CLAY_ALIGN_X_CENTER, CLAY_ALIGN_Y_CENTER } },
+            .backgroundColor = g.lock ? C_BLUE_GLOW : C_NONE,
+            .cornerRadius = CLAY_CORNER_RADIUS(10) }) {
+            Icon(ICON_LINK, 17, g.lock ? C_BLUE : C_MUTED);
+        }
+
+        int dh = NumberField(CLAY_STRING("FieldH"), CLAY_STRING("H"), g.h);
+        if (dw) ChangeSize(true, dw);
+        if (dh) ChangeSize(false, dh);
+    }
+}
+
+static void SaveBody(void) {
+    const char *ext = (g.tab == 0) ? IMG_EXT[g.imgFmt] : VID_EXT[g.vidFmt];
+
+    CLAY(AUTO_ID(), {
+        .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(FIELD_H) },
+                    .padding = { 13, 13, 0, 0 },
+                    .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } },
+        .backgroundColor = C_FIELD,
+        .cornerRadius = CLAY_CORNER_RADIUS(FIELD_RADIUS) }) {
+        Text(Str(g.name), FONT_MEDIUM, FS_LABEL, C_TEXT);
+        Spacer();
+        Text(Str(Tmp(".%s", ext)), FONT_REGULAR, FS_LABEL, C_MUTED);
+    }
+
+    Clay_ElementId change = CLAY_ID("ChangeFolder");
+    bool hov = Clay_PointerOver(change);
+    if (hov && Pressed()) PickFolder();
+
+    CLAY(AUTO_ID(), {
+        .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(FIELD_H) },
+                    .padding = { 12, 3, 0, 0 },
+                    .childGap = 13,
+                    .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } },
+        .backgroundColor = C_FIELD,
+        .cornerRadius = CLAY_CORNER_RADIUS(FIELD_RADIUS) }) {
+        Icon(ICON_FOLDER, ICON_SIZE_PX, C_MUTED);
+        Text(g.folder[0] ? Str(g.folder) : CLAY_STRING("Choose a folder..."), FONT_REGULAR, FS_FOLDER, C_MUTED);
+        Spacer();
+        CLAY(change, {
+            .layout = { .padding = { 10, 10, 6, 6 } },
+            .backgroundColor = hov ? C_PILL : C_NONE,
+            .cornerRadius = CLAY_CORNER_RADIUS(8) }) {
+            Text(CLAY_STRING("Change"), FONT_MEDIUM, FS_SUB, hov ? C_TEXT : C_MUTED);
+        }
+    }
+}
+
+// ---------- page sections ----------
+static void Header(void) {
+    CLAY(AUTO_ID(), {
+        .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(HEADER_H) },
+                    .padding = { 6, 0, 0, 0 },
+                    .childGap = 13, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+        Icon(ICON_UPLOAD, ICON_SIZE_PX, C_TEXT);
+        Text(CLAY_STRING("Export"), FONT_SEMIBOLD, FS_TITLE, C_TEXT);
+        Spacer();
+
+        Clay_ElementId close = CLAY_ID("Close");
+        bool hov = Clay_PointerOver(close);
+        if (hov && Pressed()) g_quit = true;
+        CLAY(close, {
+            .layout = { .sizing = { CLAY_SIZING_FIXED(HEADER_H), CLAY_SIZING_FIXED(HEADER_H) },
+                        .childAlignment = { CLAY_ALIGN_X_CENTER, CLAY_ALIGN_Y_CENTER } },
+            .backgroundColor = hov ? C_FIELD : C_NONE,
+            .cornerRadius = CLAY_CORNER_RADIUS(10) }) {
+            Icon(ICON_CLOSE, 14, hov ? C_TEXT : C_MUTED);
+        }
+    }
+}
+
+// Summary + Export button. They flow right under the last card (not pinned to the bottom).
+static void Footer(void) {
+    CLAY(AUTO_ID(), {
+        .layout = { .sizing = { .width = CLAY_SIZING_GROW(0) }, .childGap = 10,
+                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                    .childAlignment = { .x = CLAY_ALIGN_X_CENTER } } }) {
+        CLAY(AUTO_ID(), { .layout = { .sizing = { .height = CLAY_SIZING_FIXED(16) },
+                                      .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+            Text(Str(SummaryText()), FONT_REGULAR, FS_SUB, C_MUTED);
+        }
+
+        Clay_ElementId btn = CLAY_ID("ExportBtn");
+        bool hov = Clay_PointerOver(btn);
+        if (hov && Pressed()) DoExport();
+        CLAY(btn, {
+            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(EXPORT_H) },
+                        .childGap = 8,
+                        .childAlignment = { CLAY_ALIGN_X_CENTER, CLAY_ALIGN_Y_CENTER } },
+            .backgroundColor = hov ? C_BTN_HOVER : C_BTN_WHITE,
+            .cornerRadius = CLAY_CORNER_RADIUS(20) }) {
+            Icon(ICON_UPLOAD, ICON_SIZE_PX, C_DARK);
+            Text(CLAY_STRING("Export"), FONT_SEMIBOLD, FS_BTN, C_DARK);
+        }
+    }
+}
+
+static Clay_RenderCommandArray BuildUI(void) {
+    static const int TAB_ICONS[] = { ICON_IMAGE, ICON_VIDEO };
+    const Clay_String tabs[] = { CLAY_STRING("Image"), CLAY_STRING("Video") };
+
+    Clay_BeginLayout();
+    g_uid = 0;
+
+    CLAY(CLAY_ID("Panel"), {
+        .layout = {
+            .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
+            .padding = { PANEL_PAD, PANEL_PAD, PANEL_PAD, PANEL_PAD },
+            .childGap = GAP,
+            .layoutDirection = CLAY_TOP_TO_BOTTOM },
+        .backgroundColor = C_PANEL }) {
+
+        Header();
+        Segmented(CLAY_STRING("Tab"), tabs, 2, &g.tab, TAB_ICONS);
+
+        // cards + footer scroll together if the window is short
+        CLAY(CLAY_ID("Scroll"), {
+            .layout = {
+                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
+                .childGap = GAP,
+                .layoutDirection = CLAY_TOP_TO_BOTTOM },
+            .clip = { .vertical = true, .childOffset = Clay_GetScrollOffset() } }) {
+            Card(ICON_IMAGE,  CLAY_STRING("Format"),  g.tab == 0 ? FormatImageBody : FormatVideoBody);
+            Card(ICON_SIZE,   CLAY_STRING("Size"),    SizeBody);
+            Card(ICON_FOLDER, CLAY_STRING("Save to"), SaveBody);
+            Footer();
+        }
+    }
+    return Clay_EndLayout();
+}
+
+// ---------- app ----------
+// ASCII plus the middle dot and multiplication sign used in the summary line.
+static Font LoadUiFont(const char *path) {
+    int cps[100], n = 0;
+    for (int c = 32; c < 127; c++) cps[n++] = c;
+    cps[n++] = 0xB7;
+    cps[n++] = 0xD7;
+    return LoadFontEx(path, 48, cps, n);
+}
+
+int main(void) {
+    uint64_t memSize = Clay_MinMemorySize();
+    Clay_Arena arena = Clay_CreateArenaWithCapacityAndMemory(memSize, malloc(memSize));
+    Clay_Initialize(arena, (Clay_Dimensions){ WIN_W, WIN_H }, (Clay_ErrorHandler){ OnClayError });
+
+    Clay_Raylib_Initialize(WIN_W, WIN_H, "Stella - Export",
+                           FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT);
+    SetWindowMinSize(340, 520);
+
+    Font fonts[FONT_COUNT];
+    fonts[FONT_REGULAR]  = LoadUiFont("Inter-Regular.ttf");
+    fonts[FONT_MEDIUM]   = LoadUiFont("Inter-Medium.ttf");
+    fonts[FONT_SEMIBOLD] = LoadUiFont("Inter-SemiBold.ttf");
+    for (int i = 0; i < FONT_COUNT; i++) SetTextureFilter(fonts[i].texture, TEXTURE_FILTER_BILINEAR);
+    Clay_SetMeasureTextFunction(Raylib_MeasureText, fonts);
+
+    for (int i = 0; i < ICON_COUNT; i++) {
+        g_icons[i] = LoadTexture(ICON_FILES[i]);          // id == 0 if the file is missing
+        if (g_icons[i].id) {
+            GenTextureMipmaps(&g_icons[i]);
+            SetTextureFilter(g_icons[i], TEXTURE_FILTER_TRILINEAR);
+        }
+    }
+
+    while (!WindowShouldClose() && !g_quit) {
+        Clay_SetLayoutDimensions((Clay_Dimensions){ (float)GetScreenWidth(), (float)GetScreenHeight() });
+        Vector2 m = GetMousePosition();
+        Clay_SetPointerState((Clay_Vector2){ m.x, m.y }, IsMouseButtonDown(MOUSE_BUTTON_LEFT));
+        Clay_UpdateScrollContainers(true, (Clay_Vector2){ 0, GetMouseWheelMove() * 30 }, GetFrameTime());
+
+        Clay_RenderCommandArray cmds = BuildUI();
+
+        BeginDrawing();
+        ClearBackground((Color){ 19, 20, 24, 255 });
+        Clay_Raylib_Render(cmds, fonts);
+        EndDrawing();
+    }
+
+    Clay_Raylib_Close();
+    return 0;
+}
