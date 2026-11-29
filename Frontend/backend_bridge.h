@@ -1660,42 +1660,125 @@ static void PlutoRequestExport(void) {
 
 static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool includeAudio,
                               const char *folder, const char *baseName) {
-    if (!gBackend.submit) { strcpy(gBackendMessage, "Rust backend DLL is unavailable"); return false; }
+    if (!gBackend.submit) {
+        strcpy(gBackendMessage, "Rust backend DLL is unavailable");
+        return false;
+    }
     gBackendMessage[0] = 0;
-    OPENFILENAMEW dialog = {0};
-    wchar_t path[32768] = L"Stella_Export.mp4";
+
     wchar_t folderWide[2048] = {0};
     wchar_t nameWide[256] = L"Untitled Project";
-    if (baseName && baseName[0])
-        MultiByteToWideChar(CP_UTF8, 0, baseName, -1, nameWide, (int)(sizeof(nameWide) / sizeof(nameWide[0])));
-    if (folder && folder[0] &&
-        MultiByteToWideChar(CP_UTF8, 0, folder, -1, folderWide, (int)(sizeof(folderWide) / sizeof(folderWide[0]))) > 0) {
-        swprintf(path, sizeof(path) / sizeof(path[0]), L"%ls\\%ls.mp4", folderWide, nameWide);
+    wchar_t path[32768] = {0};
+
+    if (folder && folder[0]) {
+        int converted = MultiByteToWideChar(CP_UTF8, 0, folder, -1,
+                                             folderWide, (int)(sizeof(folderWide) / sizeof(folderWide[0])));
+        if (converted <= 0) {
+            strcpy(gBackendMessage, "Export folder path is invalid or too long");
+            return false;
+        }
     } else {
-        swprintf(path, sizeof(path) / sizeof(path[0]), L"%ls.mp4", nameWide);
+        wchar_t profile[2048] = {0};
+        DWORD count = GetEnvironmentVariableW(L"USERPROFILE", profile,
+                                               (DWORD)(sizeof(profile) / sizeof(profile[0])));
+        if (count == 0 || count >= sizeof(profile) / sizeof(profile[0])) {
+            strcpy(gBackendMessage, "Could not locate the default Stella export folder");
+            return false;
+        }
+        wchar_t videosWide[2048] = {0};
+        swprintf(videosWide, sizeof(videosWide) / sizeof(videosWide[0]),
+                 L"%ls\\Videos", profile);
+        if (!CreateDirectoryW(videosWide, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+            strcpy(gBackendMessage, "Could not create the default Videos folder");
+            return false;
+        }
+        swprintf(folderWide, sizeof(folderWide) / sizeof(folderWide[0]),
+                 L"%ls\\Videos\\Stella Exports", profile);
     }
-    dialog.lStructSize = sizeof(dialog);
-    dialog.hwndOwner = GetWindowHandle();
-    dialog.lpstrFile = path;
-    dialog.nMaxFile = (DWORD)(sizeof(path) / sizeof(path[0]));
-    dialog.lpstrFilter = L"MP4 video\0*.mp4\0All files\0*.*\0\0";
-    dialog.lpstrDefExt = L"mp4";
-    dialog.lpstrTitle = L"Export Stella project";
-    dialog.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_EXPLORER;
-    if (!GetSaveFileNameW(&dialog)) return false;
+
+    if (baseName && baseName[0]) {
+        int converted = MultiByteToWideChar(CP_UTF8, 0, baseName, -1,
+                                             nameWide, (int)(sizeof(nameWide) / sizeof(nameWide[0])));
+        if (converted <= 0) {
+            strcpy(gBackendMessage, "Export filename is invalid or too long");
+            return false;
+        }
+    }
+
+    /* Keep the filename inside the chosen folder and avoid Windows-invalid names. */
+    for (wchar_t *ch = nameWide; *ch; ++ch) {
+        if (wcschr(L"\\/:*?\"<>|", *ch) || *ch < 32) *ch = L'_';
+    }
+    size_t nameLength = wcslen(nameWide);
+    while (nameLength > 0 && (nameWide[nameLength - 1] == L'.' || nameWide[nameLength - 1] == L' '))
+        nameWide[--nameLength] = 0;
+    if (!nameWide[0]) wcscpy(nameWide, L"Untitled Project");
+
+    if (!CreateDirectoryW(folderWide, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        snprintf(gBackendMessage, sizeof(gBackendMessage), "Could not create export folder");
+        return false;
+    }
+    DWORD folderAttributes = GetFileAttributesW(folderWide);
+    if (folderAttributes == INVALID_FILE_ATTRIBUTES || !(folderAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        strcpy(gBackendMessage, "Export destination is not a folder");
+        return false;
+    }
+
+    /* Never pop a Save dialog. Automatically choose the first unused filename
+       so a new export cannot silently overwrite an earlier render. */
+    bool pathReady = false;
+    for (unsigned int suffix = 1; suffix < 10000; ++suffix) {
+        int written = suffix == 1
+            ? swprintf(path, sizeof(path) / sizeof(path[0]), L"%ls\\%ls.mp4", folderWide, nameWide)
+            : swprintf(path, sizeof(path) / sizeof(path[0]), L"%ls\\%ls (%u).mp4", folderWide, nameWide, suffix);
+        if (written < 0 || (size_t)written >= sizeof(path) / sizeof(path[0])) {
+            strcpy(gBackendMessage, "Export path is too long");
+            return false;
+        }
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+            pathReady = true;
+            break;
+        }
+    }
+    if (!pathReady) {
+        strcpy(gBackendMessage, "Could not find an unused export filename");
+        return false;
+    }
+
     int bytes = WideCharToMultiByte(CP_UTF8, 0, path, -1, NULL, 0, NULL, NULL);
-    if (bytes <= 1) return false;
+    if (bytes <= 1) {
+        strcpy(gBackendMessage, "Could not encode the export path");
+        return false;
+    }
     char *utf8 = (char *)malloc((size_t)bytes);
-    if (!utf8) { strcpy(gBackendMessage, "Not enough memory to prepare export path"); return false; }
-    WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8, bytes, NULL, NULL);
-    char escaped[2048], request[2600];
-    PlutoJsonEscape(utf8, escaped, sizeof(escaped));
-    int n = snprintf(request, sizeof(request),
+    size_t escapedCapacity = (size_t)bytes * 6u + 1u;
+    char *escaped = (char *)malloc(escapedCapacity);
+    size_t requestCapacity = escapedCapacity + 512u;
+    char *request = (char *)malloc(requestCapacity);
+    if (!utf8 || !escaped || !request) {
+        free(utf8);
+        free(escaped);
+        free(request);
+        strcpy(gBackendMessage, "Not enough memory to prepare the export request");
+        return false;
+    }
+    if (!WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8, bytes, NULL, NULL)) {
+        free(utf8);
+        free(escaped);
+        free(request);
+        strcpy(gBackendMessage, "Could not encode the export path");
+        return false;
+    }
+    PlutoJsonEscape(utf8, escaped, escapedCapacity);
+    int written = snprintf(request, requestCapacity,
         "{\"command\":\"export_project\",\"path\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d,\"quality\":%d,\"includeAudio\":%s}",
         escaped, width, height, fps, quality, includeAudio ? "true" : "false");
-    uint64_t task = n > 0 && (size_t)n < sizeof(request) ? gBackend.submit(request) : 0;
-    snprintf(gBackendMessage, sizeof(gBackendMessage), task ? "Export queued" : "Could not queue export");
+    uint64_t task = written > 0 && (size_t)written < requestCapacity ? gBackend.submit(request) : 0;
+    if (task) snprintf(gBackendMessage, sizeof(gBackendMessage), "Export queued: %.180s", utf8);
+    else strcpy(gBackendMessage, "Could not queue export");
     free(utf8);
+    free(escaped);
+    free(request);
     return task != 0;
 }
 
@@ -1908,7 +1991,7 @@ static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool 
                               const char *folder, const char *baseName) {
     (void)width; (void)height; (void)fps; (void)quality; (void)includeAudio;
     (void)folder; (void)baseName;
-    strcpy(gBackendMessage, "Export file picker is unavailable on this platform");
+    strcpy(gBackendMessage, "The export backend is unavailable on this platform");
     return false;
 }
 static void PlutoPollBackend(void) {}

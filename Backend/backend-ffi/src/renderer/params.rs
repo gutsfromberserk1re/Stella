@@ -27,9 +27,9 @@ pub struct LayerUniforms {
     pub fx0: [f32; 4],   // sharpen_amount, sharpen_radius_px, blur_value, blur_mode
     pub fx1: [f32; 4],   // blur_angle, vignette_amount, vignette_mid, vignette_feather
     pub fx2: [f32; 4],   // vignette_aspect, reserved, reserved, chroma_px
-    pub fx3: [f32; 4],   // chroma_angle, reserved, reserved, reserved
+    pub fx3: [f32; 4],   // chroma_angle, colour_balance_active, reserved, reserved
     pub fx4: [f32; 4],   // pixelate_px, posterize_levels, posterize_blend, unused
-    pub fx5: [f32; 4],   // reserved, reserved, scan_spacing, scan_amount
+    pub fx5: [f32; 4],   // hsl_active, basic_grade_active, scan_spacing, scan_amount
     pub fx6: [f32; 4],   // reserved, reserved, halftone_size, halftone_contrast
     pub fx7: [f32; 4],   // halftone_angle, burn_amount, burn_warmth, burn_spread
     pub fx8: [f32; 4],   // burn_flicker, leak_amount, leak_warmth, leak_position
@@ -112,7 +112,7 @@ impl LayerUniforms {
             fx2: [1.0, 0.0, 1.0, 0.0],
             fx3: [0.0, 0.0, 0.0, 1.0],
             fx4: [0.0, 0.0, 1.0, 0.0],
-            fx5: [0.0, 1.0, 0.0, 0.0],
+            fx5: [0.0; 4],
             fx6: [0.0, 1.0, 0.0, 0.5],
             fx7: [0.0, 0.0, 0.0, 0.5],
             fx8: [0.0, 0.0, 0.0, 0.0],
@@ -435,7 +435,7 @@ impl LayerUniforms {
             scan_spacing = n(s, "spacing", 4.0).max(1.0);
             scan_amount = (n(s, "amount", 32.0) / 100.0).clamp(0.0, 1.0);
         }
-        u.fx5 = [0.0, 1.0, scan_spacing as f32, scan_amount as f32];
+        u.fx5 = [0.0, 0.0, scan_spacing as f32, scan_amount as f32];
 
         // ------------------------------------------------------ halftone
         let (mut half_size, mut half_contrast, mut half_angle) = (0.0_f64, 0.5_f64, 0.0_f64);
@@ -493,6 +493,25 @@ impl LayerUniforms {
         } else {
             [0.0; 4]
         };
+
+        // These reserved uniform slots are per-layer feature flags. The shader
+        // uses uniform branches to skip expensive identity operations entirely
+        // (notably the eight hue masks/atan2 calls on an untouched clip).
+        const EPSILON: f32 = 0.0001;
+        let hsl_active = u.hsl.iter().any(|band| band[..3].iter().any(|value| value.abs() > EPSILON));
+        let basic_grade_active = u.light[0].abs() > EPSILON
+            || (u.light[1] - 1.0).abs() > EPSILON
+            || (u.light[2] - 1.0).abs() > EPSILON
+            || u.light[3].abs() > EPSILON
+            || u.tone0.iter().any(|value| value.abs() > EPSILON)
+            || u.tone1[..2].iter().any(|value| value.abs() > EPSILON);
+        let balance_active = u.bal_s[..3].iter()
+            .chain(u.bal_m[..3].iter())
+            .chain(u.bal_h[..3].iter())
+            .any(|value| value.abs() > EPSILON);
+        u.fx5[0] = if hsl_active { 1.0 } else { 0.0 };
+        u.fx5[1] = if basic_grade_active { 1.0 } else { 0.0 };
+        u.fx3[1] = if balance_active { 1.0 } else { 0.0 };
         u
     }
 }
@@ -501,6 +520,29 @@ impl LayerUniforms {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn identity_uniforms_disable_expensive_shader_stages() {
+        let u = LayerUniforms::from_props(&Value::Null, 0.0);
+        assert_eq!(u.fx5[0], 0.0, "HSL stage should be skipped");
+        assert_eq!(u.fx5[1], 0.0, "basic colour grading should be skipped");
+        assert_eq!(u.fx3[1], 0.0, "colour balance should be skipped");
+    }
+
+    #[test]
+    fn shader_fast_path_flags_follow_colour_adjustments() {
+        let props = serde_json::json!({
+            "colors": {
+                "light": {"exposure": 10.0},
+                "hsl": {"0": {"hue": 5.0}},
+                "color": {"temperature": 15.0}
+            }
+        });
+        let u = LayerUniforms::from_props(&props, 0.0);
+        assert_eq!(u.fx5[0], 1.0, "HSL stage should be enabled");
+        assert_eq!(u.fx5[1], 1.0, "basic grading stage should be enabled");
+        assert_eq!(u.fx3[1], 1.0, "balance stage should be enabled");
+    }
 
     #[test]
     fn missing_props_are_neutral() {

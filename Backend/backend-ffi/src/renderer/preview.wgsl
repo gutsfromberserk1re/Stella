@@ -20,9 +20,9 @@ struct Params {
     fx0:   vec4<f32>, // sharpen_amount, sharpen_radius_px, blur_value, blur_mode(0 off,1 gauss,2 motion,3 zoom)
     fx1:   vec4<f32>, // blur_angle_rad, vignette_amount(-1..1), vignette_mid, vignette_feather
     fx2:   vec4<f32>, // vignette_aspect, reserved, reserved, chroma_px
-    fx3:   vec4<f32>, // chroma_angle_rad, reserved, reserved, reserved
+    fx3:   vec4<f32>, // chroma_angle_rad, colour_balance_active, reserved, reserved
     fx4:   vec4<f32>, // pixelate_px(0=off), posterize_levels(0=off), posterize_blend, unused
-    fx5:   vec4<f32>, // reserved, reserved, scan_spacing_px(0=off), scan_amount
+    fx5:   vec4<f32>, // hsl_active, basic_grade_active, scan_spacing_px(0=off), scan_amount
     fx6:   vec4<f32>, // reserved, reserved, halftone_size_px(0=off), halftone_contrast
     fx7:   vec4<f32>, // halftone_angle_rad, burn_amount, burn_warmth, burn_spread
     fx8:   vec4<f32>, // burn_flicker, leak_amount, leak_warmth, leak_position
@@ -228,9 +228,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let slide_axis = normalize(u.transition.xy + vec2<f32>(0.0001, 0.0001));
         p = p + slide_axis * (1.0 - transition_progress) * max(tgt.x, tgt.y) * 1.25;
     }
-    let cs = cos(u.geo0.z);
-    let sn = sin(u.geo0.z);
-    p = vec2<f32>(cs * p.x + sn * p.y, -sn * p.x + cs * p.y);
+    // Most clips have no rotation. Avoid per-fragment trig for the identity case.
+    if (abs(u.geo0.z) > 0.0001) {
+        let cs = cos(u.geo0.z);
+        let sn = sin(u.geo0.z);
+        p = vec2<f32>(cs * p.x + sn * p.y, -sn * p.x + cs * p.y);
+    }
     var l = p / layer_px + vec2<f32>(0.5, 0.5);
 
     // anti-aliased layer edge
@@ -243,9 +246,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     if (u.geo1.z > 0.5) { l.x = 1.0 - l.x; } // mirror
 
-    // Corner pin is expressed in 1080p reference pixels. Invert the projective
-    // mapping at the destination pixel to recover its source coordinate.
-    l = inverse_corner_pin(l, u.distort);
+    // Identity distortion is by far the common case. Skip the per-pixel
+    // homography solve unless at least one corner was actually moved.
+    if (any(abs(u.distort) > vec4<f32>(0.001, 0.001, 0.001, 0.001))) {
+        l = inverse_corner_pin(l, u.distort);
+    }
     if (any(l < vec2<f32>(0.0, 0.0)) || any(l > vec2<f32>(1.0, 1.0))) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
@@ -274,7 +279,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     // ------------------------------------------------------- sampling / blurs
-    var col = fetch(suv);
+    // Keep the original sample (including alpha) so the no-effect path needs
+    // only one texture read. The previous shader sampled the same UV again at
+    // the end solely to recover alpha.
+    let source_sample = fetch_sample(suv);
+    var col = source_sample.rgb;
 
     let blur_mode = i32(u.fx0.w + 0.5);
     var sigma = 0.0;
@@ -315,76 +324,90 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     // ---------------------------------------------------------- colour grading
-    // Exposure is a real stop-based multiplier; brightness remains a gentle
-    // additive trim. Apply contrast around middle grey before saturation.
-    col = col * exp2(clamp(u.tone0.x, -4.0, 4.0));
-    col = (col - vec3<f32>(0.5, 0.5, 0.5)) * u.light.y
-        + vec3<f32>(0.5 + u.tone0.y, 0.5 + u.tone0.y, 0.5 + u.tone0.y);
-    let lm = luma(col);
-    col = sat3(vec3<f32>(lm, lm, lm) + (col - vec3<f32>(lm, lm, lm)) * u.light.z);
-    // Separate tonal ranges. These smooth masks make blacks/whites distinct
-    // from the broader shadows/highlights controls and prevent abrupt clipping.
-    let tone_luma = luma(col);
-    let shadow_mask = 1.0 - smoothstep(0.10, 0.62, tone_luma);
-    let highlight_mask = smoothstep(0.38, 0.94, tone_luma);
-    let black_mask = 1.0 - smoothstep(0.015, 0.30, tone_luma);
-    let white_mask = smoothstep(0.70, 0.995, tone_luma);
-    let tonal_adjust = u.tone0.z * shadow_mask * 0.18
-        + u.tone0.w * highlight_mask * 0.18
-        + u.tone1.x * black_mask * 0.16
-        + u.tone1.y * white_mask * 0.16;
-    col = sat3(col + vec3<f32>(tonal_adjust, tonal_adjust, tonal_adjust));
+    // All of these are per-pixel stages. A neutral clip is common, so the CPU
+    // sets uniform feature flags and the GPU skips complete sections instead
+    // of calculating eight HSL hue masks and several luma curves that multiply
+    // by zero. Each flag is uniform across the draw, so this branch is coherent.
+    if (u.fx5.y > 0.5) {
+        // Exposure is a real stop-based multiplier; brightness remains a gentle
+        // additive trim. Apply contrast around middle grey before saturation.
+        col = col * exp2(clamp(u.tone0.x, -4.0, 4.0));
+        col = (col - vec3<f32>(0.5, 0.5, 0.5)) * u.light.y
+            + vec3<f32>(0.5 + u.tone0.y, 0.5 + u.tone0.y, 0.5 + u.tone0.y);
+        let lm = luma(col);
+        col = sat3(vec3<f32>(lm, lm, lm) + (col - vec3<f32>(lm, lm, lm)) * u.light.z);
+        // Separate tonal ranges. These smooth masks make blacks/whites distinct
+        // from the broader shadows/highlights controls and prevent abrupt clipping.
+        let tone_luma = luma(col);
+        let shadow_mask = 1.0 - smoothstep(0.10, 0.62, tone_luma);
+        let highlight_mask = smoothstep(0.38, 0.94, tone_luma);
+        let black_mask = 1.0 - smoothstep(0.015, 0.30, tone_luma);
+        let white_mask = smoothstep(0.70, 0.995, tone_luma);
+        let tonal_adjust = u.tone0.z * shadow_mask * 0.18
+            + u.tone0.w * highlight_mask * 0.18
+            + u.tone1.x * black_mask * 0.16
+            + u.tone1.y * white_mask * 0.16;
+        col = sat3(col + vec3<f32>(tonal_adjust, tonal_adjust, tonal_adjust));
 
-    // vibrance: boosts low-saturation pixels more
-    if (abs(u.light.w) > 0.001) {
-        let mx = max(col.r, max(col.g, col.b));
-        let mn = min(col.r, min(col.g, col.b));
-        let boost = 1.0 + u.light.w * (1.0 - (mx - mn));
-        let lv = luma(col);
-        col = sat3(vec3<f32>(lv, lv, lv) + (col - vec3<f32>(lv, lv, lv)) * boost);
+        // vibrance: boosts low-saturation pixels more
+        if (abs(u.light.w) > 0.001) {
+            let mx = max(col.r, max(col.g, col.b));
+            let mn = min(col.r, min(col.g, col.b));
+            let boost = 1.0 + u.light.w * (1.0 - (mx - mn));
+            let lv = luma(col);
+            col = sat3(vec3<f32>(lv, lv, lv) + (col - vec3<f32>(lv, lv, lv)) * boost);
+        }
+    } else {
+        // The original neutral grading path still clamped after its saturation
+        // pass. Keep that clamp when grading is skipped so sharpen/HSL inputs
+        // retain the same 0..1 range without paying for the rest of the curves.
+        col = sat3(col);
     }
 
-    // HSL mixer: the active inspector swatch is not a render filter. Apply
-    // the global band and all eight hue bands together on every frame. Build
-    // every mask from the same pre-HSL colour so one band's hue shift cannot
-    // move a pixel into/out of the next band's mask during this pass.
-    let hsl_source = col;
-    let w1 = hsl_range_weight(hsl_source, range_center(1.0));
-    let w2 = hsl_range_weight(hsl_source, range_center(2.0));
-    let w3 = hsl_range_weight(hsl_source, range_center(3.0));
-    let w4 = hsl_range_weight(hsl_source, range_center(4.0));
-    let w5 = hsl_range_weight(hsl_source, range_center(5.0));
-    let w6 = hsl_range_weight(hsl_source, range_center(6.0));
-    let w7 = hsl_range_weight(hsl_source, range_center(7.0));
-    let w8 = hsl_range_weight(hsl_source, range_center(8.0));
-    let total_weight = w1 + w2 + w3 + w4 + w5 + w6 + w7 + w8;
-    let band_scale = min(total_weight, 1.0);
-    let band_hue = (u.hsl[1].x * w1 + u.hsl[2].x * w2 + u.hsl[3].x * w3 + u.hsl[4].x * w4
-        + u.hsl[5].x * w5 + u.hsl[6].x * w6 + u.hsl[7].x * w7 + u.hsl[8].x * w8)
-        / max(total_weight, 0.0001) * band_scale;
-    let band_saturation = (u.hsl[1].y * w1 + u.hsl[2].y * w2 + u.hsl[3].y * w3 + u.hsl[4].y * w4
-        + u.hsl[5].y * w5 + u.hsl[6].y * w6 + u.hsl[7].y * w7 + u.hsl[8].y * w8)
-        / max(total_weight, 0.0001) * band_scale;
-    let band_lightness = (u.hsl[1].z * w1 + u.hsl[2].z * w2 + u.hsl[3].z * w3 + u.hsl[4].z * w4
-        + u.hsl[5].z * w5 + u.hsl[6].z * w6 + u.hsl[7].z * w7 + u.hsl[8].z * w8)
-        / max(total_weight, 0.0001) * band_scale;
-    let hsl_hue = u.hsl[0].x + band_hue;
-    let hsl_saturation = u.hsl[0].y + band_saturation;
-    let hsl_lightness = u.hsl[0].z + band_lightness;
-    if (abs(hsl_hue) > 0.001 || abs(hsl_saturation) > 0.001 || abs(hsl_lightness) > 0.001) {
-        let hr = hue_rotate(col, hsl_hue);
-        let lh = luma(hr);
-        var res = vec3<f32>(lh, lh, lh) + (hr - vec3<f32>(lh, lh, lh)) * max(0.0, 1.0 + hsl_saturation);
-        res = res + vec3<f32>(hsl_lightness, hsl_lightness, hsl_lightness);
-        col = sat3(res);
+    // HSL mixer: keep all eight colour bands active when needed, but skip every
+    // atan2/smoothstep hue-mask calculation on untouched clips.
+    if (u.fx5.x > 0.5) {
+        let hsl_source = col;
+        let w1 = hsl_range_weight(hsl_source, range_center(1.0));
+        let w2 = hsl_range_weight(hsl_source, range_center(2.0));
+        let w3 = hsl_range_weight(hsl_source, range_center(3.0));
+        let w4 = hsl_range_weight(hsl_source, range_center(4.0));
+        let w5 = hsl_range_weight(hsl_source, range_center(5.0));
+        let w6 = hsl_range_weight(hsl_source, range_center(6.0));
+        let w7 = hsl_range_weight(hsl_source, range_center(7.0));
+        let w8 = hsl_range_weight(hsl_source, range_center(8.0));
+        let total_weight = w1 + w2 + w3 + w4 + w5 + w6 + w7 + w8;
+        let band_scale = min(total_weight, 1.0);
+        let band_hue = (u.hsl[1].x * w1 + u.hsl[2].x * w2 + u.hsl[3].x * w3 + u.hsl[4].x * w4
+            + u.hsl[5].x * w5 + u.hsl[6].x * w6 + u.hsl[7].x * w7 + u.hsl[8].x * w8)
+            / max(total_weight, 0.0001) * band_scale;
+        let band_saturation = (u.hsl[1].y * w1 + u.hsl[2].y * w2 + u.hsl[3].y * w3 + u.hsl[4].y * w4
+            + u.hsl[5].y * w5 + u.hsl[6].y * w6 + u.hsl[7].y * w7 + u.hsl[8].y * w8)
+            / max(total_weight, 0.0001) * band_scale;
+        let band_lightness = (u.hsl[1].z * w1 + u.hsl[2].z * w2 + u.hsl[3].z * w3 + u.hsl[4].z * w4
+            + u.hsl[5].z * w5 + u.hsl[6].z * w6 + u.hsl[7].z * w7 + u.hsl[8].z * w8)
+            / max(total_weight, 0.0001) * band_scale;
+        let hsl_hue = u.hsl[0].x + band_hue;
+        let hsl_saturation = u.hsl[0].y + band_saturation;
+        let hsl_lightness = u.hsl[0].z + band_lightness;
+        if (abs(hsl_hue) > 0.001 || abs(hsl_saturation) > 0.001 || abs(hsl_lightness) > 0.001) {
+            let hr = hue_rotate(col, hsl_hue);
+            let lh = luma(hr);
+            var res = vec3<f32>(lh, lh, lh) + (hr - vec3<f32>(lh, lh, lh)) * max(0.0, 1.0 + hsl_saturation);
+            res = res + vec3<f32>(hsl_lightness, hsl_lightness, hsl_lightness);
+            col = sat3(res);
+        }
     }
 
-    // shadows / midtones / highlights colour balance (wheels, temperature, presets)
-    let lb = luma(col);
-    let w_s = clamp((0.333 - lb) * 4.0 + 0.5, 0.0, 1.0) * 0.7;
-    let w_m = clamp((lb - 0.333) * 4.0 + 0.5, 0.0, 1.0) * clamp((1.0 - lb - 0.333) * 4.0 + 0.5, 0.0, 1.0) * 0.7;
-    let w_h = clamp((lb + 0.333 - 1.0) * 4.0 + 0.5, 0.0, 1.0) * 0.7;
-    col = sat3(col + u.bal_s.xyz * w_s + u.bal_m.xyz * w_m + u.bal_h.xyz * w_h);
+    // Colour balance has its own flag so neutral wheels do not calculate
+    // three more luma masks for every fragment.
+    if (u.fx3.y > 0.5) {
+        let lb = luma(col);
+        let w_s = clamp((0.333 - lb) * 4.0 + 0.5, 0.0, 1.0) * 0.7;
+        let w_m = clamp((lb - 0.333) * 4.0 + 0.5, 0.0, 1.0) * clamp((1.0 - lb - 0.333) * 4.0 + 0.5, 0.0, 1.0) * 0.7;
+        let w_h = clamp((lb + 0.333 - 1.0) * 4.0 + 0.5, 0.0, 1.0) * 0.7;
+        col = sat3(col + u.bal_s.xyz * w_s + u.bal_m.xyz * w_m + u.bal_h.xyz * w_h);
+    }
 
     // ---------------------------------------------------------------- effects
     // vignette (negative = lightens the edges)
@@ -494,7 +517,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
     // Preserve source alpha (notably transparent PNG layers) as well as the
     // geometric, crop, opacity and transition coverage.
-    let source_alpha = fetch_sample(suv).a;
-    let alpha = source_alpha * coverage * crop_coverage * clamp(u.geo0.w, 0.0, 1.0) * transition_alpha;
+    let alpha = source_sample.a * coverage * crop_coverage * clamp(u.geo0.w, 0.0, 1.0) * transition_alpha;
     return vec4<f32>(col, alpha);
 }

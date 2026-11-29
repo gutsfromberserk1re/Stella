@@ -791,6 +791,25 @@ fn scale_yuv_to_rgba<FY, FC>(
     FY: Fn(usize, usize) -> i64 + Sync,
     FC: Fn(usize, usize) -> (i64, i64) + Sync,
 {
+    // The 1080p preview usually decodes to its native 1920x1080 size. In that
+    // common 1:1 case, avoid allocating box-edge tables and summing 1x1 boxes.
+    // Reuse each subsampled chroma value across its horizontal luma group.
+    if src_w == out_w && src_h == out_h {
+        let chroma_group = 1usize << sx;
+        par_rows(rgba, out_w, out_h, |oy, row| {
+            let cy = oy >> sy;
+            for group_start in (0..out_w).step_by(chroma_group) {
+                let (u, v) = chroma(group_start >> sx, cy);
+                let group_end = (group_start + chroma_group).min(out_w);
+                for ox in group_start..group_end {
+                    let rgb = coef.rgb(luma(ox, oy), u, v);
+                    row[ox * 4..ox * 4 + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                }
+            }
+        });
+        return;
+    }
+
     let xe = box_edges(src_w, out_w);
     let ye = box_edges(src_h, out_h);
     let (xe, ye) = (&xe[..], &ye[..]);
@@ -823,6 +842,31 @@ fn scale_packed_to_rgba(
     rgba: &mut [u8], src: &[u8], stride: usize, bytes_per_pixel: usize, order: [usize; 4],
     src_w: usize, src_h: usize, out_w: usize, out_h: usize,
 ) {
+    // At native preview size there is no area to average. Copy RGBA rows in one
+    // operation when already ordered, and use a compact channel shuffle for
+    // BGRA/ARGB/RGB24 instead of building and summing 1x1 boxes per pixel.
+    if src_w == out_w && src_h == out_h {
+        par_rows(rgba, out_w, out_h, |oy, row| {
+            let source_row_start = oy * stride;
+            if bytes_per_pixel == 4 && order == [0, 1, 2, 3] {
+                let source_row = &src[source_row_start..source_row_start + out_w * 4];
+                row.copy_from_slice(source_row);
+            } else {
+                let source_row = &src[source_row_start..source_row_start + src_w * bytes_per_pixel];
+                for ox in 0..out_w {
+                    let offset = ox * bytes_per_pixel;
+                    row[ox * 4..ox * 4 + 4].copy_from_slice(&[
+                        source_row[offset + order[0]],
+                        source_row[offset + order[1]],
+                        source_row[offset + order[2]],
+                        if bytes_per_pixel == 4 { source_row[offset + order[3]] } else { 255 },
+                    ]);
+                }
+            }
+        });
+        return;
+    }
+
     let xe = box_edges(src_w, out_w);
     let ye = box_edges(src_h, out_h);
     let (xe, ye) = (&xe[..], &ye[..]);
@@ -1011,7 +1055,12 @@ fn convert_frame_to_rgba(
         other => return Err(format!("Preview decoder does not yet convert pixel format {other:?}. Try generating a compatible proxy (8-bit RGB/YUV or supported 9/10/12/16-bit planar YUV and P010).")),
     }
 
-    let opaque = rgba_is_opaque(&rgba);
+    // YUV and RGB24 converters above always write alpha=255. Only scan the
+    // full RGBA buffer for packed 32-bit formats that can carry transparency.
+    let opaque = match pixel_format {
+        Pixel::RGBA | Pixel::BGRA | Pixel::ARGB | Pixel::ABGR => rgba_is_opaque(&rgba),
+        _ => true,
+    };
     Ok(DecodedFrame { width: out_width, height: out_height, pts_seconds, rgba: Arc::new(rgba), opaque })
 }
 
@@ -1322,6 +1371,48 @@ mod scaler_tests {
         let mut ramp = vec![0u8; 2 * 4];
         scale_yuv_to_rgba(&mut ramp, 4, 2, 2, 1, 1, 1, coef, |x, _| x as i64 * 60, |_, _| (128, 128));
         assert_eq!((ramp[0], ramp[4]), (30, 150));
+    }
+
+    #[test]
+    fn native_size_yuv_fast_path_reuses_subsampled_chroma_without_changing_pixels() {
+        let coef = Coef::new(8, true, 0.2126, 0.0722);
+        let mut rgba = vec![0u8; 4 * 2 * 4];
+        let luma = |x: usize, y: usize| (72 + x as i64 * 19 + y as i64 * 11);
+        let chroma = |cx: usize, cy: usize| {
+            if (cx, cy) == (0, 0) { (150, 116) }
+            else if (cx, cy) == (1, 0) { (112, 178) }
+            else if (cx, cy) == (0, 1) { (190, 140) }
+            else { (96, 128) }
+        };
+        scale_yuv_to_rgba(&mut rgba, 4, 2, 4, 2, 1, 1, coef, luma, chroma);
+
+        for y in 0..2 {
+            for x in 0..4 {
+                let expected = coef.rgb(luma(x, y), chroma(x >> 1, y >> 1).0, chroma(x >> 1, y >> 1).1);
+                let actual = &rgba[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+                assert_eq!(&actual[..3], &expected);
+                assert_eq!(actual[3], 255);
+            }
+        }
+    }
+
+    #[test]
+    fn native_size_packed_scaler_copies_rgba_rows_exactly() {
+        let src = [
+            255u8, 0, 0, 255, 0, 255, 0, 255,
+            0, 0, 255, 255, 25, 50, 75, 125,
+        ];
+        let mut out = vec![0u8; src.len()];
+        scale_packed_to_rgba(&mut out, &src, 8, 4, [0, 1, 2, 3], 2, 2, 2, 2);
+        assert_eq!(out, src);
+    }
+
+    #[test]
+    fn native_size_packed_scaler_reorders_bgra_without_resampling() {
+        let src = [10u8, 20, 30, 40, 50, 60, 70, 80];
+        let mut out = vec![0u8; src.len()];
+        scale_packed_to_rgba(&mut out, &src, 8, 4, [2, 1, 0, 3], 2, 1, 2, 1);
+        assert_eq!(out, vec![30, 20, 10, 40, 70, 60, 50, 80]);
     }
 
     #[test]
