@@ -258,7 +258,7 @@ fn transcribe(
     params.set_print_timestamps(false);
     let progress_events = events.clone();
     let progress_source = source_id.to_owned();
-    params.set_progress_callback_safe(Some(move |percent| {
+    params.set_progress_callback_safe(Some(move |percent: i32| {
         emit(&progress_events, request_id, &progress_source, "recognizing", 22.0 + percent as f64 * 0.76, Some("Transcribing speech"), None);
     }));
     let abort = Arc::clone(&cancel);
