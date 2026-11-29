@@ -1752,9 +1752,19 @@ fn export_project_wgpu(
     duration: f64,
     decoder_pool: &mut DecoderPool,
     mut frame_pixels: Vec<u8>,
+    include_audio: bool,
+    crf: u32,
 ) -> Result<Value, String> {
-    let (audio_inputs, audio_indices) = export_audio_inputs(timeline, inputs, indices);
-    let (audio_graph, has_audio) = export_audio_filter_graph(timeline, &audio_indices, 1);
+    let (audio_inputs, audio_indices) = if include_audio {
+        export_audio_inputs(timeline, inputs, indices)
+    } else {
+        (Vec::<RenderInput>::new(), HashMap::<String, usize>::new())
+    };
+    let (audio_graph, has_audio) = if include_audio {
+        export_audio_filter_graph(timeline, &audio_indices, 1)
+    } else {
+        (String::new(), false)
+    };
     let ffmpeg = multimedia_binary("ffmpeg");
     let audio_script = if has_audio { Some(filter_script(id, &audio_graph)?) } else { None };
     let mut command = media_command(&ffmpeg);
@@ -1776,7 +1786,7 @@ fn export_project_wgpu(
     }
     command.args([
         "-t", &format!("{duration:.5}"), "-r", &fps.to_string(),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", &crf.to_string(), "-pix_fmt", "yuv420p",
     ]);
     if has_audio {
         command.args(["-c:a", "aac", "-b:a", "192k"]);
@@ -1864,6 +1874,11 @@ fn export_project(request: &Value, id: u64) -> Result<Value, String> {
     let width = (request["width"].as_u64().unwrap_or(1920).clamp(320, 3840) as u32) & !1;
     let height = (request["height"].as_u64().unwrap_or(1080).clamp(180, 2160) as u32) & !1;
     let fps = request["fps"].as_u64().unwrap_or(30).clamp(1, 120) as u32;
+    // The export drawer maps Low/Medium/High/Max to progressively higher
+    // H.264 quality while keeping the same WGPU render path and preset.
+    let quality = request["quality"].as_u64().unwrap_or(2).min(3) as usize;
+    let crf = [28u32, 23u32, 18u32, 15u32][quality];
+    let include_audio = request["includeAudio"].as_bool().unwrap_or(true);
     let duration = project_duration(&timeline);
     if duration <= 0.0 { return Err("Add at least one clip before exporting".into()); }
 
@@ -1879,6 +1894,7 @@ fn export_project(request: &Value, id: u64) -> Result<Value, String> {
     export_project_wgpu(
         &timeline, output_path, width, height, fps, id,
         &inputs, &indices, duration, &mut decoder_pool, first_frame,
+        include_audio, crf,
     )
 }
 

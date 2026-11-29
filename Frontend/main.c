@@ -620,6 +620,7 @@ static void TopBar(void) {
 #include "center_panel.h"
 #include "right_panel.h"
 #include "timeline.h"
+#include "export_panel.h"
 
 /* ------------------------------------------------------------------ */
 /* frame                                                               */
@@ -869,6 +870,7 @@ int main(void) {
     double transportLastTickAt = GetTime();
     while (!WindowShouldClose() && !gWantQuit) {
         gDt = GetFrameTime(); if (gDt > 0.05f) gDt = 0.05f;
+        UpdateExportPanel();
         if (gPreviewRes != observedPreviewRes) {
             observedPreviewRes = gPreviewRes;
             gPreviewDirty = true;
@@ -1000,7 +1002,7 @@ int main(void) {
         Clay_SetLayoutDimensions((Clay_Dimensions){(float)GetScreenWidth(), (float)GetScreenHeight()});
         Vector2 m = GetMousePosition();
         /* Modal subtitle transcription owns pointer input; do not click-through to Clay. */
-        Clay_SetPointerState((Clay_Vector2){m.x, m.y}, !gSubtitleTranscribePopupOpen && IsMouseButtonDown(MOUSE_BUTTON_LEFT));
+        Clay_SetPointerState((Clay_Vector2){m.x, m.y}, !gSubtitleTranscribePopupOpen && !gExportPanelOpen && gExportPanelT < .02f && IsMouseButtonDown(MOUSE_BUTTON_LEFT));
         Clay_BoundingBox timeBodyForWheel = Clay_GetElementData(CLAY_ID("TimeBody")).boundingBox;
         bool shiftTimelineWheel = gShiftDown && !gCtrlDown && timeBodyForWheel.width > 0.f &&
             CheckCollisionPointRec(m, (Rectangle){timeBodyForWheel.x, timeBodyForWheel.y,
@@ -1047,6 +1049,7 @@ int main(void) {
         DrawTimelineContextMenu();
         DrawSubtitleTranscribePopup();
         DrawPerfOverlay();
+        DrawExportPanel();
         EndDrawing();
         PlutoAfterDraw();
         SetMouseCursor(gResize == 1 ? MOUSE_CURSOR_RESIZE_EW : gResize == 2 ? MOUSE_CURSOR_RESIZE_NS :

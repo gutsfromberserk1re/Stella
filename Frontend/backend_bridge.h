@@ -1653,27 +1653,38 @@ static uint64_t PlutoRequestPreview(void) {
 
 static void PlutoRequestExport(void) {
     if (!gBackend.submit) { strcpy(gBackendMessage, "Rust backend DLL is unavailable"); return; }
+    gSubtitleTranscribePopupOpen = false;
+    gExportPanelOpen = true;
+    gExportPanelOpenedAt = GetTime();
+}
+
+static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool includeAudio) {
+    if (!gBackend.submit) { strcpy(gBackendMessage, "Rust backend DLL is unavailable"); return false; }
     OPENFILENAMEW dialog = {0};
-    wchar_t path[32768] = L"stella-exported.mp4";
+    wchar_t path[32768] = L"Stella_Export.mp4";
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = GetWindowHandle();
     dialog.lpstrFile = path;
     dialog.nMaxFile = (DWORD)(sizeof(path) / sizeof(path[0]));
     dialog.lpstrFilter = L"MP4 video\0*.mp4\0All files\0*.*\0\0";
     dialog.lpstrDefExt = L"mp4";
-    dialog.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-    if (!GetSaveFileNameW(&dialog)) return;
+    dialog.lpstrTitle = L"Export Stella project";
+    dialog.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetSaveFileNameW(&dialog)) return false;
     int bytes = WideCharToMultiByte(CP_UTF8, 0, path, -1, NULL, 0, NULL, NULL);
-    if (bytes <= 1) return;
+    if (bytes <= 1) return false;
     char *utf8 = (char *)malloc((size_t)bytes);
-    if (!utf8) return;
+    if (!utf8) { strcpy(gBackendMessage, "Not enough memory to prepare export path"); return false; }
     WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8, bytes, NULL, NULL);
-    char escaped[2048], request[2300];
+    char escaped[2048], request[2600];
     PlutoJsonEscape(utf8, escaped, sizeof(escaped));
-    snprintf(request, sizeof(request), "{\"command\":\"export_project\",\"path\":\"%s\",\"width\":1920,\"height\":1080,\"fps\":30}", escaped);
-    uint64_t task = gBackend.submit(request);
+    int n = snprintf(request, sizeof(request),
+        "{\"command\":\"export_project\",\"path\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d,\"quality\":%d,\"includeAudio\":%s}",
+        escaped, width, height, fps, quality, includeAudio ? "true" : "false");
+    uint64_t task = n > 0 && (size_t)n < sizeof(request) ? gBackend.submit(request) : 0;
     snprintf(gBackendMessage, sizeof(gBackendMessage), task ? "Export queued" : "Could not queue export");
     free(utf8);
+    return task != 0;
 }
 
 static bool PlutoTimelineSetPropertyJsonMode(const char *path, const char *valueJson, bool live) {
@@ -1880,7 +1891,8 @@ static bool PlutoTimelineDeleteKeyframe(int index, float at) { (void)index; (voi
 static bool PlutoTimelineSetBoolProperty(const char *path, bool value) { (void)path; (void)value; return false; }
 static bool PlutoTimelineSetStringProperty(const char *path, const char *value) { (void)path; (void)value; return false; }
 static uint64_t PlutoRequestPreview(void) { return 0; }
-static void PlutoRequestExport(void) {}
+static void PlutoRequestExport(void) { gExportPanelOpen = true; gExportPanelOpenedAt = GetTime(); }
+static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool includeAudio) { (void)width; (void)height; (void)fps; (void)quality; (void)includeAudio; strcpy(gBackendMessage, "Export file picker is unavailable on this platform"); return false; }
 static void PlutoPollBackend(void) {}
 static void PlutoUnloadMedia(void) {}
 static void PlutoRequestMediaImport(void) {}

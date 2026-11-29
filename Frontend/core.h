@@ -383,7 +383,7 @@ static uint32_t gEditValueId, gLastValueClickId, gValueDragId;
 /* Prevent editor-wide shortcuts from consuming characters while any text-like
    input or modal text workflow owns the keyboard. */
 static bool StellaKeyboardInputCaptured(void) {
-    return gTextInputFocused || gTextColorHexFocused || gSubtitleTranscribePopupOpen || gEditValueId != 0;
+    return gTextInputFocused || gTextColorHexFocused || gSubtitleTranscribePopupOpen || gExportPanelOpen || gEditValueId != 0;
 }
 static char gEditValueText[32];
 static int gEditValueLen;
