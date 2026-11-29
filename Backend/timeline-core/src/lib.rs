@@ -227,12 +227,15 @@ impl Timeline {
                 && (if title { current.track == requested_track && !clip_is_title(current) }
                     else { same_magnetic_lane(current.track, requested_track) && !clip_is_title(current) })
         };
+        /* Only video media is pinned to 0:00; audio rows stay independent so a
+           music bed can still start wherever the user drops it. */
+        let close_head = !title && requested_track.is_video();
         let mut lane_has_content = !free_title && self.clips.iter().any(same_destination_sequence);
 
         /* V1-V6 share one magnetic video storyline. Audio rows remain independent.
            Compact legacy gaps before choosing the global video cut. */
         if !subtitle && !free_title && self.magnetic && lane_has_content {
-            self.compact_lane_kind(requested_track, &HashSet::new(), title);
+            self.compact_lane_kind_ex(requested_track, &HashSet::new(), title, close_head);
             lane_has_content = self.clips.iter().any(same_destination_sequence);
         }
 
@@ -261,6 +264,13 @@ impl Timeline {
                 let keyframe_delta = clip.start - previous_start;
                 shift_clip_keyframes(&mut clip, keyframe_delta);
             }
+        } else if !subtitle && self.magnetic && !free_title && close_head {
+            /* First media on an empty storyline: it always begins at 0:00,
+               exactly like Final Cut's primary storyline. */
+            let previous_start = clip.start;
+            clip.start = 0.0;
+            let keyframe_delta = clip.start - previous_start;
+            shift_clip_keyframes(&mut clip, keyframe_delta);
         } else if !subtitle && self.magnetic && !free_title && !snapped_to_another_lane {
             clip.start = clip.start.max(0.0);
         }
@@ -276,7 +286,7 @@ impl Timeline {
         // title dropped onto an empty lane must retain the playhead time; lower
         // video-row cuts are not valid placement anchors for that title lane.
         if !subtitle && !free_title && self.magnetic && (!title || lane_has_content) {
-            self.compact_lane_kind(requested_track, &HashSet::new(), title);
+            self.compact_lane_kind_ex(requested_track, &HashSet::new(), title, close_head);
         }
         self.refresh_duration();
         Ok(())
@@ -1075,6 +1085,15 @@ impl Timeline {
     }
 
     fn compact_lane_kind(&mut self, track: TrackId, excluded_ids: &HashSet<String>, title_only: bool) {
+        self.compact_lane_kind_ex(track, excluded_ids, title_only, false);
+    }
+
+    /// Like `compact_lane_kind`, and when `close_head` is set the earliest clip
+    /// of the sequence is also pulled back to 0:00 (Final Cut's primary
+    /// storyline never starts with a blank gap). Used for media placement so a
+    /// clip dropped far from the start snaps into place immediately instead of
+    /// waiting for a second clip to wake the magnetism up.
+    fn compact_lane_kind_ex(&mut self, track: TrackId, excluded_ids: &HashSet<String>, title_only: bool, close_head: bool) {
         let ordered_lane = magnetic_lane_key(track);
         let mut ordered: Vec<Clip> = self.clips.iter()
             .filter(|clip| !clip_is_subtitle(clip)
@@ -1082,8 +1101,30 @@ impl Timeline {
                 && !excluded_ids.contains(&clip.id))
             .cloned().collect();
         ordered.sort_by(|a, b| a.start.total_cmp(&b.start).then_with(|| a.id.cmp(&b.id)));
-        let Some(first) = ordered.first() else { return; };
-        let mut cursor = first.end();
+        if ordered.is_empty() { return; }
+        let mut cursor = ordered[0].end();
+        if close_head {
+            let mut first = ordered[0].clone();
+            if first.start > EPSILON {
+                let delta = -first.start;
+                first.start = 0.0;
+                shift_clip_keyframes(&mut first, delta);
+                let linked_id = first.linked_clip_id.clone();
+                self.replace(first.clone());
+                if let Some(linked_id) = linked_id {
+                    if !excluded_ids.contains(&linked_id) {
+                        if let Some(mut linked) = self.clips.iter()
+                            .find(|item| item.id == linked_id && !item.track.is_video()).cloned()
+                        {
+                            linked.start = (linked.start + delta).max(0.0);
+                            shift_clip_keyframes(&mut linked, delta);
+                            self.replace(linked);
+                        }
+                    }
+                }
+            }
+            cursor = first.end();
+        }
 
         for mut clip in ordered.into_iter().skip(1) {
             // If this clip already overlaps the current video composition, keep
@@ -1800,6 +1841,33 @@ mod tests {
     }
 
     #[test]
+    fn first_media_on_an_empty_storyline_snaps_to_zero_immediately() {
+        let mut timeline = Timeline::default();
+        timeline.snapping = false;
+        let mut clip = video_clip("dropped", 25.0, 4.0);
+        clip.extra.insert("keyframes".into(), serde_json::json!([
+            {"time": 26.0, "values": {"x": 10.0}}
+        ]));
+        timeline.add_clip(clip).unwrap();
+        let placed = timeline.clips.iter().find(|c| c.id == "dropped").unwrap();
+        assert!(placed.start.abs() < 1e-9, "a lone clip must not float away from 0:00");
+        assert!((placed.extra["keyframes"][0]["time"].as_f64().unwrap() - 1.0).abs() < 1e-9,
+            "keyframes follow the clip");
+    }
+
+    #[test]
+    fn legacy_head_gap_is_closed_when_new_media_is_added() {
+        let mut timeline = Timeline::default();
+        timeline.snapping = false;
+        timeline.clips.push(video_clip("old", 12.0, 3.0));
+        timeline.add_clip(video_clip("new", 60.0, 2.0)).unwrap();
+        let old = timeline.clips.iter().find(|c| c.id == "old").unwrap();
+        let new = timeline.clips.iter().find(|c| c.id == "new").unwrap();
+        assert!(old.start.abs() < 1e-9);
+        assert!((new.start - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn distant_video_insertion_joins_the_end_of_the_shared_sequence() {
         let mut timeline = Timeline::default();
         timeline.clips.push(video_clip("v1-left", 0.0, 3.0));
@@ -2112,4 +2180,4 @@ mod tests {
         assert!((frames[0]["time"].as_f64().unwrap() - 3.5).abs() < 1e-9);
         assert!((frames[1]["time"].as_f64().unwrap() - 6.0).abs() < 1e-9);
     }
-}
+}S

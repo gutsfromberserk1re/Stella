@@ -1763,12 +1763,10 @@ static void EffectsView(void) {
                                  transitionModified, false)) gTransOpen = !gTransOpen;
         if (transWrapHeight >= 1.f) {
             CLAY(CLAY_ID("TransWrap"), {.layout = {COLM, .sizing = {GROW, FIX(transWrapHeight)}},
-                                        .clip = {.horizontal = true, .vertical = true}}) {
+                                        .clip = {.vertical = true}}) {
                 CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(10)}}}) {}
                 CLAY(CLAY_ID("TransBody"), {.layout = {COLM, .sizing = {GROW, FIT},
-                                                  .padding = {14, 14, 12, 12}, .childGap = 8},
-                                                  .clip = {.horizontal = true}, RCARD}) {
-                    CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
+                                                  .padding = {13, 13, 13, 14}, .childGap = 9}, RCARD}) {
                     if (next < 0) {
                         CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 2}}) {
                             /* Keep the hint deliberately short and split into lines so its
@@ -1779,30 +1777,37 @@ static void EffectsView(void) {
                         }
                     } else {
                         CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 1}}) {
-                            TxWrap(Fmt("%.26s", gTimelineClips[from].label), 13, C_MUTED, 0);
+                            TxWrap(Fmt("%.26s", gTimelineClips[from].label), 13, C_TEXT, 0);
                             TxWrap(Fmt("to %.26s", gTimelineClips[next].label), 13, C_MUTED, 0);
                         }
                         const char *names[10] = {"None", "Cross dissolve", "Dip to black", "Wipe", "Iris", "Slide", "Zoom", "Spin", "Blur", "Checkerboard"};
                         const char *keys[10] = {"none", "crossfade", "dip", "wipe", "iris", "slide", "zoom", "spin", "blur", "checker"};
                         for (int row = 0; row < 5; row++) {
                             CLAY(CLAY_IDI("TransitionChoiceRow", row),
-                                 {.layout = {.sizing = {GROW, FIX(42)}, .childGap = 5}}) {
+                                 {.layout = {.sizing = {GROW, FIX(40)}, .childGap = 6}}) {
                                 for (int col = 0; col < 2; col++) {
                                     int i = row * 2 + col;
                                     if (i >= 10) continue;
                                     Clay_ElementId cid = CLAY_IDI("TransitionChoice", i);
                                     Bs cb = Interact(cid);
                                     bool selected = strcmp(gTransitionType, keys[i]) == 0;
+                                    float selT = Anim(cid.id + 3u, selected ? 1.f : 0.f, 30.f);
                                     if (cb.clicked) { strcpy(gTransitionType, keys[i]); CommitTransition(); }
-                                    CLAY(cid, {.layout = {.sizing = {GROW, GROW}, .padding = {6, 6, 0, 0},
-                                                          .childAlignment = AL_C},
-                                              .backgroundColor = BtnBg(selected ? C_SEL : C_CARD,
-                                                                        RGB(43, 45, 52), cb),
-                                              .cornerRadius = CLAY_CORNER_RADIUS(10),
-                                              .border = {.color = Mix(C_CARDB, RGB(80, 83, 91),
-                                                                      selected ? .60f : cb.hover * .32f),
+                                    /* Same chip language as the Text tab's choice buttons:
+                                       field fill, dot + bright text when selected. */
+                                    CLAY(cid, {.layout = {.sizing = {GROW, GROW}, .padding = {8, 8, 0, 0},
+                                                          .childGap = 7, .childAlignment = AL_C},
+                                              .backgroundColor = Mix(BtnBg(C_RFIELD, RGB(46, 47, 54), cb),
+                                                                      RGB(52, 54, 62), selT),
+                                              .cornerRadius = CLAY_CORNER_RADIUS(12),
+                                              .border = {.color = Mix(Mix(C_RCARDB, RGB(84, 87, 96), cb.hover * .5f),
+                                                                      RGB(104, 108, 120), selT),
                                                          .width = CLAY_BORDER_OUTSIDE(1)}}) {
-                                        TxWrap(names[i], 13, selected ? C_TEXT : C_MUTED, 0);
+                                        if (selT > .02f)
+                                            CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}},
+                                                          .backgroundColor = RGBA(237, 237, 240, 255.f * selT),
+                                                          .cornerRadius = CLAY_CORNER_RADIUS(3)}) {}
+                                        TxWrap(names[i], 14, Mix(C_DIM, C_TEXT, selT), 0);
                                     }
                                 }
                             }
@@ -1811,11 +1816,11 @@ static void EffectsView(void) {
                             gTimelineClips[from].duration, gTimelineClips[next].duration);
                         float transitionMin = fminf(.05f, transitionMax);
                         gTransitionDuration = Clampf(gTransitionDuration, transitionMin, transitionMax);
-                        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(22)}, .childAlignment = AL_Y}}) {
-                            Tx("Duration", 13, C_MUTED, 0); HSPACE;
+                        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(27)}, .childAlignment = AL_Y}}) {
+                            Tx("Duration", 16, C_TEXT, 0); HSPACE;
                             float durationValue = gTransitionDuration;
                             if (ValBoxEditable(CLAY_ID("TransitionDurationValue"), &durationValue,
-                                               "s", 72, 22, 13, 11, 10, transitionMin, transitionMax, 2)) {
+                                               "s", 72, 27, 16, 13, 8, transitionMin, transitionMax, 2)) {
                                 gTransitionDuration = durationValue;
                                 CommitTransition();
                             }
@@ -1833,11 +1838,11 @@ static void EffectsView(void) {
                             durationDrag = false;
                             CommitTransition();
                         }
-                        CLAY(did, {.layout = {.sizing = {GROW, FIX(16)}},
-                                   .custom = {.customData = NC(K_SLIDER, RGB(40, 42, 48), RGB(150, 152, 160),
+                        CLAY(did, {.layout = {.sizing = {GROW, FIX(26)}},
+                                   .custom = {.customData = NC(K_SLIDER, RGB(38, 39, 43), RGB(150, 152, 160),
                                                                C_CARD, (gTransitionDuration - transitionMin) /
                                                                fmaxf(.0001f, transitionMax - transitionMin),
-                                                               durationDrag ? 1.f : Clay_PointerOver(did), 0)}}) {}
+                                                               (durationDrag ? 1.f : Clay_PointerOver(did)) * 1.5f, 1)}}) {}
                     }
                 }
             }
@@ -3193,14 +3198,14 @@ static void TextColorRow(int index, const char *label, float editorT) {
             }
         }
         Color color = gTextAppearance[index];
-        CLAY(swatch, {.layout = {.sizing = {FIX(48), FIX(12)}},
+        CLAY(swatch, {.layout = {.sizing = {FIX(52), FIX(24)}},
                       .backgroundColor = RGB(47, 49, 55),
-                      .cornerRadius = CLAY_CORNER_RADIUS(7),
+                      .cornerRadius = CLAY_CORNER_RADIUS(9),
                       .border = {.color = Mix(RGB(86, 89, 98), RGB(180, 184, 194), b.hover * .5f),
                                  .width = CLAY_BORDER_OUTSIDE(1)}}) {
-            CLAY_AUTO_ID({.layout = {.sizing = {GROW, GROW}, .padding = CLAY_PADDING_ALL(1)},
+            CLAY_AUTO_ID({.layout = {.sizing = {GROW, GROW}, .padding = CLAY_PADDING_ALL(2)},
                           .backgroundColor = (Clay_Color){color.r, color.g, color.b, color.a},
-                          .cornerRadius = CLAY_CORNER_RADIUS(6)}) {}
+                          .cornerRadius = CLAY_CORNER_RADIUS(7)}) {}
         }
     }
     if (gTextColorEditIndex == index && editorT > .004f) {
@@ -3602,6 +3607,17 @@ static void DrawSubtitleTranscribePopup(void) {
     if (IsKeyPressed(KEY_ESCAPE)) gSubtitleTranscribePopupOpen = false;
 }
 
+/* Section card used by the Text tab: same RCARD surface, icon + 19px title and
+   padding as the Transform tab's FieldCard, so every tab reads as one family. */
+#define TEXT_CARD_BEGIN(idName, ttl, ico, rightSide) \
+    CLAY(CLAY_ID(idName), {.layout = {COLM, .sizing = {GROW, FIT}, .padding = {13, 13, 12, 14}, .childGap = 9}, RCARD}) { \
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(26)}, .padding = {3, 0, 0, 0}, .childGap = 10, .childAlignment = AL_Y}}) { \
+            Icon(ico, 20, C_ICON); \
+            Tx(ttl, 19, C_TEXT, 1); \
+            HSPACE \
+            rightSide \
+        }
+
 static void TextView(void) {
     /* A selected title owns its own open colour editor. Do not carry an open
        wheel across clips when the user changes selection in the timeline. */
@@ -3689,14 +3705,9 @@ static void TextView(void) {
             }
         }
     }
-    GAPY(7)
-    /* Content: keep only the actual editable field surfaced, not another card. */
-    CLAY(CLAY_ID("TextContentCard"), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 8}}) {
-        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(24)}, .childAlignment = AL_Y}}) {
-            Tx("Content", 18, C_TEXT, 1);
-            HSPACE
-            if (gTextTitleSelected) Tx("Editing title", 13, C_MUTED, 0);
-        }
+    GAPY(10)
+    TEXT_CARD_BEGIN("TextContentCard", "Content", I_TEXT,
+                    if (gTextTitleSelected) Tx("Editing title", 13, C_MUTED, 0);) 
         Clay_ElementId field = CLAY_ID("TextContentField");
         bool over = Clay_PointerOver(field);
         Bs fb = Interact(field);
@@ -3749,16 +3760,11 @@ static void TextView(void) {
             TxWrap("Choose the Text tool, then drag on the preview to create a text box.", 12.5f, C_MUTED, 0);
     }
 
-    GAPY(6)
-    /* Position: section title plus controls, without an outer card border. */
-    CLAY(CLAY_ID("TextPosCard"), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 8}}) {
-        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(24)}, .childAlignment = AL_Y}}) {
-            Tx("Position", 18, C_TEXT, 1);
-            HSPACE
-            if (IconBtn(CLAY_ID("TxtPosReset"), I_RESET, 24, 13, RGB(104, 105, 112), false, 6)) {
-                gTextPosX = .5f; gTextPosY = .78f;
-            }
-        }
+    GAPY(10)
+    TEXT_CARD_BEGIN("TextPosCard", "Position", I_POS,
+                    if (IconBtn(CLAY_ID("TxtPosReset"), I_RESET, 24, 13, RGB(104, 105, 112), false, 6)) {
+                        gTextPosX = .5f; gTextPosY = .78f;
+                    }) 
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 12, .childAlignment = AL_Y}}) {
             TextPosGrid();
             CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 8}}) {
@@ -3768,10 +3774,8 @@ static void TextView(void) {
         }
     }
 
-    GAPY(6)
-    /* Typography: size and alignment share one simple, unboxed section. */
-    CLAY(CLAY_ID("TextFontCard"), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 8}}) {
-        Tx("Typography", 18, C_TEXT, 1);
+    GAPY(10)
+    TEXT_CARD_BEGIN("TextFontCard", "Typography", I_ALIGN_LEFT, ) 
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(27)}, .childAlignment = AL_Y}}) {
             Tx("Font size", 15, C_DIM, 0);
             HSPACE
@@ -3792,10 +3796,10 @@ static void TextView(void) {
                 gTextFontSize = (int)roundf(8.f + t * 172.f);
                 gTextAutoFit = false;
             }
-            CLAY(sid, {.layout = {.sizing = {GROW, FIX(16)}},
-                       .custom = {.customData = NC(K_SLIDER, RGB(40, 42, 48), RGB(150, 152, 160), C_CARD,
+            CLAY(sid, {.layout = {.sizing = {GROW, FIX(26)}},
+                       .custom = {.customData = NC(K_SLIDER, RGB(38, 39, 43), RGB(150, 152, 160), C_CARD,
                                                    ((float)gTextFontSize - 8.f) / 172.f,
-                                                   (sb.hover + (sizeDrag ? 1.f : 0.f)) * 1.5f, 0)}}) {}
+                                                   (sb.hover + (sizeDrag ? 1.f : 0.f)) * 1.5f, 1)}}) {}
         }
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(34)}, .childAlignment = AL_Y}}) {
             Tx("Font", 15, C_DIM, 0);
@@ -3850,7 +3854,7 @@ static void TextView(void) {
         }
     }
 
-    GAPY(6)
+    GAPY(10)
     /* A single progress value animates the one active colour editor. It avoids
        four competing row animations and keeps the inspector height stable. */
     Clay_ElementId textColorAnimId = CLAY_ID("TextColorEditorAnim");
@@ -3862,14 +3866,13 @@ static void TextView(void) {
     if (!gTextColorEditorOpen && textColorEditorT <= .004f)
         gTextColorEditIndex = -1;
     /* Appearance: color swatches open a compact hex editor; style rows stay flat. */
-    CLAY(CLAY_ID("TextLookCard"), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 7}}) {
-        Tx("Appearance", 18, C_TEXT, 1);
-        Tx("Colors", 13, C_MUTED, 0);
+    TEXT_CARD_BEGIN("TextLookCard", "Appearance", I_PALETTE, ) 
         TextColorRow(0, "Text color", textColorEditorT);
         TextColorRow(1, "Outline color", textColorEditorT);
         TextColorRow(2, "Shadow color", textColorEditorT);
         TextColorRow(3, "Background color", textColorEditorT);
     }
+    GAPY(26)
     PlutoTextAutoUpdateObserve();
 }
 
@@ -3990,4 +3993,3 @@ static void RightPanel(void) {
         }
     }
 }
-
