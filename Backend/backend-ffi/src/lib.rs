@@ -593,7 +593,10 @@ fn media_worker(tasks: Receiver<(u64, Value)>, events: Sender<String>, proxy_tas
                 }
                 result
             }
-            "export_project" => export_project(&request, id),
+            "export_project" => export_project(&request, id, &mut |progress: f64| {
+                let event = json!({"command": "export_progress", "requestId": id, "progress": progress});
+                let _ = events.send(event.to_string());
+            }),
             "" => Err("Background command is required".into()),
             other => Err(format!("Unsupported background command: {other}")),
         };
@@ -1754,6 +1757,7 @@ fn export_project_wgpu(
     mut frame_pixels: Vec<u8>,
     include_audio: bool,
     crf: u32,
+    report_progress: &mut dyn FnMut(f64),
 ) -> Result<Value, String> {
     let (audio_inputs, audio_indices) = if include_audio {
         export_audio_inputs(timeline, inputs, indices)
@@ -1828,6 +1832,10 @@ fn export_project_wgpu(
         return Err("FFmpeg encoder did not expose its frame input".into());
     };
     let frame_count = (duration * fps as f64).ceil().max(1.0) as u64;
+    // The frontend treats the first report as "rendering has started". The last
+    // one percent is reserved for FFmpeg finishing the file.
+    report_progress(0.0);
+    let mut reported_percent = 0;
     let render_result = (|| -> Result<(), String> {
         for frame_index in 0..frame_count {
             if frame_index > 0 {
@@ -1836,6 +1844,12 @@ fn export_project_wgpu(
             }
             stdin.write_all(&frame_pixels)
                 .map_err(|error| format!("FFmpeg stopped accepting WGPU-rendered frames: {error}"))?;
+            // At most one event per whole percent, so polling is never flooded.
+            let percent = (frame_index + 1) * 99 / frame_count;
+            if percent > reported_percent {
+                reported_percent = percent;
+                report_progress(percent as f64 / 100.0);
+            }
         }
         Ok(())
     })();
@@ -1866,7 +1880,7 @@ fn export_project_wgpu(
     }))
 }
 
-fn export_project(request: &Value, id: u64) -> Result<Value, String> {
+fn export_project(request: &Value, id: u64, report_progress: &mut dyn FnMut(f64)) -> Result<Value, String> {
     let timeline: Timeline = serde_json::from_value(request["timeline"].clone()).map_err(|e| format!("Invalid timeline: {e}"))?;
     let output_path = request["path"].as_str().ok_or("Export path is required")?;
     // H.264 4:2:0 output needs even dimensions. Normalize once so WGPU's
@@ -1894,7 +1908,7 @@ fn export_project(request: &Value, id: u64) -> Result<Value, String> {
     export_project_wgpu(
         &timeline, output_path, width, height, fps, id,
         &inputs, &indices, duration, &mut decoder_pool, first_frame,
-        include_audio, crf,
+        include_audio, crf, report_progress,
     )
 }
 

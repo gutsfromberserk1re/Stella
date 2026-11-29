@@ -1525,11 +1525,28 @@ static void PlutoPollBackend(void) {
                     }
                 }
             }
+        } else if (strstr(event, "\"command\":\"export_progress\"")) {
+            double requestId = 0.0, progress = 0.0;
+            if (PlutoJsonNumber(event, "requestId", &requestId) &&
+                PlutoJsonNumber(event, "progress", &progress) &&
+                gExportRequestId && (uint64_t)requestId == gExportRequestId) {
+                ExportProgressReport((float)progress);
+                snprintf(gBackendMessage, sizeof(gBackendMessage), "Exporting %d%%",
+                         (int)(gExportProgress * 100.f));
+            }
         } else if (strstr(event, "\"command\":\"export_project\"")) {
-            if (strstr(event, "\"ok\":true")) {
+            double requestId = 0.0;
+            const bool current = PlutoJsonNumber(event, "requestId", &requestId) &&
+                                 gExportRequestId && (uint64_t)requestId == gExportRequestId;
+            const bool ok = strstr(event, "\"ok\":true") != NULL;
+            if (ok) {
                 char path[1024] = {0};
                 if (PlutoJsonString(event, "outputPath", path, sizeof(path))) snprintf(gBackendMessage, sizeof(gBackendMessage), "Export complete: %.180s", path);
             } else PlutoJsonString(event, "error", gBackendMessage, sizeof(gBackendMessage));
+            if (current) {
+                ExportProgressFinish(ok, gBackendMessage);
+                gExportRequestId = 0;
+            }
         } else if (strstr(event, "\"ok\":true")) {
             char path[1024], name[260], kind[16]; double duration = 0.0;
             if (PlutoJsonString(event, "path", path, sizeof(path)) &&
@@ -1774,6 +1791,7 @@ static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool 
         "{\"command\":\"export_project\",\"path\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d,\"quality\":%d,\"includeAudio\":%s}",
         escaped, width, height, fps, quality, includeAudio ? "true" : "false");
     uint64_t task = written > 0 && (size_t)written < requestCapacity ? gBackend.submit(request) : 0;
+    gExportRequestId = task;
     if (task) snprintf(gBackendMessage, sizeof(gBackendMessage), "Export queued: %.180s", utf8);
     else strcpy(gBackendMessage, "Could not queue export");
     free(utf8);

@@ -465,6 +465,10 @@ static void LoadUiIcons(void) {
         if (FileExists(path)) {
             gToolIcons[i] = LoadToolIconIco(path);
             if (gToolIcons[i].id) SetTextureFilter(gToolIcons[i], TEXTURE_FILTER_BILINEAR);
+            if (gToolIcons[i].id && i == 1) {   /* link.ico: 128 px drawn at ~20 px */
+                GenTextureMipmaps(&gToolIcons[i]);
+                SetTextureFilter(gToolIcons[i], TEXTURE_FILTER_TRILINEAR);
+            }
         }
     }
     const char *logoPath = TextFormat("%sIcons/Logo/Stella.ico", appDir);

@@ -246,6 +246,31 @@ static double gSubtitlePopupOpenedAt;
 /* Export drawer state is shared by core input capture, backend bridge, and UI. */
 static bool gExportPanelOpen;
 static double gExportPanelOpenedAt;
+/* Export progress: written by the backend bridge, drawn by the export drawer. */
+enum { EXPORT_IDLE, EXPORT_PREPARING, EXPORT_RUNNING, EXPORT_DONE, EXPORT_FAILED };
+static int gExportState;
+static uint64_t gExportRequestId;
+static float gExportProgress;              /* 0..1, reported by the backend */
+static float gExportRing;                  /* smoothed value on screen */
+static float gExportStateTime;
+static char gExportError[192];
+
+static void ExportSetState(int state) {
+    gExportState = state;
+    gExportStateTime = 0.f;
+}
+static inline void ExportProgressReport(float progress) {
+    if (gExportState != EXPORT_RUNNING) {
+        ExportSetState(EXPORT_RUNNING);
+        gExportRing = 0.f;
+    }
+    gExportProgress = progress < 0.f ? 0.f : progress > 1.f ? 1.f : progress;
+}
+static inline void ExportProgressFinish(bool ok, const char *error) {
+    ExportSetState(ok ? EXPORT_DONE : EXPORT_FAILED);
+    if (ok) gExportProgress = 1.f;
+    snprintf(gExportError, sizeof(gExportError), "%.191s", !ok && error ? error : "");
+}
 typedef struct {
     bool installed;
     bool downloading;

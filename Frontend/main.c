@@ -730,6 +730,7 @@ int main(void) {
 #endif
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_UNDECORATED | FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT | FLAG_WINDOW_HIGHDPI);
     InitWindow(1600, 967, "Stella");   /* borderless custom title bar; 967 px tall => Transform fits */
+    SetExitKey(KEY_NULL);              /* Escape closes drawers, not the app */
     InitAudioDevice();
     gAudioReady = IsAudioDeviceReady();
     if (gAudioReady) {

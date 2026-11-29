@@ -575,7 +575,7 @@ static bool ValueFieldLogicEx(Clay_ElementId id, float *v, float dragSensitivity
     }
     if (gValueDragId == id.id) {
         float dx = GetMousePosition().x - gValueDragX;
-        if (dragSensitivity >= 0.f && IsMouseButtonDown(MOUSE_BUTTON_LEFT) && fabsf(dx) > 3.f) {
+        if (dragSensitivity >= 0.f && IsMouseButtonDown(MOUSE_BUTTON_LEFT) && (gValueDragging || fabsf(dx) > 3.f)) {
             gValueDragging = true;
             *v = gValueDragStart + dx * dragSensitivity;
         } else if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
@@ -646,80 +646,71 @@ static bool ValBoxTyped(Clay_ElementId id, float *value, const char *unit,
 
 /* number field (GROW x 39): value + unit + up/down steppers */
 static const char *kNumPropertyPaths[4] = {"props.transform.position.x", "props.transform.position.y", "props.transform.scale.w", "props.transform.scale.h"};
-static int gLinkedNumDragField = -1;
-static float gLinkedNumOtherStart;
 static int gNumStepperField = -1;
 static float gNumStepperStart;
+/* Each field's own value and its partner's, frozen while a drag, typed edit or
+   held arrow is in progress. Linked scale is always derived from this pair, so
+   the ratio cannot drift however fast or far the pointer moves. */
+static float gNumBaseSelf[4], gNumBaseOther[4];
+
+static void NumFieldResolve(int n) {
+    const int other = n ^ 1;
+    if (n < 2) {                          /* position: linked values match */
+        if (gLink[0]) gNum[other] = gNum[n];
+        return;
+    }
+    gNum[n] = fmaxf(1.f, fminf(100000.f, gNum[n]));
+    if (!gLink[1]) return;
+    const float self = gNumBaseSelf[n], partner = gNumBaseOther[n];
+    if (self < 1.f || partner < 1.f) {    /* a collapsed pair: bring it back together */
+        gNum[other] = gNum[n];
+        return;
+    }
+    /* Stop both at 1%, rather than letting one carry on past the other. */
+    const float factor = fmaxf(gNum[n] / self, 1.f / fminf(self, partner));
+    gNum[n] = self * factor;
+    gNum[other] = partner * factor;
+}
+
+static void NumFieldSend(int n, bool live) {
+    NumFieldResolve(n);
+    const int group = n < 2 ? 0 : 1;
+    if (!gLink[group]) {
+        if (live) PlutoTimelineSetPropertyLive(kNumPropertyPaths[n], gNum[n]);
+        else PlutoTimelineSetProperty(kNumPropertyPaths[n], gNum[n]);
+        return;
+    }
+    char updates[384];
+    snprintf(updates, sizeof(updates), "[{\"path\":\"%s\",\"value\":%.4f},{\"path\":\"%s\",\"value\":%.4f}]",
+             kNumPropertyPaths[n], gNum[n], kNumPropertyPaths[n ^ 1], gNum[n ^ 1]);
+    if (live) PlutoTimelineSetPropertiesLiveJson(updates);
+    else PlutoTimelineSetPropertiesJson(updates);
+}
 
 static void NumFieldApplyLive(int n) {
     if (n < 0 || n >= 4) return;
-    int group = n < 2 ? 0 : 1;
-    if (gLink[group]) {
-        int other = n ^ 1;
-        if (n < 2) gNum[other] = gNum[n];
-        else {
-            float ratio = fabsf(gNumStepperStart) > .0001f ? gNum[n] / gNumStepperStart : 1.f;
-            gNum[other] = fmaxf(0.f, gLinkedNumOtherStart * ratio);
-        }
-        char updates[384];
-        snprintf(updates, sizeof(updates), "[{\"path\":\"%s\",\"value\":%.4f},{\"path\":\"%s\",\"value\":%.4f}]",
-                 kNumPropertyPaths[n], gNum[n], kNumPropertyPaths[other], gNum[other]);
-        PlutoTimelineSetPropertiesLiveJson(updates);
-    } else {
-        PlutoTimelineSetPropertyLive(kNumPropertyPaths[n], gNum[n]);
-    }
+    NumFieldSend(n, true);
     gPreviewDirty = true;
 }
 
-static void CommitNumField(int n, float before) {
+static void CommitNumField(int n) {
     if (n < 0 || n >= 4) return;
-    int group = n < 2 ? 0 : 1;
-    if (!gLink[group]) { PlutoTimelineSetProperty(kNumPropertyPaths[n], gNum[n]); return; }
-    int other = n ^ 1;
-    if (n >= 2) {
-        float ratio = fabsf(before) > 0.0001f ? gNum[n] / before : 1.f;
-        float otherStart = gLinkedNumDragField == n ? gLinkedNumOtherStart : gNum[other];
-        gNum[other] = fmaxf(0.f, otherStart * ratio);
-    } else gNum[other] = gNum[n];
-    char updates[384];
-    snprintf(updates, sizeof(updates), "[{\"path\":\"%s\",\"value\":%.4f},{\"path\":\"%s\",\"value\":%.4f}]",
-             kNumPropertyPaths[n], gNum[n], kNumPropertyPaths[other], gNum[other]);
-    PlutoTimelineSetPropertiesJson(updates);
-    if (gLinkedNumDragField == n) gLinkedNumDragField = -1;
+    NumFieldSend(n, false);
 }
 
 static void NumField(int n, float *v, const char *unit) {
     Clay_ElementId id = CLAY_IDI("NumF", n);
     Clay_ElementId scrubId = CLAY_IDI("NumScrub", n);
     Bs b = Interact(id);
-    float before = gValueDragId == scrubId.id ? gValueDragStart : *v;
+    bool busy = gValueDragId == scrubId.id || gEditValueId == scrubId.id ||
+                (gNumStepperField >= 0 && gNumStepperField / 2 == n);
+    if (!busy) {
+        gNumBaseSelf[n] = *v;
+        gNumBaseOther[n] = gNum[n ^ 1];
+    }
     bool changed = ValueFieldLogic(scrubId, v, .65f);
-    int linkedGroup = n < 2 ? 0 : 1;
-    bool linkedDrag = gLink[linkedGroup] && gValueDragId == scrubId.id && gValueDragging;
-    if (linkedDrag) {
-        int other = n ^ 1;
-        if (gLinkedNumDragField != n) {
-            gLinkedNumDragField = n;
-            gLinkedNumOtherStart = gNum[other];
-        }
-        if (n < 2) gNum[other] = *v;
-        else {
-            float ratio = fabsf(before) > 0.0001f ? *v / before : 1.f;
-            gNum[other] = fmaxf(0.f, gLinkedNumOtherStart * ratio);
-        }
-    }
-    if (gValueDragging && gValueDragId == scrubId.id) {
-        if (gLink[linkedGroup]) {
-            char updates[384];
-            snprintf(updates, sizeof(updates), "[{\"path\":\"%s\",\"value\":%.4f},{\"path\":\"%s\",\"value\":%.4f}]",
-                     kNumPropertyPaths[n], gNum[n], kNumPropertyPaths[n ^ 1], gNum[n ^ 1]);
-            PlutoTimelineSetPropertiesLiveJson(updates);
-        } else {
-            PlutoTimelineSetPropertyLive(kNumPropertyPaths[n], *v);
-        }
-    }
-    if (changed) CommitNumField(n, before);
-    else if (gLinkedNumDragField == n && gValueDragId != scrubId.id) gLinkedNumDragField = -1;
+    if (gValueDragging && gValueDragId == scrubId.id) NumFieldSend(n, true);
+    if (changed) CommitNumField(n);
     CLAY(id, {.layout = {.sizing = {GROW, FIX(39)}, .padding = {10, 5, 0, 0}, .childGap = 6, .childAlignment = AL_Y},
               .backgroundColor = Mix(C_RFIELD, RGB(46, 47, 54), b.hover * 0.45f), .cornerRadius = CLAY_CORNER_RADIUS(11),
               .border = {.color = Mix(C_RFIELD, RGB(76, 79, 88), b.hover), .width = CLAY_BORDER_OUTSIDE(1)}}) {
@@ -740,19 +731,15 @@ static void NumField(int n, float *v, const char *unit) {
                 if (a.began) {
                     gNumStepperField = fieldKey;
                     gNumStepperStart = *v;
-                    gLinkedNumOtherStart = gNum[n ^ 1];
-                    gLinkedNumDragField = n;
                 }
                 if (a.step && gNumStepperField == fieldKey) {
                     *v += direction == 0 ? 1.f : -1.f;
                     if (n < 2) *v = fmaxf(-100000.f, fminf(100000.f, *v));
-                    else *v = fmaxf(0.f, fminf(100000.f, *v));
                     NumFieldApplyLive(n);
                 }
                 if (a.ended && gNumStepperField == fieldKey) {
-                    CommitNumField(n, gNumStepperStart);
+                    CommitNumField(n);
                     gNumStepperField = -1;
-                    if (gLinkedNumDragField == n) gLinkedNumDragField = -1;
                 }
             }
         }
