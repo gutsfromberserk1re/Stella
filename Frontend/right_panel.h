@@ -2190,7 +2190,68 @@ static unsigned long long PlutoTextPathHash(const char *value) {
     return hash;
 }
 
-static bool PlutoTextFallbackOutputPath(char *path, size_t capacity);
+/* Last-resort title raster path. Prefer the operating-system temporary
+   directory, then fall back to a unique file in Stella's working directory.
+   The returned name is always a PNG path and is checked against the preview
+   cache's in-flight paths before it is handed to the renderer. */
+static bool PlutoTextFallbackOutputPath(char *path, size_t capacity) {
+    if (!path || capacity == 0) return false;
+
+#ifdef _WIN32
+    char tempDirectory[MAX_PATH] = {0};
+    DWORD tempLength = GetTempPathA((DWORD)sizeof(tempDirectory), tempDirectory);
+
+    if (tempLength > 0 && tempLength < sizeof(tempDirectory)) {
+        for (int attempt = 0; attempt < 64; attempt++) {
+            char candidate[MAX_PATH] = {0};
+
+            if (!GetTempFileNameA(tempDirectory, "stl", 0, candidate))
+                break;
+
+            /* GetTempFileNameA creates a .tmp file. ExportImage needs the
+               .png extension so raylib selects the correct image encoder. */
+            if (!DeleteFileA(candidate))
+                continue;
+
+            char *extension = strrchr(candidate, '.');
+            if (!extension)
+                continue;
+
+            strcpy(extension, ".png");
+
+            if (FileExists(candidate) || PlutoPreviewPathInFlight(candidate))
+                continue;
+
+            size_t length = strlen(candidate);
+            if (length >= capacity)
+                continue;
+
+            memcpy(path, candidate, length + 1);
+            return true;
+        }
+    }
+#endif
+
+    /* Portable final fallback. This mirrors the non-Windows title path
+       convention and avoids adding platform-specific filesystem dependencies. */
+    for (int attempt = 0; attempt < 512; attempt++) {
+        unsigned long long serial = (unsigned long long)gClipSerial++;
+        int written = snprintf(
+            path,
+            capacity,
+            "Stella-title-fallback-%llu.png",
+            serial
+        );
+
+        if (written <= 0 || (size_t)written >= capacity)
+            return false;
+
+        if (!FileExists(path) && !PlutoPreviewPathInFlight(path))
+            return true;
+    }
+
+    return false;
+}
 
 static bool PlutoTextOutputPath(char *path, size_t capacity, bool forceNew) {
     const char *clipId = (!forceNew && gTextTitleSelected &&
