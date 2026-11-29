@@ -1658,10 +1658,22 @@ static void PlutoRequestExport(void) {
     gExportPanelOpenedAt = GetTime();
 }
 
-static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool includeAudio) {
+static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool includeAudio,
+                              const char *folder, const char *baseName) {
     if (!gBackend.submit) { strcpy(gBackendMessage, "Rust backend DLL is unavailable"); return false; }
+    gBackendMessage[0] = 0;
     OPENFILENAMEW dialog = {0};
     wchar_t path[32768] = L"Stella_Export.mp4";
+    wchar_t folderWide[2048] = {0};
+    wchar_t nameWide[256] = L"Untitled Project";
+    if (baseName && baseName[0])
+        MultiByteToWideChar(CP_UTF8, 0, baseName, -1, nameWide, (int)(sizeof(nameWide) / sizeof(nameWide[0])));
+    if (folder && folder[0] &&
+        MultiByteToWideChar(CP_UTF8, 0, folder, -1, folderWide, (int)(sizeof(folderWide) / sizeof(folderWide[0]))) > 0) {
+        swprintf(path, sizeof(path) / sizeof(path[0]), L"%ls\\%ls.mp4", folderWide, nameWide);
+    } else {
+        swprintf(path, sizeof(path) / sizeof(path[0]), L"%ls.mp4", nameWide);
+    }
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = GetWindowHandle();
     dialog.lpstrFile = path;
@@ -1892,7 +1904,13 @@ static bool PlutoTimelineSetBoolProperty(const char *path, bool value) { (void)p
 static bool PlutoTimelineSetStringProperty(const char *path, const char *value) { (void)path; (void)value; return false; }
 static uint64_t PlutoRequestPreview(void) { return 0; }
 static void PlutoRequestExport(void) { gExportPanelOpen = true; gExportPanelOpenedAt = GetTime(); }
-static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool includeAudio) { (void)width; (void)height; (void)fps; (void)quality; (void)includeAudio; strcpy(gBackendMessage, "Export file picker is unavailable on this platform"); return false; }
+static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool includeAudio,
+                              const char *folder, const char *baseName) {
+    (void)width; (void)height; (void)fps; (void)quality; (void)includeAudio;
+    (void)folder; (void)baseName;
+    strcpy(gBackendMessage, "Export file picker is unavailable on this platform");
+    return false;
+}
 static void PlutoPollBackend(void) {}
 static void PlutoUnloadMedia(void) {}
 static void PlutoRequestMediaImport(void) {}

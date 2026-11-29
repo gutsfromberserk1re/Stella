@@ -1008,7 +1008,7 @@ int main(void) {
             CheckCollisionPointRec(m, (Rectangle){timeBodyForWheel.x, timeBodyForWheel.y,
                                                   timeBodyForWheel.width, timeBodyForWheel.height});
         bool overFontMenu = gTextFontMenuOpen && CheckCollisionPointRec(m, gTextFontMenuRect);
-        Clay_UpdateScrollContainers(false, (Clay_Vector2){0, (gCtrlDown || shiftTimelineWheel || overFontMenu) ? 0.f : gWheelDelta * 28.f}, gDt);
+        Clay_UpdateScrollContainers(false, (Clay_Vector2){0, (gExportPanelOpen || gExportPanelT > .02f || gCtrlDown || shiftTimelineWheel || overFontMenu) ? 0.f : gWheelDelta * 28.f}, gDt);
 
         if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) gDragId = 0;
         PlutoPollBackend();
