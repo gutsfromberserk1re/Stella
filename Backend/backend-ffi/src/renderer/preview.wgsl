@@ -30,6 +30,10 @@ struct Params {
     tone0: vec4<f32>, // exposure_ev, brightness_add, shadows, highlights
     tone1: vec4<f32>, // blacks, whites, reserved, reserved
     fx10:  vec4<f32>, // grain_amount, grain_size_px, roughness, reserved
+    fx11:  vec4<f32>, // CRT amount, scan spacing px, curvature, tint hue degrees
+    fx12:  vec4<f32>, // halation amount, radius px, highlight threshold, warmth
+    mask0: vec4<f32>, // enabled, point count, reserved, reserved
+    mask_points: array<vec4<f32>, 16>, // normalized polygon points (xy)
 };
 
 @group(0) @binding(0) var source_texture: texture_2d<f32>;
@@ -168,6 +172,48 @@ fn hue_rotate(c: vec3<f32>, deg: f32) -> vec3<f32> {
     return vec3<f32>(r, g, b);
 }
 
+fn hue_rgb(degrees_value: f32) -> vec3<f32> {
+    let h = fract(degrees_value / 360.0) * 6.0;
+    let r = clamp(abs(h - 3.0) - 1.0, 0.0, 1.0);
+    let g = clamp(2.0 - abs(h - 2.0), 0.0, 1.0);
+    let b = clamp(2.0 - abs(h - 4.0), 0.0, 1.0);
+    return vec3<f32>(r, g, b);
+}
+
+// Blur only the part of the image above the halation threshold. This creates
+// a soft optical highlight bloom instead of simply blurring the whole frame.
+fn blur_highlights(uv: vec2<f32>, radius_px: f32, threshold: f32, ruv: vec2<f32>) -> vec3<f32> {
+    var acc = max(fetch(uv) - vec3<f32>(threshold), vec3<f32>(0.0));
+    var weight_sum = 1.0;
+    for (var i = 0; i < 20; i = i + 1) {
+        let fi = f32(i);
+        let r = sqrt((fi + 0.5) / 20.0) * radius_px * 2.2;
+        let a = fi * GOLDEN;
+        let w = exp(-0.5 * (r * r) / max(radius_px * radius_px, 0.25));
+        let sample_value = max(fetch(uv + vec2<f32>(cos(a), sin(a)) * r * ruv)
+            - vec3<f32>(threshold), vec3<f32>(0.0));
+        acc = acc + sample_value * w;
+        weight_sum = weight_sum + w;
+    }
+    return acc / weight_sum;
+}
+
+fn mask_contains(point: vec2<f32>, count: i32) -> bool {
+    var inside = false;
+    var j = max(count - 1, 0);
+    for (var i = 0; i < 16; i = i + 1) {
+        if (i < count) {
+            let pi = u.mask_points[i].xy;
+            let pj = u.mask_points[j].xy;
+            let crosses = ((pi.y > point.y) != (pj.y > point.y))
+                && (point.x < (pj.x - pi.x) * (point.y - pi.y) / (pj.y - pi.y + 0.000001) + pi.x);
+            if (crosses) { inside = !inside; }
+            j = i;
+        }
+    }
+    return inside;
+}
+
 // Centre hue (degrees) for HSL bands 1..8: red, orange, yellow, green,
 // cyan, blue, violet, magenta. Band 0 is the global/all-colours adjustment.
 fn range_center(i: f32) -> f32 {
@@ -269,6 +315,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                            min((l.y - u.crop.z) * u.size.y, (crop_bottom - l.y) * u.size.y));
     let crop_coverage = clamp(crop_edge_px + 0.5, 0.0, 1.0);
     if (crop_coverage <= 0.0) { return vec4<f32>(0.0, 0.0, 0.0, 0.0); }
+    if (u.mask0.x > 0.5 && !mask_contains(l, i32(u.mask0.y + 0.5))) {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
     let ruv = k / base_px; // source-uv per reference pixel
     var suv = l;
     // Horizontal sine-wave displacement is measured in 1080p reference
@@ -276,6 +325,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if (u.fx9.x > 0.001) {
         let phase = suv.y * u.fx9.y * 2.0 * PI + u.geo1.w * u.fx9.z * 2.0 * PI;
         suv.x = suv.x + sin(phase) * u.fx9.x * ruv.x;
+    }
+    // CRT barrel curvature is kept subtle and uses the same normalized
+    // geometry for every preview quality / export resolution.
+    if (u.fx11.x > 0.001) {
+        let centered = suv - vec2<f32>(0.5, 0.5);
+        let radius2 = dot(centered, centered);
+        let bend = u.fx11.z * u.fx11.x * 0.34;
+        suv = vec2<f32>(0.5, 0.5) + centered * (1.0 + radius2 * bend);
+        let line_phase = suv.y * ref_px.y / max(u.fx11.y, 1.0) * 2.0 * PI;
+        suv.x = suv.x + sin(line_phase) * u.fx11.x * 0.0008;
     }
 
     // ------------------------------------------------------- sampling / blurs
@@ -429,7 +488,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         col = mix(col, q, u.fx4.z);
     }
 
-    // halftone (dots darken the image)
+    // Halftone with a proper roundness control: 100% is a circular dot,
+    // 0% is a square cell. Smooth edges keep the pattern live at proxy sizes.
     if (u.fx6.z > 0.5) {
         let xy = lin * ref_px;
         let sz = u.fx6.z;
@@ -439,10 +499,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let b = -xy.x * sa + xy.y * ca + sz * 0.5;
         let px = (a - sz * floor(a / sz)) - sz * 0.5;
         let py = (b - sz * floor(b / sz)) - sz * 0.5;
-        let radius = (1.0 - luma(col)) * sz * 0.5 * u.fx6.w;
-        if (length(vec2<f32>(px, py)) < radius) {
-            col = vec3<f32>(0.0, 0.0, 0.0);
-        }
+        let offset = vec2<f32>(px, py);
+        let circular_distance = length(offset);
+        let square_distance = max(abs(px), abs(py));
+        let distance_value = mix(square_distance, circular_distance, clamp(u.fx6.x, 0.0, 1.0));
+        let ink = pow(clamp(1.0 - luma(col), 0.0, 1.0), mix(1.35, 0.65, u.fx6.w));
+        let radius = ink * sz * 0.5 * mix(0.92, 1.0, u.fx6.w);
+        let edge = max(fwidth(distance_value) * 1.35, 0.45);
+        let dot_coverage = 1.0 - smoothstep(radius - edge, radius + edge, distance_value);
+        col = mix(col, vec3<f32>(0.015, 0.015, 0.02), dot_coverage);
     }
 
     // scanlines
@@ -452,6 +517,28 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         if (rr < 1.0) {
             col = col * (1.0 - u.fx5.w);
         }
+    }
+
+    // CRT phosphor tint and row structure. The hue is user-selectable, and
+    // the original luminance is retained so the effect remains readable.
+    if (u.fx11.x > 0.001) {
+        let crt_amount = clamp(u.fx11.x, 0.0, 1.0);
+        let crt_hue = hue_rgb(u.fx11.w);
+        let lum = luma(col);
+        let phosphor = vec3<f32>(0.10, 0.11, 0.14) + crt_hue * (0.30 + lum * 0.70);
+        let tinted = mix(col, col * 0.52 + phosphor * 0.70, crt_amount * 0.72);
+        let row = floor(lin.y * ref_px.y);
+        let scan = 0.90 + 0.10 * cos(row * 3.14159265);
+        col = sat3(tinted * mix(1.0, scan, crt_amount * 0.9));
+    }
+
+    // Halation: warm, thresholded highlight glow. This uses the same shader
+    // and sampling path in live preview and the final export compositor.
+    if (u.fx12.x > 0.001) {
+        let glow = blur_highlights(suv, max(u.fx12.y, 1.0), u.fx12.z, ruv);
+        let warmth = clamp(u.fx12.w, 0.0, 1.0);
+        let warm_tint = mix(vec3<f32>(1.0, 0.83, 0.72), vec3<f32>(1.0, 0.97, 0.91), warmth);
+        col = sat3(col + glow * warm_tint * u.fx12.x * 1.45);
     }
 
     // film burn (edge glow)

@@ -10,7 +10,64 @@ static bool ValBoxTyped(Clay_ElementId id, float *value, const char *unit,
                         float minimum, float maximum, int decimals);
 static void SliderLogic(Clay_ElementId id, int gi, float kr);
 
+static void MediaBinsEnsureInitialized(void) {
+    if (gMediaBinsInitialized) return;
+    for (int i = 0; i < MAX_IMPORTED_MEDIA; i++) gMediaBinAssignment[i] = -1;
+    gMediaBinsInitialized = true;
+}
+
+static void MediaCreateBin(void) {
+    MediaBinsEnsureInitialized();
+    if (gMediaBinCount >= MAX_MEDIA_BINS) return;
+    MediaBin *bin = &gMediaBins[gMediaBinCount];
+    snprintf(bin->name, sizeof(bin->name), "Bin %d", gMediaBinCount + 1);
+    bin->accent = (Color){220, 112, 166, 255}; /* soft Stella-pink folder marker */
+    gMediaActiveBin = gMediaBinCount;
+    gMediaBinCount++;
+}
+
+static bool MediaInsertSolid(bool white, bool adjustment) {
+    MediaBinsEnsureInitialized();
+    if (gImportedCount >= MAX_IMPORTED_MEDIA) return false;
+    const char *base = NULL;
+#ifdef _WIN32
+    base = getenv("TEMP");
+    if (!base || !base[0]) base = getenv("LOCALAPPDATA");
+#else
+    base = getenv("TMPDIR");
+#endif
+    if (!base || !base[0]) base = GetApplicationDirectory();
+    char folder[1024], path[1024];
+    snprintf(folder, sizeof(folder), "%s%sStellaGenerated", base,
+             (base[strlen(base) - 1] == '/' || base[strlen(base) - 1] == '\\') ? "" : "/");
+    MakeDirectory(folder);
+    unsigned int serial = (unsigned int)(GetTime() * 1000.0) + (unsigned int)gImportedCount;
+    snprintf(path, sizeof(path), "%s/%s_%u.png", folder,
+             adjustment ? "Adjustment" : white ? "White" : "Black", serial);
+    Image image = GenImageColor(192, 108, adjustment ? BLANK : white ? RAYWHITE : BLACK);
+    bool saved = SaveImage(image, path);
+    UnloadImage(image);
+    if (!saved) return false;
+
+    int index = gImportedCount++;
+    ImportedMedia *asset = &gImported[index];
+    memset(asset, 0, sizeof(*asset));
+    snprintf(asset->path, sizeof(asset->path), "%s", path);
+    snprintf(asset->name, sizeof(asset->name), "%s", adjustment ? "Adjustment Layer" : white ? "White Video" : "Black Video");
+    snprintf(asset->kind, sizeof(asset->kind), "image");
+    asset->duration = 10.f;
+    asset->hasAudio = false;
+    asset->isAdjustment = adjustment;
+    asset->thumbnail = LoadTexture(path);
+    if (asset->thumbnail.id) SetTextureFilter(asset->thumbnail, TEXTURE_FILTER_BILINEAR);
+    gMediaBinAssignment[index] = gMediaActiveBin;
+    gMediaSelected = index;
+    gPreviewDirty = true;
+    return true;
+}
+
 static void MediaView(void) {
+    MediaBinsEnsureInitialized();
     gMediaHoverName[0] = 0;
     Clay_BoundingBox mediaBox = Clay_GetElementData(CLAY_ID("LibBody")).boundingBox;
     bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
@@ -28,6 +85,13 @@ static void MediaView(void) {
         if (!StellaKeyboardInputCaptured() && (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT)))
             gMediaZoom = fmaxf(.65f, gMediaZoom - .1f);
     }
+    if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && mediaBox.width > 0.f &&
+        CheckCollisionPointRec(mouse, (Rectangle){mediaBox.x, mediaBox.y, mediaBox.width, mediaBox.height})) {
+        gMediaContextPos = mouse;
+        gMediaContextOpen = true;
+        gMediaInsertSubmenuOpen = false;
+    }
+
     float desiredTileWidth = 100.f * gMediaZoom;
     int columns = (int)floorf((mediaBox.width - 18.f + 9.f) / (desiredTileWidth + 9.f));
     if (columns < 1) columns = 1;
@@ -36,8 +100,15 @@ static void MediaView(void) {
         (mediaBox.width - 18.f - 9.f * (columns - 1)) / columns));
     for (int j = gImportJobCount - 1; j >= 0; j--)
         if (gImportJobs[j].failed && GetTime() - gImportJobs[j].failedAt > 8.0) PlutoImportJobRemoveAt(j);
-    int mediaCount = gImportedCount + gImportJobCount;
+
+    int visibleMedia[MAX_IMPORTED_MEDIA], visibleCount = 0;
+    for (int i = 0; i < gImportedCount; i++)
+        if (gMediaActiveBin < 0 || gMediaBinAssignment[i] == gMediaActiveBin)
+            visibleMedia[visibleCount++] = i;
+    int visibleJobs = gMediaActiveBin < 0 ? gImportJobCount : 0;
+    int mediaCount = visibleCount + visibleJobs;
     int rows = (mediaCount + columns - 1) / columns;
+
     CLAY(CLAY_ID("LibContent"), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 9, .padding = {0, 0, 0, 12}}}) {
         Clay_ElementId sid = CLAY_ID("Search");
         Bs sb = Interact(sid);
@@ -46,31 +117,74 @@ static void MediaView(void) {
             Icon(I_SEARCH, 19, Mix(C_MUTED, C_TEXT, sb.hover * .6f));
             Tx("Search media", 16, C_MUTED, 0);
         }
+        CLAY(CLAY_ID("MediaBinsRow"), {.layout = {.sizing = {GROW, FIX(32)}, .childGap = 6, .clip = {.horizontal = true}}}) {
+            Clay_ElementId allId = CLAY_ID("MediaBinAll");
+            Bs allButton = Interact(allId);
+            Clay_BoundingBox allBox = Clay_GetElementData(allId).boundingBox;
+            gMediaBinTabRects[0] = (Rectangle){allBox.x, allBox.y, allBox.width, allBox.height};
+            if (allButton.clicked) gMediaActiveBin = -1;
+            CLAY(allId, {.layout = {.sizing = {FIT, GROW}, .padding = {11, 9, 0, 0}, .childAlignment = AL_C},
+                         .backgroundColor = gMediaActiveBin < 0 ? RGB(49, 51, 59) : RGB(29, 30, 34),
+                         .cornerRadius = CLAY_CORNER_RADIUS(9),
+                         .border = {.color = gMediaActiveBin < 0 ? RGB(89, 92, 102) : C_CARDB, .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                Tx("All", 12.5f, gMediaActiveBin < 0 ? C_TEXT : C_MUTED, 0);
+            }
+            for (int b = 0; b < gMediaBinCount; b++) {
+                Clay_ElementId bid = CLAY_IDI("MediaBinTab", b);
+                Bs bb = Interact(bid);
+                Clay_BoundingBox box = Clay_GetElementData(bid).boundingBox;
+                gMediaBinTabRects[b + 1] = (Rectangle){box.x, box.y, box.width, box.height};
+                if (bb.clicked) gMediaActiveBin = b;
+                bool isActive = gMediaActiveBin == b;
+                CLAY(bid, {.layout = {.sizing = {FIT, GROW}, .padding = {10, 9, 0, 0}, .childGap = 5, .childAlignment = AL_C},
+                            .backgroundColor = isActive ? RGB(49, 51, 59) : RGB(29, 30, 34),
+                            .cornerRadius = CLAY_CORNER_RADIUS(9),
+                            .border = {.color = isActive ? gMediaBins[b].accent : C_CARDB, .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                    CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}, .backgroundColor = (Clay_Color){gMediaBins[b].accent.r, gMediaBins[b].accent.g, gMediaBins[b].accent.b, 255}, .cornerRadius = CLAY_CORNER_RADIUS(3)}}) {}
+                    Tx(gMediaBins[b].name, 12.5f, isActive ? C_TEXT : C_MUTED, 0);
+                }
+            }
+        }
+        /* A drag released over a bin is consumed here, before the timeline's
+           existing media-drop handler gets a chance to interpret it. */
+        if (gMediaDragIndex >= 0 && gMediaDragIndex < gImportedCount && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+            int targetBin = -2;
+            if (CheckCollisionPointRec(mouse, gMediaBinTabRects[0])) targetBin = -1;
+            for (int b = 0; b < gMediaBinCount; b++)
+                if (CheckCollisionPointRec(mouse, gMediaBinTabRects[b + 1])) targetBin = b;
+            if (targetBin != -2) {
+                gMediaBinAssignment[gMediaDragIndex] = targetBin;
+                gMediaSelected = gMediaDragIndex;
+                gMediaDragIndex = -1;
+                gTimelinePendingVideoTrack = -1;
+                gTimelinePendingAudioTrack = -1;
+            }
+        }
         for (int row = 0; row < rows; row++) {
             CLAY(CLAY_IDI("MRow", row), {.layout = {.sizing = {GROW, FIT}, .childGap = 9}}) {
                 for (int col = 0; col < columns; col++) {
-                    int i = row * columns + col;
-                    if (i >= mediaCount) break;
-                    if (i >= gImportedCount) {
+                    int item = row * columns + col;
+                    if (item >= mediaCount) break;
+                    if (item >= visibleCount) {
                         /* Ghost tile for a file that is still being prepared. */
-                        int jobIndex = i - gImportedCount;
+                        int jobIndex = item - visibleCount;
                         ImportJob *job = &gImportJobs[jobIndex];
                         Clay_ElementId gid = CLAY_IDI("ImportGhost", jobIndex);
                         Bs gb = Interact(gid);
-                        if (job->failed && gb.clicked) job->failedAt = -1e9;   /* dismiss on the next frame */
+                        if (job->failed && gb.clicked) job->failedAt = -1e9;
                         if (Clay_PointerOver(gid)) {
                             Clay_BoundingBox gbx = Clay_GetElementData(gid).boundingBox;
                             snprintf(gMediaHoverName, sizeof(gMediaHoverName), "%s  -  %s", job->name, job->stage);
                             gMediaHoverRect = (Rectangle){gbx.x, gbx.y, gbx.width, gbx.height};
                         }
                         float shown = Anim(gid.id + 5u, job->progress, 9.f);
-                        CLAY(CLAY_IDI("Media", i), {.layout = {COLM, .sizing = {FIX(tileWidth), FIT}, .childGap = 6}}) {
+                        CLAY(CLAY_IDI("Media", gImportedCount + jobIndex), {.layout = {COLM, .sizing = {FIX(tileWidth), FIT}, .childGap = 6}}) {
                             CLAY(gid, {.layout = {.sizing = {GROW, FIX(tileWidth * 9.f / 16.f)}},
-                                       .custom = {.customData = NC(K_IMPORT, C_CARD, C_CARD, C_CARD,
-                                                                   shown, job->failed ? 1.f : 0.f, jobIndex)}}) {}
+                                       .custom = {.customData = NC(K_IMPORT, C_CARD, C_CARD, C_CARD, shown, job->failed ? 1.f : 0.f, jobIndex)}}) {}
                         }
                         continue;
                     }
+                    int i = visibleMedia[item];
                     ImportedMedia *m = &gImported[i];
                     const char *name = m->name;
                     bool mediaMissing = !m->path[0] || !FileExists(m->path);
@@ -95,11 +209,67 @@ static void MediaView(void) {
                                 Tx(duration, 12.5f, C_TEXT, 1);
                             }
                         }
+                        if (m->isAdjustment) {
+                            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(15)}, .childAlignment = AL_Y}}) {
+                                Tx("ADJUSTMENT", 10.5f, (Clay_Color){220, 142, 181, 255}, 0);
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+static void DrawMediaContextMenu(void) {
+    if (!gMediaContextOpen) return;
+    const float rowH = 30.f, menuW = 176.f;
+    Rectangle menu = {gMediaContextPos.x, gMediaContextPos.y, menuW, rowH * 2.f + 8.f};
+    if (menu.x + menu.width > GetScreenWidth()) menu.x = (float)GetScreenWidth() - menu.width - 8.f;
+    if (menu.y + menu.height > GetScreenHeight()) menu.y = (float)GetScreenHeight() - menu.height - 8.f;
+    Rectangle create = {menu.x + 4.f, menu.y + 4.f, menu.width - 8.f, rowH};
+    Rectangle insert = {menu.x + 4.f, menu.y + 4.f + rowH, menu.width - 8.f, rowH};
+    Vector2 mouse = GetMousePosition();
+    bool overMenu = CheckCollisionPointRec(mouse, menu);
+    bool overCreate = CheckCollisionPointRec(mouse, create);
+    bool overInsert = CheckCollisionPointRec(mouse, insert);
+    Rectangle sub = {menu.x + menu.width - 2.f, insert.y - 8.f, 166.f, rowH * 3.f + 16.f};
+    if (sub.x + sub.width > GetScreenWidth()) sub.x = menu.x - sub.width + 2.f;
+    bool overSub = CheckCollisionPointRec(mouse, sub);
+    gMediaInsertSubmenuOpen = overInsert || overSub;
+
+    FillRR(menu, 9.f, (Color){25, 26, 30, 250});
+    StrokeRR(menu, 9.f, 1.f, (Color){54, 57, 65, 255});
+    if (overCreate) FillRR(create, 6.f, (Color){43, 45, 52, 255});
+    if (overInsert) FillRR(insert, 6.f, (Color){43, 45, 52, 255});
+    TxtAt(0, "Create Bin", create.x + 10.f, create.y + 7.f, 13.f, (Color){228, 230, 235, 255});
+    TxtAt(0, "Insert Item     >", insert.x + 10.f, insert.y + 7.f, 13.f, (Color){228, 230, 235, 255});
+    if (gMediaInsertSubmenuOpen) {
+        FillRR(sub, 9.f, (Color){25, 26, 30, 252});
+        StrokeRR(sub, 9.f, 1.f, (Color){54, 57, 65, 255});
+        const char *labels[3] = {"Black Video", "White Video", "Adjustment Layer"};
+        for (int i = 0; i < 3; i++) {
+            Rectangle item = {sub.x + 4.f, sub.y + 4.f + i * rowH, sub.width - 8.f, rowH};
+            bool hover = CheckCollisionPointRec(mouse, item);
+            if (hover) FillRR(item, 6.f, (Color){43, 45, 52, 255});
+            TxtAt(0, labels[i], item.x + 10.f, item.y + 7.f, 13.f,
+                  i == 2 ? (Color){223, 154, 190, 255} : (Color){228, 230, 235, 255});
+            if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                MediaInsertSolid(i == 1, i == 2);
+                gMediaContextOpen = false;
+                return;
+            }
+        }
+    }
+    if (overCreate && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        MediaCreateBin();
+        gMediaContextOpen = false;
+    } else if (!overMenu && !overSub && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        gMediaContextOpen = false;
+    } else if (!overMenu && !overSub && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+        gMediaContextOpen = false;
+    }
+    if (overMenu || overSub) gHand = true;
 }
 
 /* value text for knob idx */

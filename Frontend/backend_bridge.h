@@ -887,6 +887,7 @@ static bool PlutoSyncTimeline(const char *json) {
             clip->track = PlutoTrackIndex(track);
             PlutoJsonBoolPath(begin, end, "props.text.isSubtitle", &clip->isSubtitle);
             PlutoJsonBoolPath(begin, end, "props.text.isTitle", &clip->isTitle);
+            PlutoJsonBoolPath(begin, end, "props.adjustmentLayer.enabled", &clip->isAdjustment);
             PlutoJsonStringPath(begin, end, "props.text.sourceClipId", clip->subtitleSourceId, sizeof(clip->subtitleSourceId));
             if (clip->isSubtitle)
                 PlutoJsonStringPath(begin, end, "props.text.content", clip->subtitleText, sizeof(clip->subtitleText));
@@ -1009,10 +1010,11 @@ static bool PlutoTimelineAddMedia(int mediaIndex, float start, int track) {
     PlutoJsonEscape(media->name, label, sizeof(label));
     snprintf(id, sizeof(id), "clip-%llu", (unsigned long long)gClipSerial++);
     if ((strcmp(media->kind, "audio") == 0) != (track >= TIMELINE_MAX_VIDEO_TRACKS)) track = strcmp(media->kind, "audio") == 0 ? TIMELINE_MAX_VIDEO_TRACKS : 0;
+    const char *extraProps = media->isAdjustment ? "\"adjustmentLayer\":{\"enabled\":true}" : "";
     snprintf(request, sizeof(request),
-             "{\"command\":\"timeline_add_clip\",\"clip\":{\"id\":\"%s\",\"track\":\"%s\",\"start\":%.4f,\"dur\":%.4f,\"label\":\"%s\",\"path\":\"%s\",\"kind\":\"%s\",\"hasAudio\":%s,\"sourceOffset\":0,\"sourceDuration\":%.4f,\"props\":{}}}",
+             "{\"command\":\"timeline_add_clip\",\"clip\":{\"id\":\"%s\",\"track\":\"%s\",\"start\":%.4f,\"dur\":%.4f,\"label\":\"%s\",\"path\":\"%s\",\"kind\":\"%s\",\"hasAudio\":%s,\"sourceOffset\":0,\"sourceDuration\":%.4f,\"props\":{%s}}}",
              id, PlutoTrackName(track), fmaxf(0.f, start), fmaxf(.05f, media->duration), label, path,
-             media->kind, media->hasAudio ? "true" : "false", media->duration);
+             media->kind, media->hasAudio ? "true" : "false", media->duration, extraProps);
     if (!PlutoTimelineCall(request)) return false;
     for (int i = 0; i < gTimelineClipCount; i++) if (strcmp(gTimelineClips[i].id, id) == 0) { PlutoTimelineSelect(i); break; }
     gPreviewDirty = true;
@@ -1683,7 +1685,10 @@ static void PlutoPollBackend(void) {
                 PlutoJsonString(event, "name", name, sizeof(name)) &&
                 PlutoJsonString(event, "kind", kind, sizeof(kind)) &&
                 PlutoJsonNumber(event, "duration", &duration) && gImportedCount < MAX_IMPORTED_MEDIA) {
-                ImportedMedia *asset = &gImported[gImportedCount++];
+                int importedIndex = gImportedCount++;
+                ImportedMedia *asset = &gImported[importedIndex];
+                /* New imports start in All, even after the bins were initialized. */
+                gMediaBinAssignment[importedIndex] = -1;
                 strncpy(asset->path, path, sizeof(asset->path) - 1);
                 strncpy(asset->name, name, sizeof(asset->name) - 1);
                 strncpy(asset->kind, kind, sizeof(asset->kind) - 1);

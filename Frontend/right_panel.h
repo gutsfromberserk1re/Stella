@@ -47,9 +47,9 @@ static bool gVfxOpen = false, gFiltOpen = false;
 /* Accordion expansion is view state, not clip-property state. Remember the
    selected clip so a property refresh does not close its currently open card. */
 static char gEffectAccordionClipId[64] = {0};
-static const char *gExtraFxNames[] = {"Gaussian Blur", "Grain", "Sharpen", "Scanlines", "Camera Shake", "Film Burn", "Halftone", "Posterize", "Light Leak", "Mirror", "Sine Waves"};
-static const char *gExtraFxKeys[] = {"blur", "grain", "sharpen", "scanlines", "shake", "filmBurn", "halftone", "posterize", "lightLeak", "mirror", "sineWaves"};
-#define EXTRA_FX_COUNT 11
+static const char *gExtraFxNames[] = {"Gaussian Blur", "Grain", "Sharpen", "Scanlines", "Camera Shake", "Film Burn", "Halftone", "Posterize", "Light Leak", "Mirror", "Sine Waves", "CRT", "Halation"};
+static const char *gExtraFxKeys[] = {"blur", "grain", "sharpen", "scanlines", "shake", "filmBurn", "halftone", "posterize", "lightLeak", "mirror", "sineWaves", "crt", "halation"};
+#define EXTRA_FX_COUNT 13
 typedef struct { const char *label, *field, *suffix; float min, max, initial; } ExtraFxParamDef;
 static const ExtraFxParamDef gExtraFxParams[EXTRA_FX_COUNT][4] = {
     {{"Amount", "amount", "%", 0.f, 100.f, 25.f}},
@@ -58,19 +58,21 @@ static const ExtraFxParamDef gExtraFxParams[EXTRA_FX_COUNT][4] = {
     {{"Spacing", "spacing", "px", 1.f, 20.f, 4.f}, {"Amount", "amount", "%", 0.f, 100.f, 32.f}},
     {{"Amount", "amount", "%", 0.f, 100.f, 18.f}, {"Frequency", "frequency", "Hz", .5f, 30.f, 8.f}, {"Smoothness", "smoothness", "%", 0.f, 100.f, 35.f}},
     {{"Amount", "amount", "%", 0.f, 100.f, 42.f}, {"Warmth", "warmth", "%", 0.f, 100.f, 70.f}, {"Edge", "edge", "%", 0.f, 100.f, 38.f}, {"Flicker", "flicker", "%", 0.f, 100.f, 12.f}},
-    {{"Size", "size", "px", 1.f, 24.f, 5.f}, {"Angle", "angle", "°", -180.f, 180.f, 45.f}, {"Contrast", "contrast", "%", 0.f, 100.f, 48.f}},
+    {{"Size", "size", "px", 1.f, 24.f, 5.f}, {"Angle", "angle", "°", -180.f, 180.f, 45.f}, {"Contrast", "contrast", "%", 0.f, 100.f, 48.f}, {"Roundness", "roundness", "%", 0.f, 100.f, 100.f}},
     {{"Levels", "levels", "", 2.f, 16.f, 6.f}, {"Blend", "blend", "%", 0.f, 100.f, 100.f}},
     {{"Amount", "amount", "%", 0.f, 100.f, 40.f}, {"Warmth", "warmth", "%", 0.f, 100.f, 70.f}, {"Position", "position", "%", 0.f, 100.f, 35.f}},
     {{0}},
-    {{"Amount", "amount", "px", 0.f, 100.f, 12.f}, {"Frequency", "frequency", "", 1.f, 24.f, 3.5f}, {"Speed", "speed", "Hz", 0.f, 10.f, 1.2f}}
+    {{"Amount", "amount", "px", 0.f, 100.f, 12.f}, {"Frequency", "frequency", "", 1.f, 24.f, 3.5f}, {"Speed", "speed", "Hz", 0.f, 10.f, 1.2f}},
+    {{"Amount", "amount", "%", 0.f, 100.f, 72.f}, {"Line Spacing", "spacing", "px", 1.f, 24.f, 4.f}, {"Curvature", "curvature", "%", 0.f, 100.f, 30.f}, {"Tint Hue", "hue", "°", 0.f, 360.f, 265.f}},
+    {{"Amount", "amount", "%", 0.f, 100.f, 55.f}, {"Radius", "radius", "px", 1.f, 64.f, 18.f}, {"Threshold", "threshold", "%", 0.f, 100.f, 68.f}, {"Warmth", "warmth", "%", 0.f, 100.f, 80.f}}
 };
-static const int gExtraFxParamCount[EXTRA_FX_COUNT] = {1, 3, 3, 2, 3, 4, 3, 2, 3, 0, 3};
+static const int gExtraFxParamCount[EXTRA_FX_COUNT] = {1, 3, 3, 2, 3, 4, 4, 2, 3, 0, 3, 4, 4};
 static float gExtraFxV[EXTRA_FX_COUNT][4];
 static float gExtraFxSent[EXTRA_FX_COUNT][4];
 static bool gExtraFxSlDrag[EXTRA_FX_COUNT][4];
 static bool gExtraFxOn[EXTRA_FX_COUNT];
 static int gExtraFxOpen = -1;
-static float gExtraFxBodyHeight[EXTRA_FX_COUNT] = {180.f, 205.f, 205.f, 155.f, 205.f, 250.f, 205.f, 155.f, 205.f, 88.f, 205.f};
+static float gExtraFxBodyHeight[EXTRA_FX_COUNT] = {180.f, 205.f, 205.f, 155.f, 205.f, 250.f, 260.f, 155.f, 205.f, 88.f, 205.f, 260.f, 260.f};
 static int gBlurMode; /* 0 Gaussian, 1 Motion, 2 Zoom */
 static int gFilter;
 
@@ -296,7 +298,35 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
     gFilterIntensity = gFilterIntensitySent = Clampf(PlutoReadNumber(clipBegin, clipEnd, "props.effects.preset.intensity", 100.f) / 100.f, 0.f, 1.f);
     strcpy(gTransitionType, "none");
     gTransitionDuration = PlutoReadNumber(clipBegin, clipEnd, "props.transitionOut.duration", 1.f);
+    gTransitionAngle = PlutoReadNumber(clipBegin, clipEnd, "props.transitionOut.angle", 0.f);
     PlutoJsonStringPath(clipBegin, clipEnd, "props.transitionOut.type", gTransitionType, sizeof(gTransitionType));
+
+    gPenPointCount = 0;
+    gPenPathClosed = false;
+    gPenMaskEnabled = false;
+    PlutoJsonBoolPath(clipBegin, clipEnd, "props.mask.enabled", &gPenMaskEnabled);
+    const char *maskPoints = strstr(clipBegin, "\"points\":[");
+    if (maskPoints && maskPoints < clipEnd) {
+        const char *cursor = maskPoints + strlen("\"points\":[");
+        double coordinates[STELLA_MASK_MAX_POINTS * 2];
+        int coordinateCount = 0;
+        while (cursor < clipEnd && *cursor != ']' && coordinateCount < STELLA_MASK_MAX_POINTS * 2) {
+            char *numberEnd = NULL;
+            double number = strtod(cursor, &numberEnd);
+            if (numberEnd != cursor && numberEnd <= clipEnd && isfinite(number)) {
+                coordinates[coordinateCount++] = number;
+                cursor = numberEnd;
+            } else cursor++;
+        }
+        if ((coordinateCount % 2) == 0) {
+            for (int i = 0; i < coordinateCount / 2; i++) {
+                double x = coordinates[i * 2], y = coordinates[i * 2 + 1];
+                if (x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0) { gPenPointCount = 0; break; }
+                gPenPoints[gPenPointCount++] = (Vector2){(float)x, (float)y};
+            }
+        }
+    }
+    gPenPathClosed = gPenMaskEnabled && gPenPointCount >= 3;
 
     gTextTitleSelected = false;
     gTextIsSubtitle = false;
@@ -1696,9 +1726,9 @@ static void CommitTransition(void) {
     if (from < 0 || next < 0) return;
     gTransitionDuration = StellaTransitionEffectiveDuration(
         gTransitionDuration, gTimelineClips[from].duration, gTimelineClips[next].duration);
-    char updates[256];
-    snprintf(updates, sizeof(updates), "[{\"path\":\"props.transitionOut.type\",\"value\":\"%s\"},{\"path\":\"props.transitionOut.duration\",\"value\":%.3f}]",
-             gTransitionType, (double)gTransitionDuration);
+    char updates[384];
+    snprintf(updates, sizeof(updates), "[{\"path\":\"props.transitionOut.type\",\"value\":\"%s\"},{\"path\":\"props.transitionOut.duration\",\"value\":%.3f},{\"path\":\"props.transitionOut.angle\",\"value\":%.3f}]",
+             gTransitionType, (double)gTransitionDuration, (double)gTransitionAngle);
     PlutoTimelineSetPropertiesJson(updates);
 }
 
@@ -1795,7 +1825,7 @@ static void EffectsView(void) {
                         const char *keys[10] = {"none", "crossfade", "dip", "wipe", "iris", "slide", "zoom", "spin", "blur", "checker"};
                         for (int row = 0; row < 5; row++) {
                             CLAY(CLAY_IDI("TransitionChoiceRow", row),
-                                 {.layout = {.sizing = {GROW, FIX(40)}, .childGap = 6}}) {
+                                 {.layout = {.sizing = {GROW, FIX(76)}, .childGap = 7}}) {
                                 for (int col = 0; col < 2; col++) {
                                     int i = row * 2 + col;
                                     if (i >= 10) continue;
@@ -1803,25 +1833,49 @@ static void EffectsView(void) {
                                     Bs cb = Interact(cid);
                                     bool selected = strcmp(gTransitionType, keys[i]) == 0;
                                     float selT = Anim(cid.id + 3u, selected ? 1.f : 0.f, 30.f);
+                                    float previewTime = cb.hover > 0.05f ? fmodf((float)GetTime() * 0.8f, 1.f) : 0.34f;
                                     if (cb.clicked) { strcpy(gTransitionType, keys[i]); CommitTransition(); }
-                                    /* Same chip language as the Text tab's choice buttons:
-                                       field fill, dot + bright text when selected. */
-                                    CLAY(cid, {.layout = {.sizing = {GROW, GROW}, .padding = {8, 8, 0, 0},
-                                                          .childGap = 7, .childAlignment = AL_C},
-                                              .backgroundColor = Mix(BtnBg(C_RFIELD, RGB(46, 47, 54), cb),
-                                                                      RGB(52, 54, 62), selT),
-                                              .cornerRadius = CLAY_CORNER_RADIUS(12),
-                                              .border = {.color = Mix(Mix(C_RCARDB, RGB(84, 87, 96), cb.hover * .5f),
-                                                                      RGB(104, 108, 120), selT),
-                                                         .width = CLAY_BORDER_OUTSIDE(1)}}) {
-                                        if (selT > .02f)
-                                            CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}},
-                                                          .backgroundColor = RGBA(237, 237, 240, 255.f * selT),
-                                                          .cornerRadius = CLAY_CORNER_RADIUS(3)}) {}
-                                        TxWrap(names[i], 14, Mix(C_DIM, C_TEXT, selT), 0);
+                                    CLAY(cid, {.layout = {COLM, .sizing = {GROW, GROW}, .padding = {6, 6, 5, 5}, .childGap = 5},
+                                                  .backgroundColor = Mix(BtnBg(C_RFIELD, RGB(46, 47, 54), cb), RGB(52, 54, 62), selT),
+                                                  .cornerRadius = CLAY_CORNER_RADIUS(11),
+                                                  .border = {.color = Mix(Mix(C_RCARDB, RGB(84, 87, 96), cb.hover * .5f), RGB(104, 108, 120), selT),
+                                                             .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                                        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(35)}},
+                                                      .custom = {.customData = NC(K_TRANSITION, C_RFIELD, RGB(245, 245, 248), RGB(20, 21, 25), previewTime, selT, i)}}) {}
+                                        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(19)}, .childAlignment = AL_C}}) {
+                                            TxWrap(names[i], 12.5f, Mix(C_DIM, C_TEXT, selT), 0);
+                                        }
                                     }
                                 }
                             }
+                        }
+                        static bool angleDrag;
+                        bool directionalTransition = strcmp(gTransitionType, "wipe") == 0 || strcmp(gTransitionType, "slide") == 0;
+                        if (directionalTransition) {
+                            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(27)}, .childAlignment = AL_Y}}) {
+                                Tx("Angle", 16, C_TEXT, 0); HSPACE;
+                                float angleValue = gTransitionAngle;
+                                if (ValBoxEditable(CLAY_ID("TransitionAngleValue"), &angleValue, "°", 72, 27, 16, 13, 8, -180.f, 180.f, 1)) {
+                                    gTransitionAngle = angleValue;
+                                    CommitTransition();
+                                }
+                            }
+                            Clay_ElementId aid = CLAY_ID("TransitionAngle");
+                            if (Clay_PointerOver(aid) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) angleDrag = true;
+                            if (angleDrag && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+                                Clay_BoundingBox bb = Clay_GetElementData(aid).boundingBox;
+                                if (bb.width > 1.f) gTransitionAngle = -180.f + 360.f * Clampf((GetMousePosition().x - bb.x) / bb.width, 0.f, 1.f);
+                            }
+                            if (angleDrag && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+                                angleDrag = false;
+                                CommitTransition();
+                            }
+                            CLAY(aid, {.layout = {.sizing = {GROW, FIX(26)}},
+                                       .custom = {.customData = NC(K_SLIDER, RGB(38, 39, 43), RGB(150, 152, 160), C_CARD,
+                                                                   (gTransitionAngle + 180.f) / 360.f,
+                                                                   (angleDrag ? 1.f : Clay_PointerOver(aid)) * 1.5f, 0)}}) {}
+                        } else {
+                            angleDrag = false;
                         }
                         float transitionMax = StellaTransitionMaxDuration(
                             gTimelineClips[from].duration, gTimelineClips[next].duration);

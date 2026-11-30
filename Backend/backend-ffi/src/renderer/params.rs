@@ -37,6 +37,10 @@ pub struct LayerUniforms {
     pub tone0: [f32; 4], // exposure_ev, brightness_add, shadows, highlights
     pub tone1: [f32; 4], // blacks, whites, reserved, reserved
     pub fx10: [f32; 4],  // grain_amount, grain_size_px, roughness, reserved
+    pub fx11: [f32; 4],  // crt_amount, scan_spacing_px, curvature, tint_hue_degrees
+    pub fx12: [f32; 4],  // halation_amount, blur_radius_px, highlight_threshold, warmth
+    pub mask0: [f32; 4], // enabled, point_count, reserved, reserved
+    pub mask_points: [[f32; 4]; 16], // normalized polygon vertices (xy)
 }
 
 fn n(value: &Value, key: &str, fallback: f64) -> f64 {
@@ -120,6 +124,10 @@ impl LayerUniforms {
             tone0: [0.0, 0.0, 0.0, 0.0],
             tone1: [0.0; 4],
             fx10: [0.0; 4],
+            fx11: [0.0; 4],
+            fx12: [0.0; 4],
+            mask0: [0.0; 4],
+            mask_points: [[0.0; 4]; 16],
         }
     }
 
@@ -242,7 +250,12 @@ impl LayerUniforms {
         ];
 
         if let Some((kind, progress)) = transition_in {
-            let transition_kind = match kind {
+            // Generic Wipe / Slide store an explicit angle as `wipe@degrees`.
+            // Named legacy directions remain supported for existing projects.
+            let (kind_name, angle_override) = kind.split_once('@')
+                .and_then(|(name, angle)| angle.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| (name, Some(v))))
+                .unwrap_or((kind, None));
+            let transition_kind = match kind_name {
                 "fade" | "crossfade" | "dissolve" => 1.0,
                 "wipe" | "wipeleft" | "wiperight" | "wipeup" | "wipedown"
                 | "diagtl" | "diagtr" | "diagbl" | "diagbr" => 2.0,
@@ -255,7 +268,10 @@ impl LayerUniforms {
                 "checker" | "pixelize" => 9.0,
                 _ => 1.0,
             };
-            let axis = match kind {
+            let axis = if let Some(degrees) = angle_override {
+                let radians = degrees.to_radians();
+                [radians.cos(), radians.sin()]
+            } else { match kind_name {
                 "wipeup" | "slideup" => [0.0, 1.0],
                 "wipedown" | "slidedown" => [0.0, -1.0],
                 "wiperight" | "slideright" => [-1.0, 0.0],
@@ -264,7 +280,7 @@ impl LayerUniforms {
                 "diagbl" => [1.0, -1.0],
                 "diagbr" => [-1.0, -1.0],
                 _ => [1.0, 0.0],
-            };
+            }};
             u.transition = [axis[0], axis[1], progress.clamp(0.0, 1.0), transition_kind];
         } else if let Some(("dip", progress)) = transition_out {
             u.transition = [1.0, 0.0, progress.clamp(0.0, 1.0), 10.0];
@@ -445,7 +461,30 @@ impl LayerUniforms {
             half_angle = n(h, "angle", 45.0).to_radians();
             half_contrast = n(h, "contrast", 48.0).clamp(0.0, 100.0) / 100.0;
         }
-        u.fx6 = [0.0, 1.0, half_size as f32, half_contrast as f32];
+        let half_roundness = if on(effects, "halftone") {
+            (n(&effects["halftone"], "roundness", 100.0) / 100.0).clamp(0.0, 1.0)
+        } else { 0.0 };
+        u.fx6 = [half_roundness as f32, 1.0, half_size as f32, half_contrast as f32];
+
+        // ---------------------------------------------------- CRT / halation
+        if on(effects, "crt") {
+            let crt = &effects["crt"];
+            u.fx11 = [
+                (n(crt, "amount", 70.0).clamp(0.0, 100.0) / 100.0) as f32,
+                n(crt, "spacing", 3.0).clamp(1.0, 24.0) as f32,
+                (n(crt, "curvature", 25.0).clamp(0.0, 100.0) / 100.0) as f32,
+                n(crt, "hue", 255.0).rem_euclid(360.0) as f32,
+            ];
+        }
+        if on(effects, "halation") {
+            let halation = &effects["halation"];
+            u.fx12 = [
+                (n(halation, "amount", 38.0).clamp(0.0, 100.0) / 100.0 * 0.9) as f32,
+                n(halation, "radius", 16.0).clamp(1.0, 64.0) as f32,
+                (n(halation, "threshold", 70.0).clamp(0.0, 100.0) / 100.0).clamp(0.05, 0.98) as f32,
+                (n(halation, "warmth", 70.0).clamp(0.0, 100.0) / 100.0) as f32,
+            ];
+        }
 
         // ------------------------------------------------- film burn / light leak
         let (mut burn_amount, mut burn_warmth, mut burn_spread, mut burn_flicker) = (0.0_f64, 0.0_f64, 0.5_f64, 0.0_f64);
@@ -482,6 +521,28 @@ impl LayerUniforms {
         } else {
             [0.0; 4]
         };
+        let mask = &props["mask"];
+        let mask_points = mask["points"].as_array();
+        if mask["enabled"].as_bool().unwrap_or(false) {
+            if let Some(points) = mask_points {
+                let count = points.len().min(16);
+                if count >= 3 {
+                    u.mask0 = [1.0, count as f32, 0.0, 0.0];
+                    for (index, point) in points.iter().take(count).enumerate() {
+                        let x = point[0].as_f64().unwrap_or(-1.0);
+                        let y = point[1].as_f64().unwrap_or(-1.0);
+                        if x.is_finite() && y.is_finite() && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
+                            u.mask_points[index] = [x as f32, y as f32, 0.0, 0.0];
+                        } else {
+                            u.mask0 = [0.0; 4];
+                            u.mask_points = [[0.0; 4]; 16];
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         u.fx10 = if on(effects, "grain") {
             let grain = &effects["grain"];
             [
@@ -722,12 +783,14 @@ mod tests {
             "vignette": {"enabled": true, "amount": 50.0, "midpoint": 50.0, "roundness": 0.0, "feather": 65.0},
             "posterize": {"enabled": true, "levels": 6.0, "blend": 75.0},
             "scanlines": {"enabled": true, "spacing": 4.0, "amount": 32.0},
-            "halftone": {"enabled": true, "size": 5.0, "angle": 45.0, "contrast": 48.0},
+            "halftone": {"enabled": true, "size": 5.0, "angle": 45.0, "contrast": 48.0, "roundness": 75.0},
+            "crt": {"enabled": true, "amount": 72.0, "spacing": 4.0, "curvature": 30.0, "hue": 265.0},
+            "halation": {"enabled": true, "amount": 55.0, "radius": 18.0, "threshold": 68.0, "warmth": 80.0},
             "filmBurn": {"enabled": true, "amount": 42.0, "warmth": 70.0, "edge": 38.0, "flicker": 12.0},
             "lightLeak": {"enabled": true, "amount": 40.0, "warmth": 70.0, "position": 35.0},
             "mirror": {"enabled": true},
             "shake": {"enabled": true, "amount": 18.0, "frequency": 8.0, "smoothness": 35.0}
-        }});
+        }, "mask": {"enabled": true, "points": [[0.1,0.1],[0.9,0.1],[0.5,0.9]]}});
         let u = LayerUniforms::from_props(&props, 0.25);
         assert!((u.fx2[3] - 7.0).abs() < 1e-5);
         assert!((u.fx3[0] - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
@@ -735,6 +798,13 @@ mod tests {
         assert!((u.fx4[1] - 6.0).abs() < 1e-5);
         assert!((u.fx5[2] - 4.0).abs() < 1e-5);
         assert!((u.fx6[2] - 10.0).abs() < 1e-5);
+        assert!((u.fx6[0] - 0.75).abs() < 1e-5);
+        assert!((u.fx11[0] - 0.72).abs() < 1e-5);
+        assert!((u.fx11[3] - 265.0).abs() < 1e-5);
+        assert!(u.fx12[0] > 0.0 && u.fx12[1] == 18.0);
+        assert_eq!(u.mask0[0], 1.0);
+        assert_eq!(u.mask0[1], 3.0);
+        assert_eq!(u.mask_points[2][0], 0.5);
         assert!(u.fx7[1] > 0.0);
         assert!(u.fx8[1] > 0.0);
         assert_eq!(u.geo1[2], 1.0);
@@ -795,6 +865,19 @@ mod tests {
             assert_eq!(uniforms.transition[2], 0.4);
             assert_eq!(uniforms.transition[3], mode, "unexpected transition mode for {name}");
         }
+    }
+
+    #[test]
+    fn generic_wipe_and_slide_angles_reach_the_gpu_transition_axis() {
+        let props = serde_json::json!({});
+        let wipe = LayerUniforms::from_props_with_transition(&props, 0.0, Some(("wipe@45.000", 0.5)));
+        let slide = LayerUniforms::from_props_with_transition(&props, 0.0, Some(("slide@-90.000", 0.25)));
+        assert!((wipe.transition[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+        assert!((wipe.transition[1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+        assert!((slide.transition[0]).abs() < 1e-5);
+        assert!((slide.transition[1] + 1.0).abs() < 1e-5);
+        assert_eq!(wipe.transition[3], 2.0);
+        assert_eq!(slide.transition[3], 4.0);
     }
 
     #[test]

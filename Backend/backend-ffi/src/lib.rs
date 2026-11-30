@@ -1304,7 +1304,16 @@ fn transition_out(clip: &Clip) -> Option<(String, f64)> {
 
 fn transition_between(left: &Clip, right: &Clip) -> Option<(String, f64)> {
     if left.track != right.track || (left.end() - right.start).abs() > 0.04 { return None; }
-    let (kind, requested_duration) = transition_out(left)?;
+    let (mut kind, requested_duration) = transition_out(left)?;
+    // Generic Wipe and Slide take an angle in the inspector. Preserve the
+    // legacy named-direction strings while passing the new angle alongside
+    // the transition kind to the common preview/export shader.
+    if kind == "wipe" || kind == "slide" {
+        let angle = left.extra.pointer("/props/transitionOut/angle")
+            .and_then(Value::as_f64).filter(|value| value.is_finite()).unwrap_or(0.0)
+            .clamp(-180.0, 180.0);
+        kind = format!("{kind}@{angle:.3}");
+    }
     /* One canonical effective duration is shared by the preview compositor,
        export renderer and frontend duration indicator. A stale seek flag must
        never bypass the source-handle limits for either side of an edit. */
@@ -1332,6 +1341,51 @@ fn same_track_neighbor_indices(clips: &[&Clip]) -> Vec<(usize, usize)> {
 
 /// Shared compositing order for preview and export. Subtitles are always above
 /// every ordinary visual layer, including clips stored on the V6 backing lane.
+fn merge_json_object(target: &mut Value, source: &Value) {
+    let Some(source_object) = source.as_object() else { *target = source.clone(); return; };
+    if !target.is_object() { *target = json!({}); }
+    let Some(target_object) = target.as_object_mut() else { return; };
+    for (key, value) in source_object {
+        if value.is_object() {
+            merge_json_object(target_object.entry(key.clone()).or_insert_with(|| json!({})), value);
+        } else {
+            target_object.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn is_adjustment_layer(clip: &Clip) -> bool {
+    clip.extra.pointer("/props/adjustmentLayer/enabled")
+        .and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Apply active adjustment-layer colour/effect properties to clips beneath
+/// them without mutating the saved media clips. This keeps adjustment layers
+/// non-destructive: moving, trimming, disabling, or deleting the layer changes
+/// the render naturally on the next frame.
+fn effective_props_for_clip(clip: &Clip, all_clips: &[Clip], at: f64) -> Value {
+    let mut props = clip.extra.get("props").cloned().unwrap_or_else(|| json!({}));
+    if !props.is_object() { props = json!({}); }
+    if !clip.track.is_video() || is_adjustment_layer(clip) { return props; }
+    let mut active: Vec<&Clip> = all_clips.iter().filter(|adjustment| {
+        is_adjustment_layer(adjustment)
+            && adjustment.track.is_video()
+            && adjustment.track.sort_index() > clip.track.sort_index()
+            && at >= adjustment.start
+            && at < adjustment.end()
+    }).collect();
+    active.sort_by_key(|adjustment| adjustment.track.sort_index());
+    for adjustment in active {
+        let adjustment_props = adjustment.extra.get("props").unwrap_or(&Value::Null);
+        for key in ["effects", "colors"] {
+            if !adjustment_props[key].is_null() {
+                merge_json_object(&mut props[key], &adjustment_props[key]);
+            }
+        }
+    }
+    props
+}
+
 fn composite_clip_order(a: &&Clip, b: &&Clip) -> std::cmp::Ordering {
     let is_subtitle = |clip: &Clip| clip.extra.get("props").and_then(|p| p.get("text"))
         .and_then(|t| t.get("isSubtitle")).and_then(Value::as_bool).unwrap_or(false);
@@ -1481,7 +1535,8 @@ fn export_filter_graph_mode(timeline: &Timeline, width: u32, height: u32, fps: u
         graph.push(format!("color=c=black@0:s={width}x{height}:r={fps}:d={duration:.5},format=rgba,settb=AVTB[{right_bg}]"));
         graph.push(format!("[{left_bg}][{left_raw}]overlay=x={left_x}:y={left_y}:shortest=1:repeatlast=0:format=auto,format=rgba,setpts=PTS-STARTPTS[{left_full}]"));
         graph.push(format!("[{right_bg}][{right_raw}]overlay=x={right_x}:y={right_y}:shortest=1:repeatlast=0:format=auto,format=rgba,setpts=PTS-STARTPTS[{right_full}]"));
-        let ffmpeg_kind = match kind.as_str() {
+        let ffmpeg_base_kind = kind.split_once('@').map(|(base, _)| base).unwrap_or(kind.as_str());
+        let ffmpeg_kind = match ffmpeg_base_kind {
             "crossfade" => "fade",
             "dip" => "fadeblack",
             "zoom" => "zoomin",
@@ -1652,7 +1707,7 @@ fn render_wgpu_export_frame(
             .filter(|path| !path.is_empty())
             .ok_or_else(|| format!("Video clip '{}' has no source path", clip.id))?;
         let source_offset = clip.extra.get("sourceOffset").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
-        let props = clip.extra.get("props").unwrap_or(&Value::Null);
+        let props = effective_props_for_clip(clip, &timeline.clips, frame_at);
         let speed = props.pointer("/transform/speed").and_then(Value::as_f64)
             .unwrap_or(1.0).clamp(0.25, 10.0);
         let source_time = if let Some(duration) = transition_source_context.get(&clip.id) {
@@ -1672,7 +1727,7 @@ fn render_wgpu_export_frame(
             (kind.as_str(), ((frame_at - (clip.end() - duration)) / duration.max(1e-9)) as f32)
         });
         let layer_uniforms = LayerUniforms::from_props_with_keyframes_and_transitions(
-            props, frame_at, keyframes, transition, transition_out,
+            &props, frame_at, keyframes, transition, transition_out,
         );
         // Match preview's resolution-aware decode policy, but use the export
         // canvas dimensions instead of its smaller preview-quality dimensions.
@@ -2244,7 +2299,7 @@ impl PreviewEngine {
                 return note_wgpu_preview_failure(4, format!("source media is missing: {source}"));
             }
             let source_offset = clip.extra.get("sourceOffset").and_then(Value::as_f64).unwrap_or(0.0);
-            let props = clip.extra.get("props").unwrap_or(&Value::Null);
+            let props = effective_props_for_clip(clip, &timeline.clips, frame_at);
             let speed = props.pointer("/transform/speed").and_then(Value::as_f64)
                 .unwrap_or(1.0).clamp(0.25, 10.0);
             let source_time = if let Some(duration) = transition_source_context.get(&clip.id) {
@@ -2265,7 +2320,7 @@ impl PreviewEngine {
                 (kind.as_str(), ((frame_at - (clip.end() - duration)) / duration.max(1e-9)) as f32)
             });
             let uniforms = LayerUniforms::from_props_with_keyframes_and_transitions(
-                props, frame_at, keyframes, transition, transition_out,
+                &props, frame_at, keyframes, transition, transition_out,
             );
             // Decode close to the layer's displayed pixel size. A 15% picture-in-picture
             // clip needs far fewer source pixels than a full-canvas background. Keep a
@@ -3334,6 +3389,34 @@ mod tests {
             linked_clip_id: None,
             extra: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn adjustment_layers_merge_effects_and_colors_only_while_active_above_clip() {
+        let mut base = test_clip("base");
+        base.extra.insert("props".into(), json!({
+            "effects": {"grain": {"enabled": true, "amount": 12.0}},
+            "colors": {"light": {"exposure": 5.0}}
+        }));
+        let mut adjustment = test_clip("adjustment");
+        adjustment.track = TrackId::V2;
+        adjustment.start = 0.5;
+        adjustment.duration = 1.0;
+        adjustment.extra.insert("props".into(), json!({
+            "adjustmentLayer": {"enabled": true},
+            "effects": {"crt": {"enabled": true, "amount": 70.0}},
+            "colors": {"light": {"exposure": -12.0}}
+        }));
+
+        let active = effective_props_for_clip(&base, &[base.clone(), adjustment.clone()], 1.0);
+        assert_eq!(active["effects"]["grain"]["enabled"], true);
+        assert_eq!(active["effects"]["crt"]["enabled"], true);
+        assert_eq!(active["colors"]["light"]["exposure"], -12.0);
+
+        let inactive = effective_props_for_clip(&base, &[base.clone(), adjustment], 2.0);
+        assert!(inactive["effects"]["crt"].is_null());
+        assert_eq!(inactive["colors"]["light"]["exposure"], 5.0);
+        assert!(base.extra["props"]["effects"]["crt"].is_null(), "saved base clip props must remain unchanged");
     }
 
     #[test]

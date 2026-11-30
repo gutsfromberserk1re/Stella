@@ -56,12 +56,12 @@ enum {
     I_CHEV_UP, I_CHEV_DN, I_SEARCH, I_LIBRARY, I_UNDO, I_REDO, I_EXPORT, I_NOTE, I_PALETTE,
     I_GRADING, I_SLIDERS, I_SUN, I_DROP, I_MOUNTAIN, I_DISTORT, I_SKIP_B, I_SKIP_F, I_PLAY,
     I_PAUSE, I_LOOP, I_GRID, I_POINTER, I_HAND, I_BLADE, I_TEXT, I_TRASH, I_KF_PREV, I_KF_NEXT,
-    I_KF_DIAMOND, I_KF_DIAMOND_MINUS, I_ZOOM_OUT, I_ZOOM_IN, I_MAGNET, I_FILM, I_BOWTIE, I_SPARKLE,
+    I_KF_DIAMOND, I_KF_DIAMOND_MINUS, I_ZOOM_OUT, I_ZOOM_IN, I_MAGNET, I_FILM, I_BOWTIE, I_SPARKLE, I_PEN,
     I_MINIMIZE, I_MAXIMIZE, I_CLOSE, I_ALIGN_LEFT, I_ALIGN_CENTER, I_ALIGN_RIGHT, I_BOLD, I_ITALIC, I_UNDERLINE,
     I_PLAYHEAD_CUT,
     K_APP_LOGO = 99,
     K_THUMB = 100, K_KNOB, K_WHEEL, K_SWITCH, K_SLIDER, K_ROTRULER, K_RULER, K_PREVIEW,
-    K_CLIP, K_SCROLLBAR, K_PILL, K_FILTER, K_CHIP, K_GLOW, K_SPLIT, K_ROT_ICON, K_VSLIDER, K_IMPORT
+    K_CLIP, K_SCROLLBAR, K_PILL, K_FILTER, K_CHIP, K_GLOW, K_SPLIT, K_ROT_ICON, K_VSLIDER, K_IMPORT, K_TRANSITION
 };
 
 typedef struct { int kind; Clay_Color a, b, c; float v, f; int i; } Cust;
@@ -176,6 +176,7 @@ static float gTimelineZoom = 1.f, gTimelinePan, gPlayhead;
 static bool  gTimelineSnap = true, gTimelinePlaying, gTimelineGrid;
 static char gTransitionType[16] = "none";
 static float gTransitionDuration = 1.f;
+static float gTransitionAngle = 0.f;
 typedef struct {
     Rectangle rect;
     Rectangle durationRect;
@@ -456,10 +457,25 @@ typedef struct {
     WavePeaks peaks;
     float duration;
     bool hasAudio;
+    bool isAdjustment;
 } ImportedMedia;
 static ImportedMedia gImported[MAX_IMPORTED_MEDIA];
 static int gImportedCount;
 static int gMediaSelected = -1;
+#define MAX_MEDIA_BINS 16
+typedef struct { char name[48]; Color accent; } MediaBin;
+static MediaBin gMediaBins[MAX_MEDIA_BINS];
+static int gMediaBinCount, gMediaActiveBin = -1;
+static int gMediaBinAssignment[MAX_IMPORTED_MEDIA];
+static Rectangle gMediaBinTabRects[MAX_MEDIA_BINS + 1];
+static bool gMediaBinsInitialized;
+static bool gMediaContextOpen, gMediaInsertSubmenuOpen;
+static Vector2 gMediaContextPos;
+#define STELLA_MASK_MAX_POINTS 16
+static Vector2 gPenPoints[STELLA_MASK_MAX_POINTS];
+static int gPenPointCount;
+static bool gPenPathClosed, gPenMaskEnabled;
+static char gPenClipId[64];
 
 /* Imports that are still being prepared by the backend. Each one is drawn as a
    "ghost" tile at the end of the media grid until the real asset replaces it. */
@@ -522,7 +538,7 @@ typedef struct {
     int track, mediaIndex; /* 0..5 = video V1..V6, 6..11 = audio A1..A6 */
     float start, duration, sourceOffset, sourceDuration, transitionDuration, speed;
     float audioVolume, audioPan, audioFadeInDuration, audioFadeOutDuration;
-    bool hasAudio, audioFadeIn, audioFadeOut, isSubtitle, isTitle;
+    bool hasAudio, audioFadeIn, audioFadeOut, isSubtitle, isTitle, isAdjustment;
     TimelineKeyframeUi keyframes[32];
     int keyframeCount;
 } TimelineClipUi;

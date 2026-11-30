@@ -1150,8 +1150,12 @@ static void TimelineClipLane(int track, float height) {
                     Icon(I_NOTE, 13, clipTextColor);
                     if (cardWidth >= 72.f) Tx(gTimelineClips[i].label, 12, clipTextColor, 1);
                 } else if (TimelineTrackIsVideo(gTimelineClips[i].track)) {
-                    Icon(I_FILM, 13, clipTextColor);
-                    if (cardWidth >= 92.f) Tx(gTimelineClips[i].label, 13, clipTextColor, 1);
+                    bool adjustment = gTimelineClips[i].isAdjustment;
+                    Icon(adjustment ? I_SPARKLE : I_FILM, 13,
+                         adjustment ? (Clay_Color){244, 167, 202, 255} : clipTextColor);
+                    if (cardWidth >= 92.f)
+                        Tx(adjustment ? "Adjustment Layer" : gTimelineClips[i].label, 13,
+                           adjustment ? (Clay_Color){255, 210, 231, 255} : clipTextColor, 1);
                 }
             }
             cursor = fmaxf(cursor, left + width);
@@ -1557,6 +1561,11 @@ static void Timeline(void) {
                 gRightTab = 3;
                 gTextInputFocused = false; gTextFocusStartedAt = 0.0;
                 gScroll = gScrollT = 0.f;
+            }
+            if (IconBtn(CLAY_ID("ToolPen"), I_PEN, 36, 18, C_DIM, gTimelineTool == 4, 9)) {
+                gTimelineTool = 4;
+                gTextInputFocused = false;
+                gTextFocusStartedAt = 0.0;
             }
             GAPX(8)
             CLAY_AUTO_ID({.layout = {.sizing = {FIX(1), FIX(20)}}, .backgroundColor = RGB(46, 48, 54)}) {}

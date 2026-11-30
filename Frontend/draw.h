@@ -147,8 +147,8 @@ static Vector2 IconPoint(float x, float y, float w, float h, float nx, float ny,
 }
 
 /* User-supplied monochrome tool icons; tint at draw time to match the UI theme. */
-static Texture2D gToolIcons[6];
-static const char *gToolIconFiles[6] = {"color-palette.ico", "link.ico", "palm.ico", "selection.ico", "magnet.ico", "library.ico"};
+static Texture2D gToolIcons[8];
+static const char *gToolIconFiles[8] = {"color-palette.ico", "link.ico", "palm.ico", "selection.ico", "magnet.ico", "library.ico", "Scissors.ico", "Trim.ico"};
 static Texture2D gKnobTexture, gAppLogo;
 
 static void LoadKnobTexture(void) {
@@ -449,23 +449,25 @@ static Texture2D LoadAppLogoIco(const char *path) {
 
 static bool DrawAssetIcon(int k, Rectangle r, Color tint) {
     int slot = k == I_PALETTE ? 0 : k == I_LINK ? 1 : k == I_HAND ? 2 : k == I_POINTER ? 3 :
-               k == I_MAGNET ? 4 : k == I_LIBRARY ? 5 : -1;
+               k == I_MAGNET ? 4 : k == I_LIBRARY ? 5 : k == I_BLADE ? 6 :
+               k == I_PLAYHEAD_CUT ? 7 : -1;
     if (slot < 0 || gToolIcons[slot].id == 0) return false;
     Texture2D tex = gToolIcons[slot];
-    if (k == I_LINK) { r.x += r.width * .19f; r.y += r.height * .19f; r.width *= .62f; r.height *= .62f; }
+    if (k == I_LINK) { r.x += r.width * .08f; r.y += r.height * .08f; r.width *= .84f; r.height *= .84f; }
+    if (k == I_BLADE || k == I_PLAYHEAD_CUT) { r.x += r.width * .08f; r.y += r.height * .08f; r.width *= .84f; r.height *= .84f; }
     DrawTexturePro(tex, (Rectangle){0, 0, (float)tex.width, (float)tex.height}, r, (Vector2){0, 0}, 0.f, tint);
     return true;
 }
 
 static void LoadUiIcons(void) {
     const char *appDir = GetApplicationDirectory();
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 8; i++) {
         const char *path = TextFormat("%sIcons/Tools/%s", appDir, gToolIconFiles[i]);
         if (!FileExists(path)) path = TextFormat("Icons/Tools/%s", gToolIconFiles[i]);
         if (FileExists(path)) {
             gToolIcons[i] = LoadToolIconIco(path);
             if (gToolIcons[i].id) SetTextureFilter(gToolIcons[i], TEXTURE_FILTER_BILINEAR);
-            if (gToolIcons[i].id && i == 1) {   /* link.ico: 128 px drawn at ~20 px */
+            if (gToolIcons[i].id && (i == 1 || i == 6 || i == 7)) {   /* High-resolution monochrome tool ICOs. */
                 GenTextureMipmaps(&gToolIcons[i]);
                 SetTextureFilter(gToolIcons[i], TEXTURE_FILTER_TRILINEAR);
             }
@@ -480,7 +482,7 @@ static void LoadUiIcons(void) {
 }
 
 static void UnloadUiIcons(void) {
-    for (int i = 0; i < 6; i++) if (gToolIcons[i].id) UnloadTexture(gToolIcons[i]);
+    for (int i = 0; i < 8; i++) if (gToolIcons[i].id) UnloadTexture(gToolIcons[i]);
     if (gKnobTexture.id) UnloadTexture(gKnobTexture);
     if (gWheelTex.id) UnloadTexture(gWheelTex);
     if (gPuckTex.id) UnloadTexture(gPuckTex);
@@ -489,6 +491,10 @@ static void UnloadUiIcons(void) {
 }
 
 static void DrawIcon(int k, Rectangle r, Color c, float v) {
+    /* Keep direct-drawn controls (notably the export aspect-ratio lock) on the
+       exact same source artwork as the toolbar. Fall back to vectors if an ICO
+       is unavailable, so non-Windows development builds remain usable. */
+    if ((k == I_LINK || k == I_BLADE || k == I_PLAYHEAD_CUT) && DrawAssetIcon(k, r, c)) return;
     float x = r.x, y = r.y, w = r.width, h = r.height;
     float t = fmaxf(1.3f, w / 11.0f);
 #define P(a, b) IconPoint(x, y, w, h, a, b, (k == I_RESET || k == I_ROT) ? v : 0.f)
@@ -555,6 +561,7 @@ static void DrawIcon(int k, Rectangle r, Color c, float v) {
     case I_PLAYHEAD_CUT: LN(.5, .08, .5, .92); LN(.13, .28, .38, .46); LN(.13, .72, .38, .54);
                     LN(.62, .46, .87, .28); LN(.62, .54, .87, .72); break;
     case I_TEXT:    LN(.2, .2, .8, .2); LN(.5, .2, .5, .84); LN(.2, .2, .2, .3); LN(.8, .2, .8, .3); LN(.38, .84, .62, .84); break;
+    case I_PEN:     LN(.18, .82, .72, .28); LN(.72, .28, .84, .16); LN(.84, .16, .78, .42); LN(.78, .42, .18, .82); LN(.18, .82, .10, .90); DrawCircleV(P(.72, .28), t * 1.1f, c); break;
     case I_TRASH:   LN(.15, .25, .85, .25); LN(.4, .25, .4, .14); LN(.4, .14, .6, .14); LN(.6, .14, .6, .25);
                     LN(.25, .25, .3, .88); LN(.3, .88, .7, .88); LN(.7, .88, .75, .25); LN(.43, .4, .43, .75); LN(.57, .4, .57, .75); break;
     case I_KF_PREV: LN(.3, .2, .3, .8); LN(.72, .28, .46, .5); LN(.46, .5, .72, .72); break;
@@ -755,6 +762,65 @@ static void DrawCustom(Cust *cu, Rectangle r) {
             FillRR(badge, 5, (Color){0, 0, 0, 150});
             TxtAt(1, dur, badge.x + 5.f, badge.y + 2.f, 12.5f, (Color){235, 237, 242, 255});
         }
+    } break;
+
+    case K_TRANSITION: {
+        /* A compact two-shot preview: the pale source frame is revealed into
+           a dark destination. The inspector animates this only while hovered. */
+        const float inset = 1.5f;
+        Rectangle frame = {r.x + inset, r.y + inset, fmaxf(2.f, r.width - inset * 2.f), fmaxf(2.f, r.height - inset * 2.f)};
+        FillRR(frame, 6.f, (Color){236, 237, 241, 255});
+        float t = fmaxf(0.f, fminf(1.f, cu->v));
+        int kind = cu->i;
+        if (kind == 0) {
+            DrawRectangleRec((Rectangle){frame.x + frame.width * .5f, frame.y, frame.width * .5f, frame.height}, (Color){20, 21, 25, 255});
+        } else if (kind == 1) {
+            DrawRectangleRec(frame, (Color){(unsigned char)(236 - 216 * t), (unsigned char)(237 - 216 * t), (unsigned char)(241 - 216 * t), 255});
+        } else if (kind == 2) {
+            float blackAlpha = 255.f * (t < .5f ? t * 2.f : 1.f - (t - .5f) * 2.f);
+            DrawRectangleRec(frame, (Color){0, 0, 0, U8(blackAlpha)});
+        } else if (kind == 3 || kind == 5) {
+            float reveal = frame.width * t;
+            if (kind == 5) {
+                float slideX = frame.x + (t - 1.f) * frame.width;
+                DrawRectangleRec((Rectangle){slideX, frame.y, frame.width, frame.height}, (Color){20, 21, 25, 255});
+            } else {
+                DrawRectangleRec((Rectangle){frame.x, frame.y, reveal, frame.height}, (Color){20, 21, 25, 255});
+            }
+        } else if (kind == 4) {
+            DrawCircleV((Vector2){frame.x + frame.width * .5f, frame.y + frame.height * .5f},
+                        fmaxf(0.f, fmaxf(frame.width, frame.height) * .72f * t), (Color){20, 21, 25, 255});
+        } else if (kind == 6) {
+            float scale = .1f + .9f * t;
+            Rectangle zoom = {frame.x + frame.width * (1.f - scale) * .5f,
+                              frame.y + frame.height * (1.f - scale) * .5f,
+                              frame.width * scale, frame.height * scale};
+            DrawRectangleRec(zoom, (Color){20, 21, 25, 255});
+        } else if (kind == 7) {
+            float side = fmaxf(3.f, frame.height * (.08f + t * .78f));
+            DrawRectanglePro((Rectangle){frame.x + frame.width * .5f, frame.y + frame.height * .5f, side, side},
+                             (Vector2){side * .5f, side * .5f}, t * 360.f, (Color){20, 21, 25, 255});
+        } else if (kind == 8) {
+            float blurBands = 1.f + t * 5.f;
+            for (int i = 0; i < 6; i++) {
+                float alpha = 35.f + 25.f * sinf((float)i + t * 6.f);
+                DrawRectangleRec((Rectangle){frame.x + frame.width * (float)i / 6.f, frame.y,
+                                             frame.width / 6.f + 1.f, frame.height},
+                                 (Color){20, 21, 25, U8(alpha)});
+            }
+            (void)blurBands;
+        } else if (kind == 9) {
+            const int cols = 8, rows = 4;
+            for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+                float revealAt = ((float)((x + y) % 2) * .45f) + ((float)(x + y) / (float)(cols + rows)) * .45f;
+                if (t > revealAt)
+                    DrawRectangleRec((Rectangle){frame.x + frame.width * (float)x / cols,
+                                                 frame.y + frame.height * (float)y / rows,
+                                                 frame.width / cols + 1.f, frame.height / rows + 1.f},
+                                     (Color){20, 21, 25, 255});
+            }
+        }
+        StrokeRR(frame, 6.f, 1.f, (Color){255, 255, 255, 42});
     } break;
 
     case K_KNOB: {
@@ -958,6 +1024,23 @@ static void DrawCustom(Cust *cu, Rectangle r) {
                 if (gTextSnapGuideY >= 0.f) DrawLineEx((Vector2){r.x, gTextSnapGuideY}, (Vector2){r.x + r.width, gTextSnapGuideY}, 1.f, guide);
             }
         }
+        if ((gTimelineTool == 4 || gPenMaskEnabled) && gPenPointCount > 0) {
+            Color pen = (Color){255, 116, 170, 245};
+            for (int i = 0; i < gPenPointCount; i++) {
+                Vector2 point = {r.x + gPenPoints[i].x * r.width, r.y + gPenPoints[i].y * r.height};
+                if (i > 0) {
+                    Vector2 previous = {r.x + gPenPoints[i - 1].x * r.width, r.y + gPenPoints[i - 1].y * r.height};
+                    DrawLineEx(previous, point, 2.f, pen);
+                }
+                DrawCircleV(point, 4.f, (Color){18, 19, 23, 230});
+                DrawCircleV(point, 2.5f, pen);
+            }
+            if (gPenPathClosed && gPenPointCount > 2) {
+                Vector2 first = {r.x + gPenPoints[0].x * r.width, r.y + gPenPoints[0].y * r.height};
+                Vector2 last = {r.x + gPenPoints[gPenPointCount - 1].x * r.width, r.y + gPenPoints[gPenPointCount - 1].y * r.height};
+                DrawLineEx(last, first, 2.f, pen);
+            }
+        }
         DrawRectangleLinesEx(r, 1.5f, WHITE);
         Vector2 q[4] = {{r.x, r.y}, {r.x + r.width, r.y}, {r.x, r.y + r.height}, {r.x + r.width, r.y + r.height}};
         for (int i = 0; i < 4; i++) { DrawCircleV(q[i], 5.5f, WHITE); }
@@ -970,7 +1053,9 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         bool hasAudio = clip && (clip->track >= TIMELINE_MAX_VIDEO_TRACKS || clip->hasAudio);
         bool mediaMissing = clip && !clip->isSubtitle && !clip->isTitle && clip->path[0] && !FileExists(clip->path);
         const char *mediaKey = clip ? (clip->groupId[0] ? clip->groupId : clip->path) : NULL;
-        Color swatch = MediaSwatch(mediaKey, clipIndex);
+        Color swatch = clip && clip->isAdjustment
+            ? (Color){204, 105, 158, 255}
+            : MediaSwatch(mediaKey, clipIndex);
         Texture2D wave = {0};
         if (clip && clip->mediaIndex >= 0 && clip->mediaIndex < gImportedCount)
             wave = gImported[clip->mediaIndex].waveform;

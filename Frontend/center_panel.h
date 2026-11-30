@@ -173,6 +173,71 @@ static void UpdateTextToolBox(Clay_ElementId previewFrameId) {
         }
     }
 }
+static void PenToolReset(bool disableAppliedMask) {
+    if (disableAppliedMask && gPenMaskEnabled && gTimelineSelected >= 0 &&
+        gTimelineSelected < gTimelineClipCount && gPenClipId[0] &&
+        strcmp(gPenClipId, gTimelineClips[gTimelineSelected].id) == 0) {
+        PlutoTimelineSetBoolProperty("props.mask.enabled", false);
+        gPreviewDirty = true;
+    }
+    gPenPointCount = 0;
+    gPenPathClosed = false;
+    gPenMaskEnabled = false;
+    gPenClipId[0] = 0;
+}
+
+static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
+    Clay_BoundingBox bounds = Clay_GetElementData(previewFrameId).boundingBox;
+    Rectangle frame = {bounds.x, bounds.y, bounds.width, bounds.height};
+    if (gTimelineTool != 4 || frame.width < 2.f || frame.height < 2.f) return;
+    if (gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
+        const char *selectedId = gTimelineClips[gTimelineSelected].id;
+        if (gPenClipId[0] && strcmp(gPenClipId, selectedId) != 0) PenToolReset(false);
+        if (!gPenClipId[0]) snprintf(gPenClipId, sizeof(gPenClipId), "%s", selectedId);
+    }
+    Vector2 mouse = GetMousePosition();
+    bool overFrame = CheckCollisionPointRec(mouse, frame);
+    if (overFrame) gCross = true;
+    if (IsKeyPressed(KEY_ESCAPE)) PenToolReset(true);
+    if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && overFrame) {
+        PenToolReset(true);
+        return;
+    }
+    if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || !overFrame) return;
+    if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount || gTimelineClips[gTimelineSelected].track >= TIMELINE_MAX_VIDEO_TRACKS) {
+        snprintf(gBackendMessage, sizeof(gBackendMessage), "Select a video clip before drawing a mask");
+        return;
+    }
+    if (gPenPathClosed) PenToolReset(false);
+    Vector2 normalized = {
+        PreviewClamp((mouse.x - frame.x) / frame.width, 0.f, 1.f),
+        PreviewClamp((mouse.y - frame.y) / frame.height, 0.f, 1.f)
+    };
+    if (gPenPointCount >= 3) {
+        Vector2 first = {frame.x + gPenPoints[0].x * frame.width, frame.y + gPenPoints[0].y * frame.height};
+        if (hypotf(mouse.x - first.x, mouse.y - first.y) <= 13.f) {
+            gPenPathClosed = true;
+            gPenMaskEnabled = true;
+            snprintf(gPenClipId, sizeof(gPenClipId), "%s", gTimelineClips[gTimelineSelected].id);
+            char updates[1800];
+            size_t used = (size_t)snprintf(updates, sizeof(updates), "[{\"path\":\"props.mask.enabled\",\"value\":true},{\"path\":\"props.mask.points\",\"value\":[");
+            for (int i = 0; i < gPenPointCount && used < sizeof(updates); i++) {
+                used += (size_t)snprintf(updates + used, sizeof(updates) - used,
+                    "%s[%.6f,%.6f]", i ? "," : "", gPenPoints[i].x, gPenPoints[i].y);
+            }
+            if (used + 3 < sizeof(updates)) {
+                updates[used++] = ']'; updates[used++] = '}'; updates[used++] = ']'; updates[used] = 0;
+                PlutoTimelineSetPropertiesJson(updates);
+                gPreviewDirty = true;
+            }
+            return;
+        }
+    }
+    if (gPenPointCount < STELLA_MASK_MAX_POINTS) {
+        gPenPoints[gPenPointCount++] = normalized;
+    }
+}
+
 static void CenterPanel(void) {
     static const int resolutions[] = {240, 480, 720, 1080};
     Clay_BoundingBox qb = Clay_GetElementData(CLAY_ID("PreviewQuality")).boundingBox;
@@ -216,6 +281,7 @@ static void CenterPanel(void) {
         }
         Clay_ElementId previewFrameId = CLAY_ID("PreviewFrame");
         UpdateTextToolBox(previewFrameId);
+        UpdatePenToolPath(previewFrameId);
         CLAY(CLAY_ID("Transport"), {.layout = {.sizing = {GROW, FIX(56)}, .padding = {14, 14, 0, 4}, .childAlignment = AL_Y}}) {
             CLAY(CLAY_ID("TimeL"), {.layout = {.sizing = {GROW, FIT}, .childGap = 7, .childAlignment = AL_Y}}) {
                 Tx(Timecode(gPlayhead), 15, C_TEXT, 1);

@@ -978,6 +978,7 @@ int main(void) {
                 if (IsKeyPressed(KEY_H)) { gTimelineTool = 1; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
                 if (IsKeyPressed(KEY_C)) { gTimelineTool = 2; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
                 if (IsKeyPressed(KEY_T)) { gTimelineTool = 3; gRightTab = 3; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
+                if (IsKeyPressed(KEY_P)) { gTimelineTool = 4; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
                 if (IsKeyPressed(KEY_S)) PlutoTimelineSnap(!gTimelineSnap);
             }
         }
@@ -1120,6 +1121,7 @@ int main(void) {
         DrawPreviewQualityDropdown();
         DrawPreviewFpsDropdown();
         DrawTimelineContextMenu();
+        DrawMediaContextMenu();
         DrawSubtitleTranscribePopup();
         DrawPerfOverlay();
         DrawExportPanel();
