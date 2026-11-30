@@ -1788,6 +1788,8 @@ fn preflight_wgpu_export(
     Ok((first_frame, decoder_pool))
 }
 
+static EXPORT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn export_project_wgpu(
     timeline: &Timeline,
     output_path: &str,
@@ -1883,6 +1885,7 @@ fn export_project_wgpu(
     let mut reported_percent = 0;
     let render_result = (|| -> Result<(), String> {
         for frame_index in 0..frame_count {
+            if EXPORT_CANCEL.load(Ordering::Acquire) { return Err("Export cancelled".into()); }
             if frame_index > 0 {
                 let frame_at = frame_index as f64 / fps as f64;
                 render_wgpu_export_frame(timeline, frame_at, width, height, decoder_pool, &mut frame_pixels)?;
@@ -1926,6 +1929,7 @@ fn export_project_wgpu(
 }
 
 fn export_project(request: &Value, id: u64, report_progress: &mut dyn FnMut(f64)) -> Result<Value, String> {
+    EXPORT_CANCEL.store(false, Ordering::Release);
     let timeline: Timeline = serde_json::from_value(request["timeline"].clone()).map_err(|e| format!("Invalid timeline: {e}"))?;
     let output_path = request["path"].as_str().ok_or("Export path is required")?;
     // H.264 4:2:0 output needs even dimensions. Normalize once so WGPU's
@@ -2964,6 +2968,10 @@ pub unsafe extern "C" fn pluto_backend_submit(input: *const c_char) -> u64 {
                 }
             }
             return download_id;
+        }
+        if command == "cancel_export" {
+            EXPORT_CANCEL.store(true, Ordering::Release);
+            return 1;
         }
         if command == "cancel_transcription" {
             let task_id = request["transcriptionId"].as_u64().unwrap_or(0);

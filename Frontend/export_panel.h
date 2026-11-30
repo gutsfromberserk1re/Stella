@@ -483,10 +483,8 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
     const bool canExport = hasVideoFormat && duration > 0.0 && ExportBackendAvailable() && !busy && !done;
     char buttonText[64];
     if (busy) {
-        int percent = (int)floorf(ExportClamp(gExportRing, 0.f, .99f) * 100.f);
-        if (gExportState == EXPORT_PREPARING) snprintf(buttonText, sizeof(buttonText), "Preparing…");
-        else if (gExportProgress >= .99f) snprintf(buttonText, sizeof(buttonText), "Finalizing…");
-        else snprintf(buttonText, sizeof(buttonText), "Exporting %d%%", percent);
+        /* The fill already shows progress, so the label is the action. */
+        snprintf(buttonText, sizeof(buttonText), "Cancel export");
     } else if (done) snprintf(buttonText, sizeof(buttonText), "Export complete");
     else snprintf(buttonText, sizeof(buttonText), "%s",
                   gExportTab == 0 ? "Image export coming soon" :
@@ -497,7 +495,7 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
 
     Rectangle button = {innerX, footer.y + 30.f * s, innerW, 58.f * s};
     const float radius = 22.f * s;
-    bool hover = canExport && ExportHover(button);
+    bool hover = (canExport || busy) && ExportHover(button);
     const bool lit = canExport || busy || done;
     FillRR(button, radius, lit ? (hover ? (Color){228, 230, 235, 255} : (Color){244, 244, 246, 255})
                                : (Color){42, 43, 49, 255});
@@ -517,11 +515,6 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
             FillRR((Rectangle){button.x, button.y, fillW, button.height}, radius, (Color){196, 218, 252, 255});
         }
         StrokeRR(button, radius, 2.f * s, done ? (Color){52, 199, 120, 255} : blue);
-        /* bright leading edge so the exact position reads at a glance */
-        if (gExportState == EXPORT_RUNNING) {
-            float edge = button.x + fmaxf(radius, button.width * ExportClamp(gExportRing, 0.f, 1.f));
-            FillRR((Rectangle){edge - 2.f * s, button.y + 12.f * s, 3.f * s, button.height - 24.f * s}, 1.5f * s, blue);
-        }
     } else {
         StrokeRR(button, radius, 1.f, canExport ? (Color){255, 255, 255, 255} : (Color){61, 63, 70, 255});
     }
@@ -533,7 +526,9 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
     DrawIcon(I_EXPORT, (Rectangle){groupX, button.y + (button.height - iconW) * .5f, iconW, iconW}, fg, 0.f);
     ExportText(buttonText, groupX + iconW + 9.f * s, button.y + (button.height - textSize) * .5f - 1.f, textSize, fg);
 
-    if (hover && ExportPressed()) {
+    if (hover && busy && ExportPressed()) {
+        PlutoCancelExport();
+    } else if (hover && ExportPressed()) {
         bool ok = PlutoSubmitExport(gExportWidth, gExportHeight, gExportFpsValues[gExportFpsIndex],
                                     gExportQuality, gExportAudio, gExportFolder, gExportName);
         if (ok) {

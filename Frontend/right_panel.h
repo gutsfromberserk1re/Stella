@@ -308,7 +308,8 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
     if (gTextTitleSelected) {
         if (gTextIsSubtitle)
             PlutoJsonStringPath(clipBegin, clipEnd, "props.text.sourceClipId", gTextSubtitleSourceId, sizeof(gTextSubtitleSourceId));
-        PlutoJsonStringPath(clipBegin, clipEnd, "props.text.content", gTextContent, sizeof(gTextContent));
+        if (!keepDraft)
+            PlutoJsonStringPath(clipBegin, clipEnd, "props.text.content", gTextContent, sizeof(gTextContent));
         PlutoJsonStringPath(clipBegin, clipEnd, "props.text.fontName", gTextFontName, sizeof(gTextFontName));
         PlutoJsonStringPath(clipBegin, clipEnd, "props.text.fontPath", gTextFontPath, sizeof(gTextFontPath));
         if (gTextFontPath[0] && !FileExists(gTextFontPath)) {
@@ -1953,6 +1954,8 @@ static void EffectsView(void) {
 
 /* ---------------- integrated title editor ---------------- */
 
+static char gTextDraftOriginal[STELLA_TEXT_MAX];
+
 static void PlutoTextBeginDraft(void) {
     /* Throw away anything typed before the editor opened, and any numeric field still in edit
        mode, so only keystrokes typed AFTER opening reach the draft. */
@@ -1961,6 +1964,7 @@ static void PlutoTextBeginDraft(void) {
     gTextDraftClipId[0] = 0;
     if (gTextTitleSelected && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount)
         snprintf(gTextDraftClipId, sizeof(gTextDraftClipId), "%s", gTimelineClips[gTimelineSelected].id);
+    snprintf(gTextDraftOriginal, sizeof(gTextDraftOriginal), "%s", gTextContent);
     snprintf(gTextDraft, sizeof(gTextDraft), "%s", gTextContent);
     gTextInputFocused = true;
     gTextFocusStartedAt = GetTime();
@@ -1968,6 +1972,8 @@ static void PlutoTextBeginDraft(void) {
 }
 
 static void PlutoTextCancelDraft(void) {
+    /* Typing shows live in the preview, so discarding must put the old text back. */
+    if (gTextInputFocused) snprintf(gTextContent, sizeof(gTextContent), "%s", gTextDraftOriginal);
     gTextDraft[0] = 0;
     gTextDraftClipId[0] = 0;
     gTextInputFocused = false;
@@ -1992,6 +1998,7 @@ static void PlutoTextAppendCodepoint(int cp) {
         gTextDraft[used++] = (char)(0x80 | (cp & 0x3f));
     }
     gTextDraft[used] = 0;
+    snprintf(gTextContent, sizeof(gTextContent), "%s", gTextDraft);   /* live preview */
     gTextCaretT = GetTime();
 }
 
@@ -2001,6 +2008,7 @@ static void PlutoTextBackspace(void) {
     n--;
     while (n > 0 && (((unsigned char)gTextDraft[n] & 0xc0u) == 0x80u)) n--;
     gTextDraft[n] = 0;
+    snprintf(gTextContent, sizeof(gTextContent), "%s", gTextDraft);   /* live preview */
     gTextCaretT = GetTime();
 }
 
@@ -2958,7 +2966,7 @@ static void PlutoTextAutoUpdateAcknowledge(void) {
 /* Enter commits the staged text once; Escape/click-away discards the draft. */
 static void PlutoTextCommitDraft(void) {
     char previous[STELLA_TEXT_MAX];
-    snprintf(previous, sizeof(previous), "%s", gTextContent);
+    snprintf(previous, sizeof(previous), "%s", gTextDraftOriginal);
     snprintf(gTextContent, sizeof(gTextContent), "%s", gTextDraft);
     gTextDraft[0] = 0;
     gTextDraftClipId[0] = 0;
@@ -3764,7 +3772,8 @@ static void TextView(void) {
                 while ((cp = GetCharPressed()) != 0) PlutoTextAppendCodepoint(cp);
             }
         }
-        char contentPreview[STELLA_TEXT_MAX + 2];
+        /* Clay reads this string at render time, after this function returns, so it must outlive the stack frame. */
+        static char contentPreview[STELLA_TEXT_MAX + 2];
         const char *editingContent = gTextInputFocused ? gTextDraft : gTextContent;
         bool showCaret = gTextInputFocused && fmod(GetTime() - gTextCaretT, 1.08) <= .58;
         if (editingContent[0]) {
@@ -3777,12 +3786,13 @@ static void TextView(void) {
                      .cornerRadius = CLAY_CORNER_RADIUS(10),
                      .border = {.color = gTextInputFocused ? RGB(104, 108, 120) : Mix(C_RFIELD, RGB(76, 79, 88), fb.hover),
                                 .width = CLAY_BORDER_OUTSIDE(1)}}) {
-            TxWrap(contentPreview, 16,
-                   editingContent[0] || gTextInputFocused ? C_TEXT : C_MUTED, 0);
+            /* Title font slot: its atlas is rebuilt for every typed character, so no '?' boxes. */
+            StellaFontEnsureTextCodepoints(editingContent);
+            CLAY_TEXT(S(contentPreview), CLAY_TEXT_CONFIG({.fontId = gFontOK[3] ? 3 : 0, .fontSize = 20.0f,
+                .textColor = editingContent[0] || gTextInputFocused ? C_TEXT : C_MUTED,
+                .wrapMode = CLAY_TEXT_WRAP_WORDS}));
         }
-        if (gTextTitleSelected)
-            TxWrap("Double-click to edit  ·  Enter applies  ·  Shift+Enter new line  ·  Esc discards", 12.5f, C_MUTED, 0);
-        else
+        if (!gTextTitleSelected)
             TxWrap("Choose the Text tool, then drag on the preview to create a text box.", 12.5f, C_MUTED, 0);
     }
 

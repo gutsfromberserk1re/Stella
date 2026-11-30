@@ -1367,6 +1367,11 @@ static void PlutoWhisperTranscribeCancel(void) {
     snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail), "Cancelling transcription…");
 }
 
+static void PlutoCancelExport(void) {
+    if (!gBackend.submit) return;
+    (void)gBackend.submit("{\"command\":\"cancel_export\"}");
+}
+
 static void PlutoPollBackend(void) {
     if (!gBackend.poll) return;
     for (int i = 0; i < 16; i++) {
@@ -1611,7 +1616,12 @@ static void PlutoPollBackend(void) {
                 char path[1024] = {0};
                 if (PlutoJsonString(event, "outputPath", path, sizeof(path))) snprintf(gBackendMessage, sizeof(gBackendMessage), "Export complete: %.180s", path);
             } else PlutoJsonString(event, "error", gBackendMessage, sizeof(gBackendMessage));
-            if (current) {
+            if (current && !ok && strstr(gBackendMessage, "cancelled")) {
+                ExportSetState(EXPORT_IDLE);
+                gExportError[0] = 0; gExportProgress = 0.f; gExportRing = 0.f;
+                gBackendMessage[0] = 0;
+                gExportRequestId = 0;
+            } else if (current) {
                 ExportProgressFinish(ok, gBackendMessage);
                 gExportRequestId = 0;
             }
@@ -2102,6 +2112,7 @@ static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool 
     return false;
 }
 static void PlutoPollBackend(void) {}
+static void PlutoCancelExport(void) {}
 static void PlutoUnloadMedia(void) {}
 static void PlutoRequestMediaImport(void) {}
 static bool PlutoTimelineReattachAudio(int videoIndex, int audioIndex) { (void)videoIndex; (void)audioIndex; return false; }
