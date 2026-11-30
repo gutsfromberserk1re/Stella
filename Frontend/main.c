@@ -40,6 +40,16 @@
 #include "clay.h"
 #include "raylib.h"
 
+/* Modal input shield. While the export drawer is open or animating, everything BEHIND it must see
+   no pointer at all: no clicks, no drags, no wheel, no hover. These wrappers sit over raylib's mouse
+   API for every file included below. The drawer itself calls the real functions by writing the name
+   in parentheses, e.g. (GetMousePosition)(), which bypasses these function-like macros. */
+static bool gMouseBlocked;
+#define IsMouseButtonPressed(button)  (gMouseBlocked ? false : (IsMouseButtonPressed)(button))
+#define IsMouseButtonDown(button)     (gMouseBlocked ? false : (IsMouseButtonDown)(button))
+#define IsMouseButtonReleased(button) (gMouseBlocked ? false : (IsMouseButtonReleased)(button))
+#define GetMousePosition()            (gMouseBlocked ? (Vector2){-10000.f, -10000.f} : (GetMousePosition)())
+
 /* ------------------------------------------------------------------ */
 /* Compatibility helpers: legacy CLAY(id, { config }) call style       */
 /* ------------------------------------------------------------------ */
@@ -479,7 +489,7 @@ static void AudioPlaybackTick(bool playing) {
         voice->wasActive = true;
         if (!voice->loaded) continue; /* async load still in flight */
 
-        float sourceTime = fmaxf(0.f, clip->sourceOffset + gPlayhead - clip->start);
+        float sourceTime = fmaxf(0.f, clip->sourceOffset + (gPlayhead - clip->start) * (clip->speed > 0.f ? clip->speed : 1.f));
         float fade = 1.f;
         if (clip->audioFadeIn && clip->audioFadeInDuration > .001f)
             fade = fminf(fade, fmaxf(0.f, (gPlayhead - clip->start) / clip->audioFadeInDuration));
@@ -715,6 +725,8 @@ static LRESULT CALLBACK PlutoWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         }
 
         /* The empty middle of the custom top bar behaves like a normal title bar. */
+        /* While the export drawer is up its header sits in the caption strip; it must receive the click. */
+        if (gExportPanelOpen || gExportPanelT > .02f) return HTCLIENT;
         if (p.y >= 7 && p.y < 50 && p.x >= 450 && p.x < r.right - 132) return HTCAPTION;
         return HTCLIENT;
     }
@@ -871,6 +883,17 @@ int main(void) {
     double transportLastTickAt = GetTime();
     while (!WindowShouldClose() && !gWantQuit) {
         gDt = GetFrameTime(); if (gDt > 0.05f) gDt = 0.05f;
+        /* Block until the drawer has fully faded out, so the click that closes it can't land underneath. */
+        {
+            static bool exportHoldGuard;
+            bool panelBlocking = gExportPanelOpen || gExportPanelT > .02f;
+            bool realDown = (IsMouseButtonDown)(MOUSE_BUTTON_LEFT);
+            /* A button still held from a click inside the drawer must not become a drag/press behind it
+               once the drawer finishes fading out; keep blocking until that button is released. */
+            if (panelBlocking && realDown) exportHoldGuard = true;
+            else if (!realDown) exportHoldGuard = false;
+            gMouseBlocked = panelBlocking || exportHoldGuard;
+        }
         UpdateExportPanel();
         if (gPreviewRes != observedPreviewRes) {
             observedPreviewRes = gPreviewRes;
@@ -894,6 +917,8 @@ int main(void) {
             }
         }
         bool textEntryOwnsKeyboard = StellaKeyboardInputCaptured();
+        /* Nothing owns the keyboard: discard queued characters so they can't leak into a field opened later. */
+        if (!textEntryOwnsKeyboard) while (GetCharPressed() != 0) {}
         if (IsKeyPressed(KEY_SPACE) && gEditValueId == 0 && !textEntryOwnsKeyboard) PlutoTogglePlayback();
         if (!textEntryOwnsKeyboard && IsKeyPressed(KEY_F3)) gPerfOverlay = !gPerfOverlay;
         gCtrlDown = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
@@ -994,7 +1019,8 @@ int main(void) {
             if (wantedFrame != gPreviewLastSubmittedFrame) gPreviewDirty = true;
         }
         AudioPlaybackTick(gTimelinePlaying);
-        gWheelDelta = GetMouseWheelMove();
+        gExportWheelDelta = GetMouseWheelMove();
+        gWheelDelta = gMouseBlocked ? 0.f : gExportWheelDelta;
         gCtrlDown = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
         gShiftDown = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
         Vector2 currentDpi = GetWindowScaleDPI();

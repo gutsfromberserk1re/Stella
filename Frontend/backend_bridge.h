@@ -568,17 +568,66 @@ static bool PlutoUploadPreviewFrame(uint64_t requestId, double *displayedAt) {
     return true;
 }
 
+/* Find `"key":` and return a pointer just past the colon.
+   The backend (serde_json, sorted keys) emits nested objects BEFORE later top-level keys, e.g.
+   text.layout.position.x comes before text.x. A plain strstr() therefore returned the nested
+   pixel value for "x"/"y", which the UI clamped to 3% / 4%. So pick the SHALLOWEST match
+   (earliest wins on ties) instead of the first textual one. */
 static const char *PlutoJsonField(const char *begin, const char *end, const char *key) {
-    char needle[96];
-    int n = snprintf(needle, sizeof(needle), "\"%s\":", key);
-    if (n <= 0 || (size_t)n >= sizeof(needle)) return NULL;
-    const char *p = begin;
-    while (p && p < end) {
-        p = strstr(p, needle);
-        if (!p || p >= end) return NULL;
-        return p + n;
+    if (!begin || !end || begin >= end || !key || !*key) return NULL;
+    const size_t keyLen = strlen(key);
+    const char *best = NULL;
+    int bestDepth = 0, depth = 0;
+    for (const char *p = begin; p < end && *p; ) {
+        char c = *p;
+        if (c == '{' || c == '[') { depth++; p++; continue; }
+        if (c == '}' || c == ']') { depth--; p++; continue; }
+        if (c != '"') { p++; continue; }
+        const char *start = ++p;
+        while (p < end && *p && *p != '"') { if (*p == '\\' && p + 1 < end) p++; p++; }
+        if (p >= end || *p != '"') break;
+        const char *close = p++;
+        const char *q = p;
+        while (q < end && (*q == ' ' || *q == '\t')) q++;
+        if (q < end && *q == ':' && (size_t)(close - start) == keyLen && memcmp(start, key, keyLen) == 0) {
+            if (!best || depth < bestDepth) { best = q + 1; bestDepth = depth; }
+        }
     }
-    return NULL;
+    return best;
+}
+
+/* Append one JSON \uXXXX escape (with surrogate pairs) as UTF-8 instead of the old lossy '?'. */
+static bool PlutoJsonAppendUnicodeEscape(const char **pp, const char *end, char *out, size_t cap, size_t *n) {
+    const char *p = *pp;
+    if (end - p < 4) return false;
+    unsigned cp = 0;
+    for (int i = 0; i < 4; i++) {
+        char h = p[i]; cp <<= 4;
+        if (h >= '0' && h <= '9') cp |= (unsigned)(h - '0');
+        else if (h >= 'a' && h <= 'f') cp |= (unsigned)(h - 'a' + 10);
+        else if (h >= 'A' && h <= 'F') cp |= (unsigned)(h - 'A' + 10);
+        else return false;
+    }
+    p += 4;
+    if (cp >= 0xD800 && cp <= 0xDBFF && end - p >= 6 && p[0] == '\\' && p[1] == 'u') {
+        unsigned lo = 0; bool ok = true;
+        for (int i = 0; i < 4; i++) {
+            char h = p[2 + i]; lo <<= 4;
+            if (h >= '0' && h <= '9') lo |= (unsigned)(h - '0');
+            else if (h >= 'a' && h <= 'f') lo |= (unsigned)(h - 'a' + 10);
+            else if (h >= 'A' && h <= 'F') lo |= (unsigned)(h - 'A' + 10);
+            else ok = false;
+        }
+        if (ok && lo >= 0xDC00 && lo <= 0xDFFF) { cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); p += 6; }
+    }
+    unsigned char buf[4]; int len;
+    if (cp < 0x80) { buf[0] = (unsigned char)cp; len = 1; }
+    else if (cp < 0x800) { buf[0] = (unsigned char)(0xC0 | (cp >> 6)); buf[1] = (unsigned char)(0x80 | (cp & 0x3F)); len = 2; }
+    else if (cp < 0x10000) { buf[0] = (unsigned char)(0xE0 | (cp >> 12)); buf[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); buf[2] = (unsigned char)(0x80 | (cp & 0x3F)); len = 3; }
+    else { buf[0] = (unsigned char)(0xF0 | (cp >> 18)); buf[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F)); buf[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); buf[3] = (unsigned char)(0x80 | (cp & 0x3F)); len = 4; }
+    if (*n + (size_t)len < cap) { for (int i = 0; i < len; i++) out[(*n)++] = (char)buf[i]; }
+    *pp = p;
+    return true;
 }
 
 static bool PlutoJsonStringRange(const char *begin, const char *end, const char *key, char *out, size_t cap) {
@@ -592,7 +641,7 @@ static bool PlutoJsonStringRange(const char *begin, const char *end, const char 
             if (p >= end) return false;
             c = (unsigned char)*p++;
             if (c == 'n') c = '\n'; else if (c == 'r') c = '\r'; else if (c == 't') c = '\t';
-            else if (c == 'u') { if (end - p < 4) return false; p += 4; c = '?'; }
+            else if (c == 'u') { if (!PlutoJsonAppendUnicodeEscape(&p, end, out, cap, &n)) return false; continue; }
         }
         if (n + 1 < cap) out[n++] = (char)c;
     }
@@ -702,7 +751,7 @@ static bool PlutoJsonStringPath(const char *begin, const char *end, const char *
             if (p >= ve) return false;
             c = (unsigned char)*p++;
             if (c == 'n') c = '\n'; else if (c == 'r') c = '\r'; else if (c == 't') c = '\t';
-            else if (c == 'u') { if (ve - p < 4) return false; p += 4; c = '?'; }
+            else if (c == 'u') { if (!PlutoJsonAppendUnicodeEscape(&p, ve, out, cap, &n)) return false; continue; }
         }
         if (n + 1 < cap) out[n++] = (char)c;
     }
@@ -1703,6 +1752,7 @@ static void PlutoRequestExport(void) {
     if (!gBackend.submit) { strcpy(gBackendMessage, "Rust backend DLL is unavailable"); return; }
     gSubtitleTranscribePopupOpen = false;
     gExportPanelOpen = true;
+    gMouseBlocked = true;   /* the opening click must not also hit whatever is drawn later this frame */
     gExportPanelOpenedAt = GetTime();
 }
 
@@ -1841,7 +1891,9 @@ static bool PlutoTimelineSetPropertyJsonMode(const char *path, const char *value
     snprintf(request, sizeof(request),
         "{\"command\":\"timeline_set_clip_property\",\"id\":\"%s\",\"path\":\"%s\",\"value\":%s,\"at\":%.6f,\"live\":%s}",
         id, escapedPath, valueJson, gPlayhead, live ? "true" : "false");
-    bool ok = live ? PlutoTimelineCallFast(request) : PlutoTimelineCall(request);
+    /* Speed changes clip length, so the full timeline must resync even while dragging. */
+    bool speedEdit = strcmp(path, "props.transform.speed") == 0;
+    bool ok = (live && !speedEdit) ? PlutoTimelineCallFast(request) : PlutoTimelineCall(request);
     if (ok) gPreviewDirty = true;
     return ok;
 }
@@ -2041,7 +2093,7 @@ static bool PlutoTimelineDeleteKeyframe(int index, float at) { (void)index; (voi
 static bool PlutoTimelineSetBoolProperty(const char *path, bool value) { (void)path; (void)value; return false; }
 static bool PlutoTimelineSetStringProperty(const char *path, const char *value) { (void)path; (void)value; return false; }
 static uint64_t PlutoRequestPreview(void) { return 0; }
-static void PlutoRequestExport(void) { gExportPanelOpen = true; gExportPanelOpenedAt = GetTime(); }
+static void PlutoRequestExport(void) { gExportPanelOpen = true; gMouseBlocked = true; gExportPanelOpenedAt = GetTime(); }
 static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool includeAudio,
                               const char *folder, const char *baseName) {
     (void)width; (void)height; (void)fps; (void)quality; (void)includeAudio;

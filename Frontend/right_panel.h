@@ -170,8 +170,13 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
         gFxOpen = -1;
         snprintf(gEffectAccordionClipId, sizeof(gEffectAccordionClipId), "%s", selectedEffectClipId);
     }
-    gTextInputFocused = false;
-    gTextFocusStartedAt = 0.0;
+    /* A refresh for the clip being edited must not drop focus: that is what made typed text vanish. */
+    const bool keepDraft = gTextInputFocused && gTextDraftClipId[0] &&
+                           strcmp(gTextDraftClipId, selectedEffectClipId) == 0;
+    if (!keepDraft) {
+        gTextInputFocused = false;
+        gTextFocusStartedAt = 0.0;
+    }
     gTextOutputPath[0] = 0;
     gTextHasCroppedAsset = false;
     gTextRenderedSignature = 0;
@@ -190,6 +195,8 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
 
     gNum[0] = PlutoReadNumber(clipBegin, clipEnd, "props.transform.position.x", 0.f);
     gNum[1] = PlutoReadNumber(clipBegin, clipEnd, "props.transform.position.y", 0.f);
+    gNum[0] = Clampf(gNum[0], -PlutoTransformPosLimit(0), PlutoTransformPosLimit(0));
+    gNum[1] = Clampf(gNum[1], -PlutoTransformPosLimit(1), PlutoTransformPosLimit(1));
     gNum[2] = PlutoReadNumber(clipBegin, clipEnd, "props.transform.scale.w", 100.f);
     gNum[3] = PlutoReadNumber(clipBegin, clipEnd, "props.transform.scale.h", 100.f);
     gRot = gRotT = PlutoReadNumber(clipBegin, clipEnd, "props.transform.rotation", 0.f);
@@ -320,8 +327,9 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
             gTextWheelPuck[colorWheel] = gTextWheelPuckT[colorWheel] = PlutoTextColorToWheel(gTextAppearance[colorWheel]);
         gTextAlign = (int)roundf(PlutoReadNumber(clipBegin, clipEnd, "props.text.align", 1.f));
         if (gTextAlign < 0 || gTextAlign > 2) gTextAlign = 1;
-        gTextPosX = Clampf(PlutoReadNumber(clipBegin, clipEnd, "props.text.x", .5f), .03f, .97f);
-        gTextPosY = Clampf(PlutoReadNumber(clipBegin, clipEnd, "props.text.y", .78f), .04f, .96f);
+        /* Only a sanity bound here; the real limits come from PlutoTextPosLimits(). */
+        gTextPosX = Clampf(PlutoReadNumber(clipBegin, clipEnd, "props.text.x", .5f), -3.f, 4.f);
+        gTextPosY = Clampf(PlutoReadNumber(clipBegin, clipEnd, "props.text.y", .78f), -3.f, 4.f);
         gTextBoxW = Clampf(PlutoReadNumber(clipBegin, clipEnd, "props.text.boxW", .82f), .001f, 1.f);
         gTextBoxH = Clampf(PlutoReadNumber(clipBegin, clipEnd, "props.text.boxH", .32f), .001f, 1.f);
         gTextAutoFit = false;
@@ -656,7 +664,9 @@ static float gNumBaseSelf[4], gNumBaseOther[4];
 static void NumFieldResolve(int n) {
     const int other = n ^ 1;
     if (n < 2) {                          /* position: linked values match */
-        if (gLink[0]) gNum[other] = gNum[n];
+        /* Smart limit: one full frame each way (X +-1920, Y +-1080) is completely off screen. */
+        gNum[n] = Clampf(gNum[n], -PlutoTransformPosLimit(n), PlutoTransformPosLimit(n));
+        if (gLink[0]) gNum[other] = Clampf(gNum[n], -PlutoTransformPosLimit(other), PlutoTransformPosLimit(other));
         return;
     }
     gNum[n] = fmaxf(1.f, fminf(100000.f, gNum[n]));
@@ -734,7 +744,7 @@ static void NumField(int n, float *v, const char *unit) {
                 }
                 if (a.step && gNumStepperField == fieldKey) {
                     *v += direction == 0 ? 1.f : -1.f;
-                    if (n < 2) *v = fmaxf(-100000.f, fminf(100000.f, *v));
+                    if (n < 2) *v = Clampf(*v, -PlutoTransformPosLimit(n), PlutoTransformPosLimit(n));
                     NumFieldApplyLive(n);
                 }
                 if (a.ended && gNumStepperField == fieldKey) {
@@ -1944,6 +1954,13 @@ static void EffectsView(void) {
 /* ---------------- integrated title editor ---------------- */
 
 static void PlutoTextBeginDraft(void) {
+    /* Throw away anything typed before the editor opened, and any numeric field still in edit
+       mode, so only keystrokes typed AFTER opening reach the draft. */
+    while (GetCharPressed() != 0) {}
+    gEditValueId = 0;
+    gTextDraftClipId[0] = 0;
+    if (gTextTitleSelected && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount)
+        snprintf(gTextDraftClipId, sizeof(gTextDraftClipId), "%s", gTimelineClips[gTimelineSelected].id);
     snprintf(gTextDraft, sizeof(gTextDraft), "%s", gTextContent);
     gTextInputFocused = true;
     gTextFocusStartedAt = GetTime();
@@ -1952,6 +1969,7 @@ static void PlutoTextBeginDraft(void) {
 
 static void PlutoTextCancelDraft(void) {
     gTextDraft[0] = 0;
+    gTextDraftClipId[0] = 0;
     gTextInputFocused = false;
     gTextFocusStartedAt = 0.0;
 }
@@ -2546,8 +2564,8 @@ static bool PlutoTextBuildPropsJson(char *out, size_t capacity) {
     /* x/y are the editable anchor, not a request to keep the whole box
        inside the frame. Clamping by half the box size made user positions snap
        back toward the middle whenever the title was serialized. */
-    float effectiveX = Clampf(gTextPosX, 0.f, 1.f);
-    float effectiveY = Clampf(gTextPosY, 0.f, 1.f);
+    float effectiveX = Clampf(gTextPosX, -3.f, 4.f);
+    float effectiveY = Clampf(gTextPosY, -3.f, 4.f);
     float posX = (effectiveX - .5f) * 1920.f;
     float posY = (effectiveY - .5f) * 1080.f;
     int n = snprintf(out, capacity,
@@ -2943,6 +2961,7 @@ static void PlutoTextCommitDraft(void) {
     snprintf(previous, sizeof(previous), "%s", gTextContent);
     snprintf(gTextContent, sizeof(gTextContent), "%s", gTextDraft);
     gTextDraft[0] = 0;
+    gTextDraftClipId[0] = 0;
     gTextInputFocused = false;
     gTextFocusStartedAt = 0.0;
 
@@ -3269,7 +3288,7 @@ static void TextPosField(int n, const char *lab, float *norm, float lo, float hi
     Clay_ElementId scrubId = CLAY_IDI("TxtPosScrub", n);
     Bs b = Interact(id);
     float pct = *norm * 100.f;
-    ValueFieldLogicEx(scrubId, &pct, .3f, false);
+    ValueFieldLogicEx(scrubId, &pct, .3f, true);
     pct = fmaxf(lo * 100.f, fminf(hi * 100.f, pct));
     *norm = pct / 100.f;
     CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(39)}, .childGap = 7, .childAlignment = AL_Y}}) {
@@ -3307,8 +3326,9 @@ static void TextPosGrid(void) {
                     int i = row * 3 + col;
                     Clay_ElementId cid = CLAY_IDI("TxtPosCell", i);
                     Bs cb = Interact(cid);
-                    if (cb.clicked) { gTextPosX = xs[col]; gTextPosY = ys[row]; }
-                    bool sel = fabsf(gTextPosX - xs[col]) < .02f && fabsf(gTextPosY - ys[row]) < .02f;
+                    const float ox = gNum[0] / 1920.f, oy = gNum[1] / 1080.f;
+                    if (cb.clicked) { gTextPosX = xs[col] - ox; gTextPosY = ys[row] - oy; }
+                    bool sel = fabsf(gTextPosX + ox - xs[col]) < .02f && fabsf(gTextPosY + oy - ys[row]) < .02f;
                     float dot = sel ? 9.f : 6.f + 2.f * cb.hover;
                     CLAY(cid, {.layout = {.sizing = {GROW, GROW}, .childAlignment = AL_C}}) {
                         CLAY_AUTO_ID({.layout = {.sizing = {FIX(dot), FIX(dot)}},
@@ -3711,11 +3731,17 @@ static void TextView(void) {
         Clay_ElementId field = CLAY_ID("TextContentField");
         bool over = Clay_PointerOver(field);
         Bs fb = Interact(field);
-        if (fb.clicked) {
-            PlutoTextBeginDraft();
-            gTextColorEditorOpen = false;
-            gTextColorEditIndex = -1;
-            gTextColorHexFocused = false;
+        /* Double-click opens the editor; a single click only hovers/selects. */
+        static double lastContentClickAt;
+        if (fb.clicked && !gTextInputFocused) {
+            double now = GetTime();
+            if (lastContentClickAt > 0.0 && now - lastContentClickAt <= .40) {
+                PlutoTextBeginDraft();
+                gTextColorEditorOpen = false;
+                gTextColorEditIndex = -1;
+                gTextColorHexFocused = false;
+                lastContentClickAt = 0.0;
+            } else lastContentClickAt = now;
         }
         Vector2 pointer = GetMousePosition();
         bool overPreviewText = gTextTitleSelected && gTextBoxScreenRectValid &&
@@ -3744,7 +3770,7 @@ static void TextView(void) {
         if (editingContent[0]) {
             snprintf(contentPreview, sizeof(contentPreview), "%s%s", editingContent, showCaret ? "|" : "");
         } else {
-            snprintf(contentPreview, sizeof(contentPreview), "%s", gTextInputFocused && showCaret ? "|" : "Click here and type your title");
+            snprintf(contentPreview, sizeof(contentPreview), "%s", gTextInputFocused && showCaret ? "|" : "Double-click here to edit your title");
         }
         CLAY(field, {.layout = {COLM, .sizing = {GROW, FIX(92)}, .padding = {11, 11, 9, 9}},
                      .backgroundColor = Mix(C_RFIELD, RGB(46, 47, 54), gTextInputFocused ? .45f : fb.hover * .3f),
@@ -3755,7 +3781,7 @@ static void TextView(void) {
                    editingContent[0] || gTextInputFocused ? C_TEXT : C_MUTED, 0);
         }
         if (gTextTitleSelected)
-            TxWrap("Press Enter to apply text  ·  Shift+Enter for a new line  ·  Escape to discard", 12.5f, C_MUTED, 0);
+            TxWrap("Double-click to edit  ·  Enter applies  ·  Shift+Enter new line  ·  Esc discards", 12.5f, C_MUTED, 0);
         else
             TxWrap("Choose the Text tool, then drag on the preview to create a text box.", 12.5f, C_MUTED, 0);
     }
@@ -3763,13 +3789,15 @@ static void TextView(void) {
     GAPY(10)
     TEXT_CARD_BEGIN("TextPosCard", "Position", I_POS,
                     if (IconBtn(CLAY_ID("TxtPosReset"), I_RESET, 24, 13, RGB(104, 105, 112), false, 6)) {
-                        gTextPosX = .5f; gTextPosY = .78f;
+                        float lim[4]; PlutoTextPosLimits(lim);
+                        gTextPosX = Clampf(.5f, lim[0], lim[1]); gTextPosY = Clampf(.78f, lim[2], lim[3]);
                     }) 
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 12, .childAlignment = AL_Y}}) {
             TextPosGrid();
             CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 8}}) {
-                TextPosField(0, "X", &gTextPosX, .03f, .97f);
-                TextPosField(1, "Y", &gTextPosY, .04f, .96f);
+                float lim[4]; PlutoTextPosLimits(lim);
+                TextPosField(0, "X", &gTextPosX, lim[0], lim[1]);
+                TextPosField(1, "Y", &gTextPosY, lim[2], lim[3]);
             }
         }
     }
@@ -3879,7 +3907,7 @@ static void TextView(void) {
 /* Tab switch: the new page slides in horizontally from the side it sits on in the tab bar
    (+1 = from the right, -1 = from the left) and decelerates into place. No fade. */
 #define TAB_SLIDE_SECS 0.20f   /* total duration: quick, not sluggish */
-#define TAB_SLIDE_PX   36.f    /* starting horizontal offset */
+#define TAB_SLIDE_PX   0.f     /* starting horizontal offset */
 static int gTabDir = 1;
 
 /* scrolling for the inspector body (wheel + smooth follow + scrollbar thumb) */

@@ -200,6 +200,8 @@ static uint64_t gClipSerial = 1;
 static char gTextContent[STELLA_TEXT_MAX] = "Your title";
 /* Uncommitted editor buffer: content reaches the preview only after Enter. */
 static char gTextDraft[STELLA_TEXT_MAX] = {0};
+/* Clip that owns the open draft, so a timeline refresh for the SAME clip can't kill typing. */
+static char gTextDraftClipId[64] = {0};
 static int gTextFontSize = 96;
 static int gTextColorIndex = 0; /* legacy palette index, used when loading older title clips */
 static const Color gStellaTextColors[8] = {
@@ -245,6 +247,7 @@ static float gSubtitleSourceStart, gSubtitleSourceDuration, gSubtitleSourceOffse
 static double gSubtitlePopupOpenedAt;
 /* Export drawer state is shared by core input capture, backend bridge, and UI. */
 static bool gExportPanelOpen;
+static float gExportWheelDelta;            /* raw wheel, for the export drawer only */
 static double gExportPanelOpenedAt;
 /* Export progress: written by the backend bridge, drawn by the export drawer. */
 enum { EXPORT_IDLE, EXPORT_PREPARING, EXPORT_RUNNING, EXPORT_DONE, EXPORT_FAILED };
@@ -415,6 +418,20 @@ static uint32_t gEditValueId, gLastValueClickId, gValueDragId;
 static bool StellaKeyboardInputCaptured(void) {
     return gTextInputFocused || gTextColorHexFocused || gSubtitleTranscribePopupOpen || gExportPanelOpen || gEditValueId != 0;
 }
+/* Smart limits for the text anchor (0..1 across the frame, before the clip Transform offset).
+   The preview draws the box centre at gTextPos + Transform/1920|1080, so the on-screen centre may
+   travel from "box fully off the left/top edge" to "box fully off the right/bottom edge" and no
+   further. Positions beyond that are invisible work for the compositor, so they are refused. */
+static void PlutoTextPosLimits(float lim[4]) {
+    float sx = fmaxf(.01f, fminf(10.f, gNum[2] / 100.f));
+    float sy = fmaxf(.01f, fminf(10.f, gNum[3] / 100.f));
+    float hw = .5f * gTextBoxW * sx, hh = .5f * gTextBoxH * sy;
+    float ox = gNum[0] / 1920.f, oy = gNum[1] / 1080.f;
+    lim[0] = -hw - ox; lim[1] = 1.f + hw - ox;
+    lim[2] = -hh - oy; lim[3] = 1.f + hh - oy;
+}
+/* Clip Transform position limit: one full frame in each direction = completely off screen. */
+static float PlutoTransformPosLimit(int axis) { return axis == 0 ? 1920.f : 1080.f; }
 static char gEditValueText[32];
 static int gEditValueLen;
 static double gLastValueClickTime;

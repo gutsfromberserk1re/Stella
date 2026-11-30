@@ -48,7 +48,7 @@ static int ExportClampHeight(int value) {
     return value < 16 ? 16 : value > 8192 ? 8192 : value;
 }
 static bool ExportPressed(void) {
-    return IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    return (IsMouseButtonPressed)(MOUSE_BUTTON_LEFT);   /* real input: the shield is for what's behind */
 }
 static bool ExportBackendAvailable(void) {
 #ifdef _WIN32
@@ -58,7 +58,7 @@ static bool ExportBackendAvailable(void) {
 #endif
 }
 static bool ExportHover(Rectangle rect) {
-    return CheckCollisionPointRec(GetMousePosition(), rect);
+    return CheckCollisionPointRec((GetMousePosition)(), rect);
 }
 static void ExportText(const char *text, float x, float y, float size, Color color) {
     TxtAt(0, text ? text : "", x, y, size, color);
@@ -66,6 +66,32 @@ static void ExportText(const char *text, float x, float y, float size, Color col
 static float ExportTextWidth(const char *text, float size) {
     return TxtW(0, text ? text : "", size);
 }
+
+/* ---- smooth-switch helpers: every control eases toward its target instead of jumping ---- */
+typedef struct { const void *key; float v; } ExportAnimSlot;
+static ExportAnimSlot gExportAnims[40];
+static int gExportAnimCount;
+static float ExportAnimTo(const void *key, float target, float rate) {
+    ExportAnimSlot *slot = NULL;
+    for (int i = 0; i < gExportAnimCount; i++) if (gExportAnims[i].key == key) { slot = &gExportAnims[i]; break; }
+    if (!slot) {
+        if (gExportAnimCount >= (int)(sizeof(gExportAnims) / sizeof(gExportAnims[0]))) gExportAnimCount = 0;
+        slot = &gExportAnims[gExportAnimCount++];
+        slot->key = key; slot->v = target;          /* first sight: no animation from nowhere */
+    }
+    slot->v += (target - slot->v) * (1.f - expf(-rate * ExportClamp(gDt, 0.f, .05f)));
+    if (fabsf(target - slot->v) < .002f) slot->v = target;
+    return slot->v;
+}
+static Color ExportMix(Color a, Color b, float t) {
+    t = ExportClamp(t, 0.f, 1.f);
+    return (Color){(unsigned char)(a.r + (b.r - a.r) * t), (unsigned char)(a.g + (b.g - a.g) * t),
+                   (unsigned char)(a.b + (b.b - a.b) * t), (unsigned char)(a.a + (b.a - a.a) * t)};
+}
+
+static float gExportTabSlide;      /* 0..1 eased after the Image/Video tab changes */
+static int gExportTabSlideDir = 1;
+static const double kExportDoneShowSeconds = 2.5;
 
 static void UpdateExportPanel(void) {
     float target = gExportPanelOpen ? 1.f : 0.f;
@@ -75,60 +101,77 @@ static void UpdateExportPanel(void) {
     gExportPanelT += (target - gExportPanelT) * follow;
     if (fabsf(target - gExportPanelT) < .001f) gExportPanelT = target;
     if (gExportPanelOpen && IsKeyPressed(KEY_ESCAPE)) gExportPanelOpen = false;
+
+    /* Real export progress. The shown value only ever moves forward, eases toward the backend's
+       number (so 1% steps look continuous) and can never run ahead of what was reported. */
+    gExportStateTime += dt;
+    if (gExportState == EXPORT_RUNNING) {
+        float goal = ExportClamp(gExportProgress, 0.f, .99f);
+        if (goal > gExportRing) gExportRing += (goal - gExportRing) * (1.f - expf(-9.f * dt));
+        if (goal - gExportRing < .002f) gExportRing = fmaxf(gExportRing, goal);
+    } else if (gExportState == EXPORT_DONE) {
+        gExportRing += (1.f - gExportRing) * (1.f - expf(-16.f * dt));
+        if (gExportRing > .998f) gExportRing = 1.f;
+        if (gExportStateTime > kExportDoneShowSeconds) ExportSetState(EXPORT_IDLE);
+    } else if (gExportState == EXPORT_IDLE) {
+        gExportRing = 0.f;
+    }
+    gExportTabSlide = fminf(1.f, gExportTabSlide + dt / .22f);
 }
 
-static void ExportPanelCard(Rectangle rect, const char *title, int icon) {
-    FillRR(rect, 16.f, (Color){23, 24, 28, 255});
-    StrokeRR(rect, 16.f, 1.f, (Color){35, 36, 42, 255});
-    DrawIcon(icon, (Rectangle){rect.x + 14.f, rect.y + 20.f, 16.f, 16.f},
-             (Color){154, 156, 165, 255}, 0.f);
-    ExportText(title, rect.x + 43.f, rect.y + 20.f, 15.f,
-               (Color){242, 242, 244, 255});
+/* ------------------------------------------------------------------ */
+/* drawing (all metrics are the 1.0-scale design; `s` is the fit scale) */
+/* ------------------------------------------------------------------ */
+#define EXPORT_PANEL_W 440.f
+#define EXPORT_PANEL_H 970.f
+#define EXPORT_C_TEXT   ((Color){242, 242, 244, 255})
+#define EXPORT_C_MUTED  ((Color){154, 156, 165, 255})
+#define EXPORT_C_FIELD  ((Color){30, 31, 36, 255})
+
+static void ExportPanelCard(Rectangle rect, const char *title, int icon, float s) {
+    FillRR(rect, 18.f * s, (Color){23, 24, 28, 255});
+    StrokeRR(rect, 18.f * s, 1.f, (Color){35, 36, 42, 255});
+    DrawIcon(icon, (Rectangle){rect.x + 18.f * s, rect.y + 19.f * s, 20.f * s, 20.f * s},
+             EXPORT_C_MUTED, 0.f);
+    ExportText(title, rect.x + 50.f * s, rect.y + 18.f * s, 18.f * s, EXPORT_C_TEXT);
 }
 
-/* Same inset segmented control used by the supplied panel's Clay component. */
+/* Inset segmented control with a sliding selection pill. */
 static bool ExportSegmented(Rectangle rect, const char *const *labels, int count,
-                            int *selected, float fontSize) {
-    FillRR(rect, 14.f, (Color){12, 13, 16, 255});
-    StrokeRR(rect, 14.f, 1.f, (Color){30, 31, 36, 255});
-    const float inset = 3.f;
-    const float gap = 2.f;
+                            int *selected, float fontSize, float s) {
+    FillRR(rect, 15.f * s, (Color){12, 13, 16, 255});
+    StrokeRR(rect, 15.f * s, 1.f, (Color){30, 31, 36, 255});
+    const float inset = 4.f * s, gap = 2.f * s;
     const float itemW = (rect.width - inset * 2.f - gap * (count - 1)) / count;
     bool changed = false;
     for (int i = 0; i < count; i++) {
-        Rectangle item = {rect.x + inset + i * (itemW + gap), rect.y + inset,
-                          itemW, rect.height - inset * 2.f};
-        bool hover = ExportHover(item);
-        bool active = *selected == i;
-        if (hover && ExportPressed() && !active) {
-            *selected = i;
-            active = true;
-            changed = true;
-        }
-        if (active) {
-            FillRR(item, 11.f, (Color){44, 45, 52, 255});
-            StrokeRR(item, 11.f, 1.f, (Color){58, 59, 67, 255});
-        }
+        Rectangle item = {rect.x + inset + i * (itemW + gap), rect.y + inset, itemW, rect.height - inset * 2.f};
+        if (ExportHover(item) && ExportPressed() && *selected != i) { *selected = i; changed = true; }
+    }
+    float pos = ExportAnimTo(selected, (float)*selected, 24.f);
+    Rectangle pill = {rect.x + inset + pos * (itemW + gap), rect.y + inset, itemW, rect.height - inset * 2.f};
+    FillRR(pill, 12.f * s, (Color){44, 45, 52, 255});
+    StrokeRR(pill, 12.f * s, 1.f, (Color){58, 59, 67, 255});
+    for (int i = 0; i < count; i++) {
+        Rectangle item = {rect.x + inset + i * (itemW + gap), rect.y + inset, itemW, rect.height - inset * 2.f};
+        float closeness = 1.f - ExportClamp(fabsf(pos - (float)i), 0.f, 1.f);   /* 1 under the pill */
+        Color base = ExportHover(item) ? (Color){214, 215, 220, 255} : EXPORT_C_MUTED;
         float tw = ExportTextWidth(labels[i], fontSize);
-        ExportText(labels[i], item.x + (item.width - tw) * .5f,
-                   item.y + (item.height - fontSize) * .5f - 1.f,
-                   fontSize, active ? (Color){242, 242, 244, 255} :
-                   hover ? (Color){214, 215, 220, 255} : (Color){154, 156, 165, 255});
+        ExportText(labels[i], item.x + (item.width - tw) * .5f, item.y + (item.height - fontSize) * .5f - 1.f,
+                   fontSize, ExportMix(base, EXPORT_C_TEXT, closeness));
     }
     return changed;
 }
 
-static void ExportToggle(Rectangle row, const char *label, bool *value, float fontSize) {
-    bool hover = ExportHover(row);
-    if (hover && ExportPressed()) *value = !*value;
-    ExportText(label, row.x + 4.f, row.y + (row.height - fontSize) * .5f - 1.f,
-               fontSize, (Color){242, 242, 244, 255});
-    Rectangle track = {row.x + row.width - 41.f, row.y + (row.height - 25.f) * .5f,
-                       41.f, 25.f};
-    FillRR(track, 12.5f, *value ? (Color){59, 130, 246, 255} : (Color){58, 59, 66, 255});
-    float knobX = *value ? track.x + 19.f : track.x + 3.f;
-    FillRR((Rectangle){knobX, track.y + 3.f, 19.f, 19.f}, 9.5f,
-           (Color){255, 255, 255, 255});
+/* Switch whose knob and colour glide between states. */
+static void ExportToggle(Rectangle row, const char *label, bool *value, float fontSize, float s) {
+    if (ExportHover(row) && ExportPressed()) *value = !*value;
+    ExportText(label, row.x + 4.f * s, row.y + (row.height - fontSize) * .5f - 1.f, fontSize, EXPORT_C_TEXT);
+    float on = ExportAnimTo(value, *value ? 1.f : 0.f, 22.f);
+    Rectangle track = {row.x + row.width - 48.f * s, row.y + (row.height - 28.f * s) * .5f, 48.f * s, 28.f * s};
+    FillRR(track, 14.f * s, ExportMix((Color){58, 59, 66, 255}, (Color){59, 130, 246, 255}, on));
+    float knobX = track.x + 3.f * s + on * 20.f * s;
+    FillRR((Rectangle){knobX, track.y + 3.f * s, 22.f * s, 22.f * s}, 11.f * s, (Color){255, 255, 255, 255});
 }
 
 static void ExportApplyPreset(int preset) {
@@ -194,100 +237,92 @@ static const char *ExportSummary(void) {
     return summary;
 }
 
+
 static void ExportDrawFormatCard(Rectangle card, float s) {
-    ExportPanelCard(card, "Format", I_MOUNTAIN);
-    float x = card.x + 14.f * s;
-    float y = card.y + 42.f * s;
-    float w = card.width - 28.f * s;
+    ExportPanelCard(card, "Format", I_MOUNTAIN, s);
+    float x = card.x + 18.f * s;
+    float y = card.y + 56.f * s;
+    float w = card.width - 36.f * s;
+    const float seg = 44.f * s, font = 15.f * s, label = 14.f * s;
     if (gExportTab == 0) {
         const char *const formats[] = {"PNG", "JPG", "WebP", "AVIF"};
         const char *const spaces[] = {"sRGB", "Display P3"};
-        ExportSegmented((Rectangle){x, y, w, 38.f * s}, formats, 4,
-                        &gExportImageFormat, 12.f * s);
-        y += 48.f * s;
-        ExportToggle((Rectangle){x, y, w, 32.f * s}, "Transparent background",
-                     &gExportTransparent, 15.f * s);
-        y += 42.f * s;
-        ExportText("Color space", x, y, 12.f * s, (Color){154, 156, 165, 255});
-        y += 25.f * s;
-        ExportSegmented((Rectangle){x, y, w, 38.f * s}, spaces, 2,
-                        &gExportColorSpace, 12.f * s);
-        y += 48.f * s;
-        ExportToggle((Rectangle){x, y, w, 32.f * s}, "Include metadata",
-                     &gExportMetadata, 15.f * s);
+        ExportSegmented((Rectangle){x, y, w, seg}, formats, 4, &gExportImageFormat, font, s);
+        y += 56.f * s;
+        ExportToggle((Rectangle){x, y, w, 36.f * s}, "Transparent background", &gExportTransparent, 16.f * s, s);
+        y += 46.f * s;
+        ExportText("Color space", x + 3.f * s, y, label, EXPORT_C_MUTED);
+        y += 28.f * s;
+        ExportSegmented((Rectangle){x, y, w, seg}, spaces, 2, &gExportColorSpace, font, s);
+        y += 56.f * s;
+        ExportToggle((Rectangle){x, y, w, 36.f * s}, "Include metadata", &gExportMetadata, 16.f * s, s);
     } else {
         const char *const formats[] = {"MP4", "WebM", "GIF"};
         const char *const fps[] = {"24", "30", "60"};
-        ExportSegmented((Rectangle){x, y, w, 38.f * s}, formats, 3,
-                        &gExportVideoFormat, 12.f * s);
-        y += 48.f * s;
-        ExportText("Frame rate (fps)", x, y, 12.f * s, (Color){154, 156, 165, 255});
-        y += 25.f * s;
-        ExportSegmented((Rectangle){x, y, w, 38.f * s}, fps, 3,
-                        &gExportFpsIndex, 12.f * s);
-        y += 48.f * s;
-        ExportText("Quality", x, y, 12.f * s, (Color){154, 156, 165, 255});
-        y += 25.f * s;
-        ExportSegmented((Rectangle){x, y, w, 38.f * s}, gExportQualityLabels, 4,
-                        &gExportQuality, 12.f * s);
-        y += 48.f * s;
-        ExportToggle((Rectangle){x, y, w, 32.f * s}, "Include audio",
-                     &gExportAudio, 15.f * s);
+        ExportSegmented((Rectangle){x, y, w, seg}, formats, 3, &gExportVideoFormat, font, s);
+        y += 56.f * s;
+        ExportText("Frame rate (fps)", x + 3.f * s, y, label, EXPORT_C_MUTED);
+        y += 28.f * s;
+        ExportSegmented((Rectangle){x, y, w, seg}, fps, 3, &gExportFpsIndex, font, s);
+        y += 56.f * s;
+        ExportText("Quality", x + 3.f * s, y, label, EXPORT_C_MUTED);
+        y += 28.f * s;
+        ExportSegmented((Rectangle){x, y, w, seg}, gExportQualityLabels, 4, &gExportQuality, font, s);
+        y += 56.f * s;
+        ExportToggle((Rectangle){x, y, w, 36.f * s}, "Include audio", &gExportAudio, 16.f * s, s);
     }
 }
 
-static void ExportDrawDimensionField(Rectangle field, const char *label,
-                                     int value, bool isWidth, float s) {
-    FillRR(field, 10.f * s, (Color){30, 31, 36, 255});
-    StrokeRR(field, 10.f * s, 1.f, (Color){43, 44, 50, 255});
-    ExportText(label, field.x + 10.f * s, field.y + 11.f * s, 11.f * s,
+static void ExportDrawDimensionField(Rectangle field, const char *label, int value, bool isWidth, float s) {
+    FillRR(field, 12.f * s, EXPORT_C_FIELD);
+    StrokeRR(field, 12.f * s, 1.f, (Color){43, 44, 50, 255});
+    ExportText(label, field.x + 12.f * s, field.y + (field.height - 14.f * s) * .5f - 1.f, 14.f * s,
                (Color){143, 147, 157, 255});
-    float valueX = field.x + 35.f * s;
-    ExportText(TextFormat("%d", value), valueX, field.y + 8.f * s, 15.f * s,
+    const char *number = TextFormat("%d", value);
+    float numberSize = 17.f * s;
+    float valueX = field.x + 40.f * s;
+    ExportText(number, valueX, field.y + (field.height - numberSize) * .5f - 1.f, numberSize,
                (Color){238, 239, 243, 255});
-    float valueW = ExportTextWidth(TextFormat("%d", value), 15.f * s);
-    ExportText("px", valueX + valueW + 3.f * s, field.y + 12.f * s, 10.f * s,
+    float valueW = ExportTextWidth(number, numberSize);
+    ExportText("px", valueX + valueW + 4.f * s, field.y + (field.height - 12.f * s) * .5f + 1.f, 12.f * s,
                (Color){143, 147, 157, 255});
-    Rectangle up = {field.x + field.width - 24.f * s, field.y + 1.f * s,
-                    20.f * s, 15.f * s};
-    Rectangle down = {field.x + field.width - 24.f * s, field.y + 17.f * s,
-                      20.f * s, 15.f * s};
+    const float half = field.height * .5f;
+    Rectangle up = {field.x + field.width - 28.f * s, field.y + 2.f * s, 24.f * s, half - 2.f * s};
+    Rectangle down = {field.x + field.width - 28.f * s, field.y + half, 24.f * s, half - 2.f * s};
     bool upHover = ExportHover(up), downHover = ExportHover(down);
-    if (upHover) FillRR(up, 5.f * s, (Color){49, 51, 58, 255});
-    if (downHover) FillRR(down, 5.f * s, (Color){49, 51, 58, 255});
-    DrawIcon(I_CHEV_UP, (Rectangle){up.x + 5.f * s, up.y + 2.f * s, 10.f * s, 10.f * s},
-             upHover ? (Color){242, 242, 244, 255} : (Color){154, 156, 165, 255}, 0.f);
-    DrawIcon(I_CHEV_DN, (Rectangle){down.x + 5.f * s, down.y + 2.f * s, 10.f * s, 10.f * s},
-             downHover ? (Color){242, 242, 244, 255} : (Color){154, 156, 165, 255}, 0.f);
+    if (upHover) FillRR(up, 6.f * s, (Color){49, 51, 58, 255});
+    if (downHover) FillRR(down, 6.f * s, (Color){49, 51, 58, 255});
+    float icon = 11.f * s;
+    DrawIcon(I_CHEV_UP, (Rectangle){up.x + (up.width - icon) * .5f, up.y + (up.height - icon) * .5f, icon, icon},
+             upHover ? EXPORT_C_TEXT : EXPORT_C_MUTED, 0.f);
+    DrawIcon(I_CHEV_DN, (Rectangle){down.x + (down.width - icon) * .5f, down.y + (down.height - icon) * .5f, icon, icon},
+             downHover ? EXPORT_C_TEXT : EXPORT_C_MUTED, 0.f);
     int step = (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT)) ? 10 : 1;
     if (upHover && ExportPressed()) ExportChangeDimension(isWidth, step);
     if (downHover && ExportPressed()) ExportChangeDimension(isWidth, -step);
 }
 
 static void ExportDrawSizeCard(Rectangle card, float s) {
-    ExportPanelCard(card, "Size", I_SCALE);
-    float x = card.x + 14.f * s;
-    float y = card.y + 42.f * s;
-    float w = card.width - 28.f * s;
-    ExportSegmented((Rectangle){x, y, w, 38.f * s}, gExportPresetLabels, 5,
-                    &gExportPreset, 12.f * s);
+    ExportPanelCard(card, "Size", I_SCALE, s);
+    float x = card.x + 18.f * s;
+    float y = card.y + 56.f * s;
+    float w = card.width - 36.f * s;
+    ExportSegmented((Rectangle){x, y, w, 44.f * s}, gExportPresetLabels, 5, &gExportPreset, 14.f * s, s);
     if (gExportPreset < 4) ExportApplyPreset(gExportPreset);
 
-    y += 48.f * s;
-    float fieldGap = 4.f * s;
-    float lockW = 30.f * s;
+    y += 56.f * s;
+    float fieldGap = 5.f * s, lockW = 36.f * s, fieldH = 42.f * s;
     float fieldW = (w - lockW - fieldGap * 2.f) * .5f;
-    ExportDrawDimensionField((Rectangle){x, y, fieldW, 34.f * s}, "W",
-                             gExportWidth, true, s);
-    Rectangle lock = {x + fieldW + fieldGap, y + 2.f * s, lockW, 30.f * s};
+    ExportDrawDimensionField((Rectangle){x, y, fieldW, fieldH}, "W", gExportWidth, true, s);
+    Rectangle lock = {x + fieldW + fieldGap, y + 3.f * s, lockW, fieldH - 6.f * s};
     bool lockHover = ExportHover(lock);
     if (lockHover && ExportPressed()) gExportAspectLock = !gExportAspectLock;
-    FillRR(lock, 10.f * s, gExportAspectLock ? (Color){59, 130, 246, 38} :
-                                                   (Color){0, 0, 0, 0});
-    DrawIcon(I_LINK, (Rectangle){lock.x + 7.f * s, lock.y + 7.f * s, 16.f * s, 16.f * s},
-             gExportAspectLock ? (Color){59, 130, 246, 255} : (Color){154, 156, 165, 255}, 0.f);
-    ExportDrawDimensionField((Rectangle){x + fieldW + fieldGap * 2.f + lockW, y,
-                                          fieldW, 34.f * s}, "H",
+    float lockOn = ExportAnimTo(&gExportAspectLock, gExportAspectLock ? 1.f : 0.f, 22.f);
+    FillRR(lock, 11.f * s, (Color){59, 130, 246, (unsigned char)(38.f * lockOn)});
+    float li = 18.f * s;
+    DrawIcon(I_LINK, (Rectangle){lock.x + (lock.width - li) * .5f, lock.y + (lock.height - li) * .5f, li, li},
+             ExportMix(EXPORT_C_MUTED, (Color){59, 130, 246, 255}, lockOn), 0.f);
+    ExportDrawDimensionField((Rectangle){x + fieldW + fieldGap * 2.f + lockW, y, fieldW, fieldH}, "H",
                              gExportHeight, false, s);
 }
 
@@ -322,18 +357,19 @@ static void ExportPickFolder(void) {
 #endif
 }
 
+
 static void ExportDrawFolderPath(const char *path, Rectangle area, float s) {
     char display[160];
     const char *value = (path && path[0]) ? path : "Choose a folder...";
     snprintf(display, sizeof(display), "%s", value);
-    const float maxWidth = area.width;
-    if (ExportTextWidth(display, 13.f * s) > maxWidth) {
+    const float size = 14.f * s;
+    if (ExportTextWidth(display, size) > area.width) {
         size_t length = strlen(display);
         while (length > 8) {
             const char *suffix = display + (length > 34 ? length - 34 : 0);
             char candidate[160];
             snprintf(candidate, sizeof(candidate), "…%s", suffix);
-            if (ExportTextWidth(candidate, 13.f * s) <= maxWidth) {
+            if (ExportTextWidth(candidate, size) <= area.width) {
                 snprintf(display, sizeof(display), "%s", candidate);
                 break;
             }
@@ -341,135 +377,172 @@ static void ExportDrawFolderPath(const char *path, Rectangle area, float s) {
             display[length] = '\0';
         }
     }
-    ExportText(display, area.x, area.y, 13.f * s,
-               (Color){154, 156, 165, 255});
+    ExportText(display, area.x, area.y, size, EXPORT_C_MUTED);
 }
 
 static void ExportDrawSaveCard(Rectangle card, float s) {
-    ExportPanelCard(card, "Save to", I_LIBRARY);
-    float x = card.x + 14.f * s;
-    float y = card.y + 42.f * s;
-    float w = card.width - 28.f * s;
-    const char *ext = gExportTab == 0 ? gExportImageExts[gExportImageFormat] :
-                                       gExportVideoExts[gExportVideoFormat];
-    Rectangle filename = {x, y, w, 40.f * s};
-    FillRR(filename, 10.f * s, (Color){30, 31, 36, 255});
-    ExportText(gExportName, filename.x + 14.f * s, filename.y + 12.f * s,
-               15.f * s, (Color){236, 236, 240, 255});
+    ExportPanelCard(card, "Save to", I_LIBRARY, s);
+    float x = card.x + 18.f * s;
+    float y = card.y + 56.f * s;
+    float w = card.width - 36.f * s;
+    const char *ext = gExportTab == 0 ? gExportImageExts[gExportImageFormat] : gExportVideoExts[gExportVideoFormat];
+    const float rowH = 46.f * s, nameSize = 16.f * s;
+    Rectangle filename = {x, y, w, rowH};
+    FillRR(filename, 12.f * s, EXPORT_C_FIELD);
+    ExportText(gExportName, filename.x + 16.f * s, filename.y + (rowH - nameSize) * .5f - 1.f, nameSize,
+               (Color){236, 236, 240, 255});
     char extension[24];
     snprintf(extension, sizeof(extension), ".%s", ext);
-    float extW = ExportTextWidth(extension, 15.f * s);
-    ExportText(extension, filename.x + filename.width - extW - 14.f * s,
-               filename.y + 12.f * s, 15.f * s, (Color){154, 156, 165, 255});
+    float extW = ExportTextWidth(extension, nameSize);
+    ExportText(extension, filename.x + filename.width - extW - 16.f * s, filename.y + (rowH - nameSize) * .5f - 1.f,
+               nameSize, EXPORT_C_MUTED);
 
-    y += 50.f * s;
-    Rectangle folder = {x, y, w, 40.f * s};
-    FillRR(folder, 10.f * s, (Color){30, 31, 36, 255});
-    DrawIcon(I_LIBRARY, (Rectangle){folder.x + 12.f * s, folder.y + 12.f * s,
-                                     16.f * s, 16.f * s},
-             (Color){154, 156, 165, 255}, 0.f);
-    float changeW = 59.f * s;
-    Rectangle change = {folder.x + folder.width - changeW - 6.f * s,
-                         folder.y + 5.f * s, changeW, 30.f * s};
+    y += rowH + 10.f * s;
+    Rectangle folder = {x, y, w, rowH};
+    FillRR(folder, 12.f * s, EXPORT_C_FIELD);
+    float fi = 18.f * s;
+    DrawIcon(I_LIBRARY, (Rectangle){folder.x + 14.f * s, folder.y + (rowH - fi) * .5f, fi, fi}, EXPORT_C_MUTED, 0.f);
+    float changeW = 76.f * s;
+    Rectangle change = {folder.x + folder.width - changeW - 6.f * s, folder.y + 6.f * s, changeW, rowH - 12.f * s};
     bool hover = ExportHover(change);
-    FillRR(change, 8.f * s, hover ? (Color){42, 43, 50, 255} : (Color){0, 0, 0, 0});
-    ExportText("Change", change.x + 9.f * s, change.y + 9.f * s, 12.f * s,
-               hover ? (Color){242, 242, 244, 255} : (Color){154, 156, 165, 255});
-    Rectangle pathArea = {folder.x + 37.f * s, folder.y + 13.f * s,
-                          folder.width - 37.f * s - changeW - 18.f * s, 17.f * s};
+    FillRR(change, 9.f * s, hover ? (Color){42, 43, 50, 255} : (Color){0, 0, 0, 0});
+    float changeSize = 14.f * s;
+    float changeTextW = ExportTextWidth("Change", changeSize);
+    ExportText("Change", change.x + (change.width - changeTextW) * .5f, change.y + (change.height - changeSize) * .5f - 1.f,
+               changeSize, hover ? EXPORT_C_TEXT : EXPORT_C_MUTED);
+    Rectangle pathArea = {folder.x + 44.f * s, folder.y + (rowH - 14.f * s) * .5f - 1.f,
+                          folder.width - 44.f * s - changeW - 18.f * s, 17.f * s};
     ExportDrawFolderPath(gExportFolder, pathArea, s);
     if (hover && ExportPressed()) ExportPickFolder();
 }
 
-static void ExportDrawTabBar(Rectangle rect) {
-    FillRR(rect, 14.f, (Color){12, 13, 16, 255});
-    StrokeRR(rect, 14.f, 1.f, (Color){30, 31, 36, 255});
+/* Image / Video switch: the selection pill glides between the two tabs. */
+static void ExportDrawTabBar(Rectangle rect, float s) {
+    FillRR(rect, 15.f * s, (Color){12, 13, 16, 255});
+    StrokeRR(rect, 15.f * s, 1.f, (Color){30, 31, 36, 255});
     const char *labels[] = {"Image", "Video"};
     const int icons[] = {I_MOUNTAIN, I_FILM};
-    float pad = 3.f;
-    float gap = 2.f;
+    float pad = 4.f * s, gap = 2.f * s;
     float w = (rect.width - pad * 2.f - gap) * .5f;
     for (int i = 0; i < 2; i++) {
-        Rectangle item = {rect.x + pad + i * (w + gap), rect.y + pad,
-                          w, rect.height - pad * 2.f};
-        bool hover = ExportHover(item);
-        bool selected = gExportTab == i;
-        if (hover && ExportPressed()) {
+        Rectangle item = {rect.x + pad + i * (w + gap), rect.y + pad, w, rect.height - pad * 2.f};
+        if (ExportHover(item) && ExportPressed() && gExportTab != i) {
+            gExportTabSlideDir = i > gExportTab ? 1 : -1;
             gExportTab = i;
+            gExportTabSlide = 0.f;
             gExportScroll = 0.f;
             gExportFeedback[0] = 0;
         }
-        if (selected) {
-            FillRR(item, 11.f, (Color){44, 45, 52, 255});
-            StrokeRR(item, 11.f, 1.f, (Color){58, 59, 67, 255});
-        }
-        Color fg = selected ? (Color){242, 242, 244, 255} :
-                   hover ? (Color){214, 215, 220, 255} : (Color){154, 156, 165, 255};
-        float tw = ExportTextWidth(labels[i], 12.f);
-        float groupW = 15.f + 7.f + tw;
+    }
+    float pos = ExportAnimTo(&gExportTab, (float)gExportTab, 22.f);
+    Rectangle pill = {rect.x + pad + pos * (w + gap), rect.y + pad, w, rect.height - pad * 2.f};
+    FillRR(pill, 12.f * s, (Color){44, 45, 52, 255});
+    StrokeRR(pill, 12.f * s, 1.f, (Color){58, 59, 67, 255});
+    for (int i = 0; i < 2; i++) {
+        Rectangle item = {rect.x + pad + i * (w + gap), rect.y + pad, w, rect.height - pad * 2.f};
+        float closeness = 1.f - ExportClamp(fabsf(pos - (float)i), 0.f, 1.f);
+        Color fg = ExportMix(ExportHover(item) ? (Color){214, 215, 220, 255} : EXPORT_C_MUTED, EXPORT_C_TEXT, closeness);
+        float size = 15.f * s, icon = 17.f * s;
+        float tw = ExportTextWidth(labels[i], size);
+        float groupW = icon + 8.f * s + tw;
         float groupX = item.x + (item.width - groupW) * .5f;
-        DrawIcon(icons[i], (Rectangle){groupX, item.y + (item.height - 15.f) * .5f,
-                                       15.f, 15.f}, fg, 0.f);
-        ExportText(labels[i], groupX + 22.f,
-                   item.y + (item.height - 12.f) * .5f - 1.f, 12.f, fg);
+        DrawIcon(icons[i], (Rectangle){groupX, item.y + (item.height - icon) * .5f, icon, icon}, fg, 0.f);
+        ExportText(labels[i], groupX + icon + 8.f * s, item.y + (item.height - size) * .5f - 1.f, size, fg);
     }
 }
 
 static void ExportDrawHeader(Rectangle panel, float s, Rectangle *closeRect) {
-    float pad = 18.f * s;
-    DrawIcon(I_EXPORT, (Rectangle){panel.x + pad, panel.y + 24.f * s,
-                                   16.f * s, 16.f * s},
+    float pad = 22.f * s;
+    DrawIcon(I_EXPORT, (Rectangle){panel.x + pad, panel.y + 26.f * s, 20.f * s, 20.f * s},
              (Color){224, 227, 234, 255}, 0.f);
-    ExportText("Export", panel.x + pad + 29.f * s, panel.y + 23.f * s,
-               18.f * s, (Color){242, 242, 244, 255});
-    *closeRect = (Rectangle){panel.x + panel.width - pad - 28.f * s,
-                             panel.y + 18.f * s, 28.f * s, 28.f * s};
+    ExportText("Export", panel.x + pad + 33.f * s, panel.y + 24.f * s, 22.f * s, EXPORT_C_TEXT);
+    *closeRect = (Rectangle){panel.x + panel.width - pad - 34.f * s, panel.y + 19.f * s, 34.f * s, 34.f * s};
     bool hover = ExportHover(*closeRect);
-    FillRR(*closeRect, 10.f * s, hover ? (Color){40, 42, 49, 255} : (Color){28, 29, 34, 255});
-    StrokeRR(*closeRect, 10.f * s, 1.f, (Color){47, 49, 56, 255});
-    DrawIcon(I_CLOSE, (Rectangle){closeRect->x + 7.f * s, closeRect->y + 7.f * s,
-                                  14.f * s, 14.f * s},
-             hover ? (Color){242, 242, 244, 255} : (Color){205, 207, 214, 255}, 0.f);
+    FillRR(*closeRect, 11.f * s, hover ? (Color){40, 42, 49, 255} : (Color){28, 29, 34, 255});
+    StrokeRR(*closeRect, 11.f * s, 1.f, (Color){47, 49, 56, 255});
+    float ci = 16.f * s;
+    DrawIcon(I_CLOSE, (Rectangle){closeRect->x + (closeRect->width - ci) * .5f, closeRect->y + (closeRect->height - ci) * .5f, ci, ci},
+             hover ? EXPORT_C_TEXT : (Color){205, 207, 214, 255}, 0.f);
 }
 
-static void ExportDrawFooter(Rectangle footer, float s, double duration) {
-    const float innerX = footer.x;
-    const float innerW = footer.width;
-    const char *summary = gExportFeedback[0] ? gExportFeedback : ExportSummary();
-    ExportText(summary, innerX + 1.f * s, footer.y + 1.f * s,
-               12.f * s, gExportFeedback[0] ? (Color){231, 171, 107, 255} :
-                                              (Color){151, 155, 164, 255});
+static bool ExportBusy(void) { return gExportState == EXPORT_PREPARING || gExportState == EXPORT_RUNNING; }
 
-    bool hasVideoFormat = gExportTab == 1 && gExportVideoFormat == 0;
-    bool canExport = hasVideoFormat && duration > 0.0 && ExportBackendAvailable();
-    const char *buttonText = gExportTab == 0 ? "Image export coming soon" :
-                             gExportVideoFormat != 0 ? "Format export coming soon" :
-                             duration <= 0.0 ? "Add a clip to export" :
-                             !ExportBackendAvailable() ? "Export backend unavailable" : "Export";
-    Rectangle button = {innerX, footer.y + 26.f * s, innerW, 52.f * s};
+static void ExportDrawFooter(Rectangle footer, float s, double duration) {
+    const float innerX = footer.x, innerW = footer.width;
+    const bool failed = gExportState == EXPORT_FAILED && gExportError[0];
+    const char *summary = failed ? gExportError : gExportFeedback[0] ? gExportFeedback : ExportSummary();
+    float summarySize = 14.f * s;
+    float summaryW = ExportTextWidth(summary, summarySize);
+    if (summaryW > innerW) summarySize *= innerW / summaryW;      /* never clip the line */
+    ExportText(summary, innerX + 2.f * s, footer.y + 1.f * s, summarySize,
+               (failed || gExportFeedback[0]) ? (Color){231, 171, 107, 255} : (Color){151, 155, 164, 255});
+
+    const bool hasVideoFormat = gExportTab == 1 && gExportVideoFormat == 0;
+    const bool busy = ExportBusy();
+    const bool done = gExportState == EXPORT_DONE;
+    const bool canExport = hasVideoFormat && duration > 0.0 && ExportBackendAvailable() && !busy && !done;
+    char buttonText[64];
+    if (busy) {
+        int percent = (int)floorf(ExportClamp(gExportRing, 0.f, .99f) * 100.f);
+        if (gExportState == EXPORT_PREPARING) snprintf(buttonText, sizeof(buttonText), "Preparing…");
+        else if (gExportProgress >= .99f) snprintf(buttonText, sizeof(buttonText), "Finalizing…");
+        else snprintf(buttonText, sizeof(buttonText), "Exporting %d%%", percent);
+    } else if (done) snprintf(buttonText, sizeof(buttonText), "Export complete");
+    else snprintf(buttonText, sizeof(buttonText), "%s",
+                  gExportTab == 0 ? "Image export coming soon" :
+                  gExportVideoFormat != 0 ? "Format export coming soon" :
+                  duration <= 0.0 ? "Add a clip to export" :
+                  !ExportBackendAvailable() ? "Export backend unavailable" :
+                  failed ? "Retry export" : "Export");
+
+    Rectangle button = {innerX, footer.y + 30.f * s, innerW, 58.f * s};
+    const float radius = 22.f * s;
     bool hover = canExport && ExportHover(button);
-    FillRR(button, 20.f * s, canExport ?
-           (hover ? (Color){228, 230, 235, 255} : (Color){244, 244, 246, 255}) :
-                    (Color){42, 43, 49, 255});
-    StrokeRR(button, 20.f * s, 1.f, canExport ? (Color){255, 255, 255, 255} :
-                                                    (Color){61, 63, 70, 255});
-    float iconW = 16.f * s;
-    float textW = ExportTextWidth(buttonText, 16.f * s);
-    float groupW = iconW + 8.f * s + textW;
+    const bool lit = canExport || busy || done;
+    FillRR(button, radius, lit ? (hover ? (Color){228, 230, 235, 255} : (Color){244, 244, 246, 255})
+                               : (Color){42, 43, 49, 255});
+    const Color blue = {59, 130, 246, 255};
+    if (busy || done) {
+        /* Accurate fill: the width is the backend-reported fraction (eased), not a timer. */
+        float fraction = done ? 1.f : ExportClamp(gExportRing, 0.f, 1.f);
+        if (gExportState == EXPORT_PREPARING) {
+            /* Setup has no measurable fraction yet, so show an honest indeterminate sweep. */
+            float t = fmodf((float)GetTime() * .9f, 1.f);
+            float a = ExportClamp(-.3f + t * 1.6f, 0.f, 1.f), b = ExportClamp(t * 1.6f, 0.f, 1.f);
+            if (b - a > .02f)
+                FillRR((Rectangle){button.x + button.width * a, button.y, button.width * (b - a), button.height},
+                       radius, (Color){196, 218, 252, 255});
+        } else if (fraction > 0.f) {
+            float fillW = fmaxf(radius * 2.f, button.width * fraction);
+            FillRR((Rectangle){button.x, button.y, fillW, button.height}, radius, (Color){196, 218, 252, 255});
+        }
+        StrokeRR(button, radius, 2.f * s, done ? (Color){52, 199, 120, 255} : blue);
+        /* bright leading edge so the exact position reads at a glance */
+        if (gExportState == EXPORT_RUNNING) {
+            float edge = button.x + fmaxf(radius, button.width * ExportClamp(gExportRing, 0.f, 1.f));
+            FillRR((Rectangle){edge - 2.f * s, button.y + 12.f * s, 3.f * s, button.height - 24.f * s}, 1.5f * s, blue);
+        }
+    } else {
+        StrokeRR(button, radius, 1.f, canExport ? (Color){255, 255, 255, 255} : (Color){61, 63, 70, 255});
+    }
+    Color fg = lit ? (Color){20, 21, 24, 255} : (Color){146, 149, 158, 255};
+    float iconW = 18.f * s, textSize = 18.f * s;
+    float textW = ExportTextWidth(buttonText, textSize);
+    float groupW = iconW + 9.f * s + textW;
     float groupX = button.x + (button.width - groupW) * .5f;
-    DrawIcon(I_EXPORT, (Rectangle){groupX, button.y + 18.f * s, iconW, iconW},
-             canExport ? (Color){20, 21, 24, 255} : (Color){146, 149, 158, 255}, 0.f);
-    ExportText(buttonText, groupX + iconW + 8.f * s, button.y + 17.f * s,
-               16.f * s, canExport ? (Color){20, 21, 24, 255} : (Color){146, 149, 158, 255});
+    DrawIcon(I_EXPORT, (Rectangle){groupX, button.y + (button.height - iconW) * .5f, iconW, iconW}, fg, 0.f);
+    ExportText(buttonText, groupX + iconW + 9.f * s, button.y + (button.height - textSize) * .5f - 1.f, textSize, fg);
 
     if (hover && ExportPressed()) {
-        bool ok = PlutoSubmitExport(gExportWidth, gExportHeight,
-                                    gExportFpsValues[gExportFpsIndex],
-                                    gExportQuality, gExportAudio,
-                                    gExportFolder, gExportName);
+        bool ok = PlutoSubmitExport(gExportWidth, gExportHeight, gExportFpsValues[gExportFpsIndex],
+                                    gExportQuality, gExportAudio, gExportFolder, gExportName);
         if (ok) {
-            gExportPanelOpen = false;
+            /* Stay open: the button now reports the real export. Progress events arrive from the backend. */
             gExportFeedback[0] = 0;
+            gExportError[0] = 0;
+            gExportProgress = 0.f;
+            gExportRing = 0.f;
+            ExportSetState(EXPORT_PREPARING);
         } else if (gBackendMessage[0]) {
             snprintf(gExportFeedback, sizeof(gExportFeedback), "%s", gBackendMessage);
         }
@@ -481,65 +554,69 @@ static void DrawExportPanel(void) {
 
     const int screenW = GetScreenWidth();
     const int screenH = GetScreenHeight();
-    float s = fminf(1.f, fminf(((float)screenH - 16.f) / 934.f,
-                              ((float)screenW - 16.f) / 396.f));
-    s = ExportClamp(s, .55f, 1.f);
-    float width = 396.f * s;
-    float height = fminf(934.f * s, (float)screenH - 16.f);
+    float s = fminf(1.f, fminf(((float)screenH - 16.f) / EXPORT_PANEL_H, ((float)screenW - 16.f) / EXPORT_PANEL_W));
+    s = ExportClamp(s, .72f, 1.f);
+    float width = EXPORT_PANEL_W * s;
+    float height = fminf(EXPORT_PANEL_H * s, (float)screenH - 16.f);
     float y = ((float)screenH - height) * .5f;
     float x = (float)screenW - width - 8.f + (1.f - gExportPanelT) * (width + 22.f);
     Rectangle panel = {x, y, width, height};
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = (GetMousePosition)();
 
     Color scrim = (Color){5, 6, 8, (unsigned char)(54.f * gExportPanelT)};
     FillRR((Rectangle){0.f, 0.f, (float)screenW, (float)screenH}, 0.f, scrim);
 
     BeginScissorMode(0, 0, screenW, screenH);
-    FillRR((Rectangle){panel.x - 5.f * s, panel.y + 5.f * s,
-                       panel.width, panel.height}, 16.f * s,
+    FillRR((Rectangle){panel.x - 5.f * s, panel.y + 5.f * s, panel.width, panel.height}, 18.f * s,
            (Color){0, 0, 0, (unsigned char)(90.f * gExportPanelT)});
-    FillRR(panel, 16.f * s, (Color){19, 20, 24, 255});
-    StrokeRR(panel, 16.f * s, 1.f * s, (Color){38, 39, 45, 255});
+    FillRR(panel, 18.f * s, (Color){19, 20, 24, 255});
+    StrokeRR(panel, 18.f * s, 1.f * s, (Color){38, 39, 45, 255});
 
     Rectangle close;
     ExportDrawHeader(panel, s, &close);
     if (ExportHover(close) && ExportPressed()) gExportPanelOpen = false;
 
-    const float pad = 18.f * s;
+    const float pad = 20.f * s;
     const float innerX = panel.x + pad;
     const float innerW = panel.width - pad * 2.f;
-    Rectangle tabs = {innerX, panel.y + 59.f * s, innerW, 38.f * s};
-    ExportDrawTabBar(tabs);
+    Rectangle tabs = {innerX, panel.y + 66.f * s, innerW, 46.f * s};
+    ExportDrawTabBar(tabs, s);
 
-    const float contentY = panel.y + 110.f * s;
-    Rectangle content = {innerX, contentY, innerW,
-                          fmaxf(24.f * s, panel.y + panel.height - pad - contentY)};
-    const float formatH = (gExportTab == 0 ? 252.f : 282.f) * s;
-    const float sizeH = 138.f * s;
-    const float saveH = 146.f * s;
-    const float footerH = 78.f * s;
-    const float gap = 13.f * s;
+    const float contentY = panel.y + 126.f * s;
+    Rectangle content = {innerX, contentY, innerW, fmaxf(24.f * s, panel.y + panel.height - pad - contentY)};
+    /* The card height eases between the Image and Video layouts instead of jumping. */
+    const float formatTarget = gExportTab == 0 ? 296.f : 334.f;
+    const float formatH = ExportAnimTo(&gExportTabSlide, formatTarget, 20.f) * s;
+    const float sizeH = 176.f * s;
+    const float saveH = 178.f * s;
+    const float footerH = 92.f * s;
+    const float gap = 14.f * s;
     const float totalContent = formatH + gap + sizeH + gap + saveH + gap + footerH;
     const float maxScroll = fmaxf(0.f, totalContent - content.height);
 
-    if (ExportHover(content) && fabsf(gWheelDelta) > .001f)
-        gExportScroll = ExportClamp(gExportScroll - gWheelDelta * 30.f * s, 0.f, maxScroll);
+    if (ExportHover(content) && fabsf(gExportWheelDelta) > .001f)
+        gExportScroll = ExportClamp(gExportScroll - gExportWheelDelta * 30.f * s, 0.f, maxScroll);
     else
         gExportScroll = ExportClamp(gExportScroll, 0.f, maxScroll);
 
-    BeginScissorMode((int)content.x, (int)content.y,
-                     (int)fmaxf(1.f, content.width), (int)fmaxf(1.f, content.height));
+    BeginScissorMode((int)content.x, (int)content.y, (int)fmaxf(1.f, content.width), (int)fmaxf(1.f, content.height));
+    /* Tab change: content glides in from the side it sits on in the tab bar. */
+    float slide = 1.f - gExportTabSlide; slide = slide * slide * slide;
+    float slideX = gExportTabSlideDir * slide * 34.f * s;
     float cardY = content.y - gExportScroll;
-    Rectangle formatCard = {content.x, cardY, content.width, formatH};
-    Rectangle sizeCard = {content.x, cardY + formatH + gap, content.width, sizeH};
-    Rectangle saveCard = {content.x, cardY + formatH + gap + sizeH + gap,
-                          content.width, saveH};
-    Rectangle footer = {content.x, cardY + formatH + gap + sizeH + gap + saveH + gap,
-                        content.width, footerH};
+    float cardX = content.x + slideX;
+    Rectangle formatCard = {cardX, cardY, content.width, formatH};
+    Rectangle sizeCard = {cardX, cardY + formatH + gap, content.width, sizeH};
+    Rectangle saveCard = {cardX, cardY + formatH + gap + sizeH + gap, content.width, saveH};
+    Rectangle footer = {content.x, cardY + formatH + gap + sizeH + gap + saveH + gap, content.width, footerH};
 
     ExportDrawFormatCard(formatCard, s);
     ExportDrawSizeCard(sizeCard, s);
     ExportDrawSaveCard(saveCard, s);
+    /* Fade the sliding cards in by laying the panel colour over them and thinning it out. */
+    if (slide > .004f)
+        FillRR((Rectangle){content.x - 2.f, content.y - 2.f, content.width + 4.f, footer.y - content.y + 4.f},
+               0.f, (Color){19, 20, 24, (unsigned char)(255.f * ExportClamp(slide * 1.4f, 0.f, 1.f))});
     ExportDrawFooter(footer, s, ExportTimelineDuration());
     EndScissorMode();
 
@@ -547,16 +624,13 @@ static void DrawExportPanel(void) {
         float trackH = content.height;
         float thumbH = fmaxf(22.f * s, trackH * (content.height / totalContent));
         float thumbY = content.y + (trackH - thumbH) * (gExportScroll / maxScroll);
-        FillRR((Rectangle){panel.x + panel.width - 5.f * s, content.y,
-                           2.f * s, trackH}, 1.f, (Color){38, 39, 45, 180});
-        FillRR((Rectangle){panel.x + panel.width - 5.f * s, thumbY,
-                           2.f * s, thumbH}, 1.f, (Color){99, 102, 113, 220});
+        FillRR((Rectangle){panel.x + panel.width - 6.f * s, content.y, 2.f * s, trackH}, 1.f, (Color){38, 39, 45, 180});
+        FillRR((Rectangle){panel.x + panel.width - 6.f * s, thumbY, 2.f * s, thumbH}, 1.f, (Color){99, 102, 113, 220});
     }
 
     /* Don't treat the Export button's opening click as an outside dismissal. */
-    if (gExportPanelOpen && gExportPanelT > .82f &&
-        GetTime() - gExportPanelOpenedAt > .18 && ExportPressed() &&
-        !CheckCollisionPointRec(mouse, panel))
+    if (gExportPanelOpen && gExportPanelT > .82f && GetTime() - gExportPanelOpenedAt > .18 &&
+        ExportPressed() && !CheckCollisionPointRec(mouse, panel))
         gExportPanelOpen = false;
     EndScissorMode();
 }

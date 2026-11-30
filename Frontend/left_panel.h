@@ -251,7 +251,7 @@ static void AudioView(void) {
 }
 
 #define LTAB_SLIDE_SECS 0.20f
-#define LTAB_SLIDE_PX   36.f
+#define LTAB_SLIDE_PX   0.f
 static int gLTabDir = 1;
 static float gLSbV = 0.f, gLSbF = 1.f;   /* scrollbar position / visible fraction for this frame */
 

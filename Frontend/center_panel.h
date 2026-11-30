@@ -122,10 +122,10 @@ static void UpdateTextToolBox(Clay_ElementId previewFrameId) {
             /* The title's stored local anchor is offset by the clip Transform
                position. Subtract that offset so the overlay and rendered title
                remain aligned even when the clip itself has been moved. */
-            float nextX = PreviewClamp((centerX - frame.x) / frame.width - gNum[0] / 1920.f,
-                                       .03f, .97f);
-            float nextY = PreviewClamp((centerY - frame.y) / frame.height - gNum[1] / 1080.f,
-                                       .04f, .96f);
+            /* Smart limit: the box may leave the frame until it is completely off screen, no further. */
+            float lim[4]; PlutoTextPosLimits(lim);
+            float nextX = PreviewClamp((centerX - frame.x) / frame.width - gNum[0] / 1920.f, lim[0], lim[1]);
+            float nextY = PreviewClamp((centerY - frame.y) / frame.height - gNum[1] / 1080.f, lim[2], lim[3]);
             if (fabsf(nextX - gTextPosX) > .0002f || fabsf(nextY - gTextPosY) > .0002f) {
                 gTextPosX = nextX;
                 gTextPosY = nextY;

@@ -45,7 +45,9 @@ pub(crate) fn video_filters(clip: &Value, width: u32, height: u32, start: f64, l
     let colors = &props["colors"];
     let detail = &colors["detail"];
     let source_start = n(clip, "sourceOffset", 0.0).max(0.0);
-    let mut filters = vec![format!("trim=start={source_start:.5}:duration={length:.5}"), format!("setpts=PTS-STARTPTS+{start:.5}/TB"),
+    let speed = n(transform, "speed", 1.0).clamp(0.25, 10.0);
+    let source_length = length * speed;
+    let mut filters = vec![format!("trim=start={source_start:.5}:duration={source_length:.5}"), format!("setpts=(PTS-STARTPTS)/{speed:.5}+{start:.5}/TB"),
         format!("scale={width}:{height}:force_original_aspect_ratio=decrease"), "setsar=1".into(), "format=rgba".into()];
 
     let crop = &transform["crop"];
@@ -348,7 +350,15 @@ pub(crate) fn audio_filters(clip: &Value, length: f64, total: f64) -> String {
     let props = &clip["props"];
     let audio = &props["audio"];
     let effects = &props["effects"];
-    let mut filters = vec![format!("atrim=start={:.5}:duration={length:.5}", n(clip, "sourceOffset", 0.0).max(0.0)), "asetpts=PTS-STARTPTS".into()];
+    let speed = n(&props["transform"], "speed", 1.0).clamp(0.25, 10.0);
+    let mut filters = vec![format!("atrim=start={:.5}:duration={:.5}", n(clip, "sourceOffset", 0.0).max(0.0), length * speed), "asetpts=PTS-STARTPTS".into()];
+    if (speed - 1.0).abs() > 0.0001 {
+        // atempo accepts 0.5..2.0 per stage in older ffmpeg builds; chain stages.
+        let mut remaining = speed;
+        while remaining > 2.0 { filters.push("atempo=2.0".into()); remaining /= 2.0; }
+        while remaining < 0.5 { filters.push("atempo=0.5".into()); remaining /= 0.5; }
+        filters.push(format!("atempo={remaining:.5}"));
+    }
     let volume = (n(audio, "volume", 100.0) / 100.0).clamp(0.0, 10.0);
     if (volume - 1.0).abs() > 0.0001 { filters.push(format!("volume={volume:.4}")); }
     let pan = (n(audio, "pan", 0.0) / 100.0).clamp(-1.0, 1.0);

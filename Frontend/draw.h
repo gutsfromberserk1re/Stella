@@ -994,11 +994,11 @@ static void DrawCustom(Cust *cu, Rectangle r) {
                the shorter on-timeline clip. */
             float sourceDuration = clip && clip->sourceDuration > 0.001f
                 ? clip->sourceDuration
-                : (clip ? clip->sourceOffset + clip->duration : 0.f);
+                : (clip ? clip->sourceOffset + clip->duration * (clip->speed > 0.f ? clip->speed : 1.f) : 0.f);
             float sourceStart = sourceDuration > 0.001f && clip
                 ? fmaxf(0.f, fminf(1.f, clip->sourceOffset / sourceDuration)) : 0.f;
             float sourceEnd = sourceDuration > 0.001f && clip
-                ? fmaxf(sourceStart, fminf(1.f, (clip->sourceOffset + clip->duration) / sourceDuration)) : 1.f;
+                ? fmaxf(sourceStart, fminf(1.f, (clip->sourceOffset + clip->duration * (clip->speed > 0.f ? clip->speed : 1.f)) / sourceDuration)) : 1.f;
             float sourceWidth = fmaxf(1.f, (sourceEnd - sourceStart) * (float)wave.width);
             Rectangle waveformSource = {sourceStart * (float)wave.width, 0.f,
                                          fminf(sourceWidth, (float)wave.width - sourceStart * (float)wave.width),

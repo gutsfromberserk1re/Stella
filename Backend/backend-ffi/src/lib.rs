@@ -1613,7 +1613,7 @@ fn render_wgpu_export_frame(
         let source_offset = clip.extra.get("sourceOffset").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
         let props = clip.extra.get("props").unwrap_or(&Value::Null);
         let speed = props.pointer("/transform/speed").and_then(Value::as_f64)
-            .unwrap_or(1.0).clamp(0.25, 4.0);
+            .unwrap_or(1.0).clamp(0.25, 10.0);
         let source_time = if let Some(duration) = transition_source_context.get(&clip.id) {
             if frame_at < clip.start {
                 transition_preroll_source_time(source_offset, *duration * speed, (frame_at - (clip.start - duration)) * speed)
@@ -2201,7 +2201,7 @@ impl PreviewEngine {
             let source_offset = clip.extra.get("sourceOffset").and_then(Value::as_f64).unwrap_or(0.0);
             let props = clip.extra.get("props").unwrap_or(&Value::Null);
             let speed = props.pointer("/transform/speed").and_then(Value::as_f64)
-                .unwrap_or(1.0).clamp(0.25, 4.0);
+                .unwrap_or(1.0).clamp(0.25, 10.0);
             let source_time = if let Some(duration) = transition_source_context.get(&clip.id) {
                 if frame_at < clip.start {
                     transition_preroll_source_time(source_offset, *duration * speed, (frame_at - (clip.start - duration)) * speed)
@@ -2742,7 +2742,8 @@ fn dispatch(request: Value) -> Result<Value, String> {
                 update_keyframe_property(&mut timeline, id, path, value, at);
             }
             commit_history_change(backend, before)?;
-            if live { Ok(json!({"changed": true})) }
+            let speed_edit = path.strip_prefix("props.").unwrap_or(path) == "transform.speed";
+            if live && !speed_edit { Ok(json!({"changed": true})) }
             else { serde_json::to_value(timeline.clone()).map_err(|e| e.to_string()) }
         }
         "timeline_set_clip_properties" => {
@@ -2866,8 +2867,21 @@ fn set_clip_property(clip: &mut Clip, path: &str, value: Value) -> Result<(), St
     if parts.is_empty() || parts.len() > 8 { return Err("Invalid property path".into()); }
     let mut props = clip.extra.remove("props").unwrap_or_else(|| json!({}));
     if !props.is_object() { props = json!({}); }
+    // Changing playback speed changes how long the clip is on the timeline:
+    // the same source span now takes span / speed seconds.
+    let speed_edit = path == "transform.speed";
+    let old_speed = props.pointer("/transform/speed").and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0).clamp(0.25, 10.0);
+    let new_speed = value.as_f64().filter(|v| v.is_finite() && *v > 0.0).map(|v| v.clamp(0.25, 10.0));
+    let value = match (speed_edit, new_speed) { (true, Some(v)) => json!(v), _ => value };
     set_json_path(&mut props, &parts, value);
     clip.extra.insert("props".into(), props);
+    if speed_edit {
+        if let Some(new_speed) = new_speed {
+            let source_span = clip.duration * old_speed;
+            clip.duration = (source_span / new_speed).max(0.05);
+        }
+    }
     Ok(())
 }
 
@@ -2885,6 +2899,14 @@ fn set_timeline_clip_property(timeline: &mut Timeline, id: &str, path: &str, val
             .collect()).unwrap_or_else(|| vec![selected])
     } else { vec![selected] };
     let mut updated = Vec::with_capacity(indices.len());
+    let mut indices = indices;
+    if path.strip_prefix("props.").unwrap_or(path) == "transform.speed" {
+        if let Some(linked) = timeline.clips[selected].linked_clip_id.clone() {
+            if let Some(li) = timeline.clips.iter().position(|c| c.id == linked) {
+                if !indices.contains(&li) { indices.push(li); }
+            }
+        }
+    }
     for index in indices {
         let mut clip = timeline.clips[index].clone();
         set_clip_property(&mut clip, path, value.clone())?;
