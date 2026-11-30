@@ -2180,4 +2180,4 @@ mod tests {
         assert!((frames[0]["time"].as_f64().unwrap() - 3.5).abs() < 1e-9);
         assert!((frames[1]["time"].as_f64().unwrap() - 6.0).abs() < 1e-9);
     }
-}S
+}
