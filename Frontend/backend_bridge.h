@@ -86,6 +86,53 @@ static bool PlutoBackendLoad(void) {
     return true;
 }
 
+#ifdef _WIN32
+/* The backend's release/finish/discard calls lock WGPU's GL context, and on the UI thread that
+   can leave Raylib's own context not current. Raylib's next GL call then goes through a dead
+   dispatch table (a jump to a garbage address, as seen in the crash log). So after every such
+   call, make Raylib's context current again. */
+static HGLRC gHostGlrc;
+static HDC gHostGlDc;
+static void PlutoRestoreHostGl(void) {
+    if (gHostGlrc && gHostGlDc && wglGetCurrentContext() != gHostGlrc) wglMakeCurrent(gHostGlDc, gHostGlrc);
+}
+#else
+static void PlutoRestoreHostGl(void) {}
+#endif
+static int32_t PlutoFinishGl(uint64_t t)  { int32_t r = gBackend.finishGlPreview(t);  PlutoRestoreHostGl(); return r; }
+static int32_t PlutoReleaseGl(uint64_t t) { int32_t r = gBackend.releaseGlPreview(t); PlutoRestoreHostGl(); return r; }
+static int32_t PlutoReleaseGlFenced(uint64_t t, void *f) { int32_t r = gBackend.releaseGlPreviewFenced(t, f); PlutoRestoreHostGl(); return r; }
+static int32_t PlutoDiscardGl(uint64_t t) { int32_t r = gBackend.discardGlPreview(t); PlutoRestoreHostGl(); return r; }
+
+static void PlutoFreeWavePeaks(WavePeaks *w) {
+    for (int i = 0; i < w->levels; i++) { free(w->level[i]); w->level[i] = NULL; w->count[i] = 0; }
+    w->levels = 0; w->perSec = 0.f;
+}
+
+static bool PlutoLoadWavePeaks(WavePeaks *w, const char *path, float perSec) {
+    PlutoFreeWavePeaks(w);
+    int size = 0;
+    unsigned char *data = LoadFileData(path, &size);
+    if (!data || size <= 0 || perSec <= 0.f) { if (data) UnloadFileData(data); return false; }
+    unsigned char *base = (unsigned char *)malloc((size_t)size);
+    if (!base) { UnloadFileData(data); return false; }
+    memcpy(base, data, (size_t)size);
+    UnloadFileData(data);
+    w->level[0] = base; w->count[0] = size; w->levels = 1; w->perSec = perSec;
+    while (w->levels < WAVE_MAX_LEVELS && w->count[w->levels - 1] > 1) {
+        int prev = w->levels - 1, n = (w->count[prev] + 1) / 2;
+        unsigned char *next = (unsigned char *)malloc((size_t)n);
+        if (!next) break;
+        for (int i = 0; i < n; i++) {
+            unsigned char a = w->level[prev][i * 2];
+            unsigned char b = i * 2 + 1 < w->count[prev] ? w->level[prev][i * 2 + 1] : 0;
+            next[i] = a > b ? a : b;
+        }
+        w->level[w->levels] = next; w->count[w->levels] = n; w->levels++;
+    }
+    return true;
+}
+
 static bool PlutoBackendShareHostGLContext(void) {
 #ifdef _WIN32
     if (!gBackend.setGlShareContext) {
@@ -98,6 +145,7 @@ static bool PlutoBackendShareHostGLContext(void) {
         OutputDebugStringA("Stella WGL startup: Raylib has no current HGLRC/HDC after InitWindow.\n");
         return false;
     }
+    gHostGlrc = context; gHostGlDc = deviceContext;
     if (gBackend.setGlShareContext((void *)context, (void *)deviceContext) != 1) {
         OutputDebugStringA("Stella WGL startup: backend rejected Raylib's host GL context (renderer may already be initialized).\n");
         return false;
@@ -403,7 +451,7 @@ static void PlutoAfterDraw(void) {
             StellaGLsync fence = stella_glFenceSync(STELLA_GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             if (fence) {
                 stella_glFlush();
-                released = gBackend.releaseGlPreviewFenced(token, fence) == 1;
+                released = PlutoReleaseGlFenced(token, fence) == 1;
                 if (!released && stella_glDeleteSync) stella_glDeleteSync(fence);
             }
         }
@@ -415,7 +463,7 @@ static void PlutoAfterDraw(void) {
                 continue;
             }
             stella_glFinish();
-            released = gBackend.releaseGlPreview(token) == 1;
+            released = PlutoReleaseGl(token) == 1;
         }
         if (!released) gPreviewPendingGlReleaseSlots[remaining++] = token;
     }
@@ -465,9 +513,9 @@ static bool PlutoUploadPreviewFrame(uint64_t requestId, double *displayedAt) {
             if (!glTexture || !glWidth || !glHeight || !slotToken || !readyFence) {
                 /* A malformed shared-frame descriptor must not release a texture
                    until the producer context confirms its writes have completed. */
-                if (gBackend.finishGlPreview && slotToken && gBackend.finishGlPreview(slotToken) == 1 &&
+                if (gBackend.finishGlPreview && slotToken && PlutoFinishGl(slotToken) == 1 &&
                     gBackend.releaseGlPreview) {
-                    gBackend.releaseGlPreview(slotToken);
+                    PlutoReleaseGl(slotToken);
                 }
                 return false;
             }
@@ -476,9 +524,9 @@ static bool PlutoUploadPreviewFrame(uint64_t requestId, double *displayedAt) {
                never sample an unrelated object with a colliding GLuint. */
             if (!stella_glIsTexture || !stella_glIsTexture(glTexture)) {
                 bool producerFinished = gBackend.finishGlPreview &&
-                    gBackend.finishGlPreview(slotToken) == 1;
+                    PlutoFinishGl(slotToken) == 1;
                 if (producerFinished && gBackend.releaseGlPreview)
-                    gBackend.releaseGlPreview(slotToken);
+                    PlutoReleaseGl(slotToken);
                 if (gBackend.disableGlShare) gBackend.disableGlShare();
                 OutputDebugStringA("Stella: WGPU texture is not visible in Raylib's GL namespace; disabling shared preview and using readback\n");
                 return false;
@@ -487,7 +535,7 @@ static bool PlutoUploadPreviewFrame(uint64_t requestId, double *displayedAt) {
                 stella_glIsSync((StellaGLsync)readyFence) != 0;
             if (syncVisible) {
                 stella_glWaitSync((StellaGLsync)readyFence, 0, UINT64_MAX);
-            } else if (!gBackend.finishGlPreview || gBackend.finishGlPreview(slotToken) != 1) {
+            } else if (!gBackend.finishGlPreview || PlutoFinishGl(slotToken) != 1) {
                 /* If synchronization cannot be established, intentionally retain
                    the slot. Releasing it early could race an unfinished GPU write. */
                 return false;
@@ -1462,7 +1510,7 @@ static void PlutoPollBackend(void) {
             bool matchingRequest = PlutoJsonNumber(event, "requestId", &requestId) &&
                                    PlutoCompletePreviewRequest((uint64_t)requestId, &completedRequest);
             if (!matchingRequest && strstr(event, "\"sharedGl\":true") && gBackend.discardGlPreview && requestId > 0.0)
-                gBackend.discardGlPreview((uint64_t)requestId);
+                PlutoDiscardGl((uint64_t)requestId);
             if (matchingRequest) {
                 const float requestAt = completedRequest.at;
                 const int requestRes = completedRequest.resolution;
@@ -1584,7 +1632,7 @@ static void PlutoPollBackend(void) {
                         }
                     } else {
                         if (strstr(event, "\"sharedGl\":true") && gBackend.discardGlPreview && frameIdNumber > 0.0)
-                            gBackend.discardGlPreview((uint64_t)frameIdNumber);
+                            PlutoDiscardGl((uint64_t)frameIdNumber);
                         gPerfDiscardedFrames++;
                         gPreviewDirty = true;
                     }
@@ -1642,6 +1690,13 @@ static void PlutoPollBackend(void) {
                 asset->duration = (float)duration;
                 asset->hasAudio = strstr(event, "\"hasAudio\":true") != NULL;
                 PlutoJsonString(event, "audioPlaybackPath", asset->audioPath, sizeof(asset->audioPath));
+                {
+                    char peaksPath[1024]; double peaksPerSec = 100.0;
+                    PlutoFreeWavePeaks(&asset->peaks);
+                    PlutoJsonNumber(event, "peaksPerSec", &peaksPerSec);
+                    if (PlutoJsonString(event, "peaksPath", peaksPath, sizeof(peaksPath)))
+                        PlutoLoadWavePeaks(&asset->peaks, peaksPath, (float)peaksPerSec);
+                }
                 if (PlutoJsonString(event, "waveformPath", asset->waveformPath, sizeof(asset->waveformPath))) {
                     asset->waveform = LoadTexture(asset->waveformPath);
                     if (asset->waveform.id) SetTextureFilter(asset->waveform, TEXTURE_FILTER_BILINEAR);
@@ -1695,6 +1750,7 @@ static void PlutoPollBackend(void) {
 static void PlutoUnloadMedia(void) {
     for (int i = 0; i < gImportedCount; i++)
     {
+        PlutoFreeWavePeaks(&gImported[i].peaks);
         if (gImported[i].waveform.id) UnloadTexture(gImported[i].waveform);
         if (gImported[i].thumbnail.id) UnloadTexture(gImported[i].thumbnail);
     }

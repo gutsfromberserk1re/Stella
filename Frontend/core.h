@@ -440,10 +440,20 @@ static float gValueDragX, gValueDragStart;
 static bool gScrubCursor;
 
 #define MAX_IMPORTED_MEDIA 64
+/* Audio peak pyramid: level 0 holds one peak byte per bucket (PEAKS_PER_SEC from the backend);
+   each higher level is the max of two buckets below it, so any zoom level reads O(1) per column. */
+#define WAVE_MAX_LEVELS 24
+typedef struct {
+    unsigned char *level[WAVE_MAX_LEVELS];
+    int count[WAVE_MAX_LEVELS];
+    int levels;
+    float perSec;
+} WavePeaks;
 typedef struct {
     char path[1024], name[260], kind[16];
     char waveformPath[1024], thumbnailPath[1024], audioPath[1024];
     Texture2D waveform, thumbnail;
+    WavePeaks peaks;
     float duration;
     bool hasAudio;
 } ImportedMedia;

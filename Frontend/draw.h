@@ -617,6 +617,33 @@ static void DrawIcon(int k, Rectangle r, Color c, float v) {
 /* ------------------------------------------------------------------ */
 /* custom elements                                                     */
 /* ------------------------------------------------------------------ */
+/* Draw the audio waveform for source time [srcStart, srcEnd] across `band`, one column per pixel,
+   only for the columns that are on screen. Cost is bounded by the screen width, not the clip length. */
+static void DrawWavePeaks(const WavePeaks *w, Rectangle band, float srcStart, float srcEnd) {
+    if (!w || w->levels <= 0 || band.width < 1.f || band.height < 3.f || srcEnd <= srcStart) return;
+    float x0 = fmaxf(band.x, 0.f), x1 = fminf(band.x + band.width, (float)GetScreenWidth());
+    if (x1 <= x0) return;
+    float span = srcEnd - srcStart, midY = band.y + band.height * .5f, maxH = (band.height - 2.f) * .5f;
+    int first = (int)floorf(x0), last = (int)ceilf(x1);
+    for (int x = first; x < last; x++) {
+        float t0 = srcStart + ((float)x - band.x) / band.width * span;
+        float t1 = srcStart + ((float)x + 1.f - band.x) / band.width * span;
+        long b0 = (long)floorf(t0 * w->perSec), b1 = (long)ceilf(t1 * w->perSec);
+        if (b1 <= b0) b1 = b0 + 1;
+        if (b1 <= 0 || b0 >= w->count[0]) continue;
+        if (b0 < 0) b0 = 0;
+        if (b1 > w->count[0]) b1 = w->count[0];
+        long n = b1 - b0; int k = 0;
+        while (k + 1 < w->levels && (2L << k) <= n) k++;
+        long i0 = b0 >> k, i1 = (b1 - 1) >> k;
+        if (i1 >= w->count[k]) i1 = w->count[k] - 1;
+        unsigned char peak = 0;
+        for (long i = i0; i <= i1; i++) if (w->level[k][i] > peak) peak = w->level[k][i];
+        float h = fmaxf(1.f, (float)peak / 255.f * maxH);
+        DrawRectangleRec((Rectangle){(float)x, midY - h, 1.f, h * 2.f}, (Color){255, 255, 255, 235});
+    }
+}
+
 static void DrawCustom(Cust *cu, Rectangle r) {
     if (cu->kind == K_APP_LOGO) {
         if (gAppLogo.id) DrawTexturePro(gAppLogo, (Rectangle){0, 0, (float)gAppLogo.width, (float)gAppLogo.height},
@@ -987,7 +1014,12 @@ static void DrawCustom(Cust *cu, Rectangle r) {
 
         /* Render the waveform before the fade overlay: drawing it afterwards
            used to hide the fade completely. Keep the video/audio split crisp. */
-        if (wave.id && hasAudio && audioBand.width > 0.f && audioBand.height > 0.f) {
+        if (hasAudio && clip && clip->mediaIndex >= 0 && clip->mediaIndex < gImportedCount &&
+            gImported[clip->mediaIndex].peaks.levels > 0 && audioBand.width > 0.f && audioBand.height > 0.f) {
+            float sp = clip->speed > 0.f ? clip->speed : 1.f;
+            DrawWavePeaks(&gImported[clip->mediaIndex].peaks, audioBand, clip->sourceOffset,
+                          clip->sourceOffset + clip->duration * sp);
+        } else         if (wave.id && hasAudio && audioBand.width > 0.f && audioBand.height > 0.f) {
             /* Waveform pixels represent the full source file. A timeline trim
                changes sourceOffset + duration, so crop the source rectangle to
                that exact range instead of stretching the full waveform into

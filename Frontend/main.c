@@ -735,6 +735,47 @@ static LRESULT CALLBACK PlutoWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 }
 #endif
 
+#ifdef _WIN32
+/* Zero-copy crash guard. Some GPU drivers crash when two GL contexts share textures under
+   continuous playback. On start we drop a marker next to the exe; a clean exit deletes it.
+   If the marker survives to the next launch, the last run died, so zero-copy is turned off
+   for good on this machine (flag file) and the readback path is used. A bad driver can
+   therefore crash Stella at most once. Delete zero_copy_disabled.flag to retry, or set
+   STELLA_FORCE_ZERO_COPY=1 to ignore the guard. */
+static char gZcMarkerPath[MAX_PATH];
+static bool gZcMarkerOwned;
+static void ZeroCopyGuardBegin(void) {
+    char dir[MAX_PATH], flag[MAX_PATH];
+    DWORD n = GetModuleFileNameA(NULL, dir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return;
+    char *slash = strrchr(dir, '\\');
+    if (!slash) return;
+    slash[1] = 0;
+    snprintf(gZcMarkerPath, sizeof(gZcMarkerPath), "%szero_copy_active.marker", dir);
+    snprintf(flag, sizeof(flag), "%szero_copy_disabled.flag", dir);
+    if (getenv("STELLA_FORCE_ZERO_COPY")) { DeleteFileA(gZcMarkerPath); DeleteFileA(flag); }
+    if (getenv("STELLA_DISABLE_WGPU_GL_INTEROP")) return;
+    bool crashed = GetFileAttributesA(gZcMarkerPath) != INVALID_FILE_ATTRIBUTES;
+    bool disabled = GetFileAttributesA(flag) != INVALID_FILE_ATTRIBUTES;
+    if (crashed && !disabled) {
+        HANDLE f = CreateFileA(flag, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            const char *msg = "Stella crashed while zero-copy preview was active, so it was turned off.\r\nDelete this file to try zero-copy again.\r\n";
+            DWORD w; WriteFile(f, msg, (DWORD)strlen(msg), &w, NULL); CloseHandle(f);
+        }
+        disabled = true;
+    }
+    DeleteFileA(gZcMarkerPath);
+    if (disabled) { _putenv("STELLA_DISABLE_WGPU_GL_INTEROP=1"); return; }
+    HANDLE m = CreateFileA(gZcMarkerPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (m != INVALID_HANDLE_VALUE) { CloseHandle(m); gZcMarkerOwned = true; }
+}
+static void ZeroCopyGuardEnd(void) { if (gZcMarkerOwned) DeleteFileA(gZcMarkerPath); }
+#else
+static void ZeroCopyGuardBegin(void) {}
+static void ZeroCopyGuardEnd(void) {}
+#endif
+
 int main(void) {
 #ifdef _WIN32
     /* Prevent Windows bitmap-scaling the UI on scaled displays. */
@@ -744,6 +785,7 @@ int main(void) {
        multisampled pixel format is what stops WGPU/OpenGL zero-copy preview sharing. */
     unsigned int windowFlags = FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_UNDECORATED | FLAG_VSYNC_HINT | FLAG_WINDOW_HIGHDPI;
     if (!getenv("STELLA_NO_MSAA")) windowFlags |= FLAG_MSAA_4X_HINT;
+    ZeroCopyGuardBegin();
     SetConfigFlags(windowFlags);
     InitWindow(1600, 967, "Stella");   /* borderless custom title bar; 967 px tall => Transform fits */
     SetExitKey(KEY_NULL);              /* Escape closes drawers, not the app */
@@ -1092,5 +1134,6 @@ int main(void) {
     PlutoUnloadMedia();
     UnloadUiIcons();
     CloseWindow();
+    ZeroCopyGuardEnd();
     return 0;
 }

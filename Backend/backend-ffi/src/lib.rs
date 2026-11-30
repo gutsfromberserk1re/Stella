@@ -959,7 +959,7 @@ fn inspect_media(path: &str, report_raw: &mut dyn FnMut(f64, &str, Option<&str>,
     let media_hash = media_content_hash(path, &mut |fraction| report(0.02 + fraction * 0.28, "Reading file", None))?;
     let cache_dir = std::env::temp_dir().join("pluto-media-cache");
     let _ = std::fs::create_dir_all(&cache_dir);
-    let waveform = cache_dir.join(format!("{media_hash:016x}-wave-v7.png"));
+    let waveform = cache_dir.join(format!("{media_hash:016x}-wave-v8.png"));
     let thumbnail = cache_dir.join(format!("{media_hash:016x}-thumb-v3.bmp"));
     let proxy = if kind == "video" {
         cache_dir.join(format!("{media_hash:016x}-proxy-1080p-g30-v4.mp4"))
@@ -1055,27 +1055,23 @@ fn inspect_media(path: &str, report_raw: &mut dyn FnMut(f64, &str, Option<&str>,
     // The cached audio proxy is tiny next to a multi-GB video, so reading it
     // avoids a second full pass over the original file.
     let wave_source: std::path::PathBuf = audio_playback_path.as_ref().map(std::path::PathBuf::from).unwrap_or_else(|| path.to_path_buf());
-    let waveform_path = if has_audio {
-        let generated = if waveform.is_file() {
-            true
-        } else {
-            media_command(&ffmpeg)
-                .args(["-v", "error", "-i"])
-                .arg(&wave_source)
-                .args(["-filter_complex", "showwavespic=s=1024x128:colors=white:scale=sqrt:draw=full:filter=peak", "-frames:v", "1", "-y"])
-                .arg(&waveform)
-                .status()
-                .is_ok_and(|status| status.success())
-        };
-        generated.then(|| waveform.to_string_lossy().into_owned())
+    // Waveform data is a compact peak table (one byte per 10 ms, ~0.5 MB for 3 hours) that the UI
+    // draws directly for the visible columns, so any clip length stays sharp at any zoom with no
+    // large textures. The old fixed-size picture is no longer generated.
+    let peaks = cache_dir.join(format!("{media_hash:016x}-peaks-v1.bin"));
+    let peaks_path = if has_audio {
+        let ok = peaks.is_file() || generate_audio_peaks(&ffmpeg, &wave_source, &peaks);
+        ok.then(|| peaks.to_string_lossy().into_owned())
     } else { None };
+    let _ = &waveform;
     report(0.98, "Finishing", None);
     Ok(json!({
         "path": path.to_string_lossy(), "name": name, "duration": duration,
         "kind": kind, "hasAudio": has_audio,
         "proxyPath": proxy.to_string_lossy(),
         "audioPlaybackPath": audio_playback_path,
-        "filmstripPath": Value::Null, "waveformPath": waveform_path, "thumbnailPath": thumbnail_path
+        "filmstripPath": Value::Null, "waveformPath": Value::Null, "thumbnailPath": thumbnail_path,
+        "peaksPath": peaks_path, "peaksPerSec": PEAKS_PER_SEC
     }))
 }
 
@@ -1152,6 +1148,51 @@ fn multimedia_binary(name: &str) -> std::path::PathBuf {
         }
     }
     PathBuf::from(filename)
+}
+
+const PEAKS_PER_SEC: u32 = 100;
+
+/// Stream mono 8 kHz PCM from ffmpeg and write one peak byte per 10 ms (80 samples).
+/// A mild curve keeps quiet passages visible without turning loud ones into a solid block.
+fn generate_audio_peaks(ffmpeg: &std::path::Path, source: &std::path::Path, out: &std::path::Path) -> bool {
+    use std::io::Read;
+    let Ok(mut child) = media_command(ffmpeg)
+        .args(["-v", "error", "-i"]).arg(source)
+        .args(["-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
+        .spawn() else { return false };
+    let Some(mut stdout) = child.stdout.take() else { let _ = child.kill(); return false };
+    const BUCKET: usize = 80;
+    let mut peaks: Vec<u8> = Vec::new();
+    let mut buf = vec![0u8; 1 << 16];
+    let mut carry: Option<u8> = None;
+    let (mut in_bucket, mut peak) = (0usize, 0u16);
+    let push = |peak: u16, peaks: &mut Vec<u8>| {
+        let v = (peak as f32 / 32768.0).min(1.0).powf(0.7) * 255.0;
+        peaks.push(v.round() as u8);
+    };
+    loop {
+        let n = match stdout.read(&mut buf) { Ok(0) => break, Ok(n) => n, Err(_) => { let _ = child.kill(); return false } };
+        let mut i = 0;
+        if let Some(lo) = carry.take() {
+            let sample = i16::from_le_bytes([lo, buf[0]]);
+            peak = peak.max(sample.unsigned_abs());
+            in_bucket += 1; i = 1;
+            if in_bucket == BUCKET { push(peak, &mut peaks); in_bucket = 0; peak = 0; }
+        }
+        while i + 1 < n {
+            let sample = i16::from_le_bytes([buf[i], buf[i + 1]]);
+            peak = peak.max(sample.unsigned_abs());
+            in_bucket += 1; i += 2;
+            if in_bucket == BUCKET { push(peak, &mut peaks); in_bucket = 0; peak = 0; }
+        }
+        if i < n { carry = Some(buf[i]); }
+    }
+    if in_bucket > 0 { push(peak, &mut peaks); }
+    let status_ok = child.wait().is_ok_and(|s| s.success());
+    if !status_ok || peaks.is_empty() { return false; }
+    let tmp = out.with_extension("tmp");
+    std::fs::write(&tmp, &peaks).is_ok() && std::fs::rename(&tmp, out).is_ok()
 }
 
 fn media_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
