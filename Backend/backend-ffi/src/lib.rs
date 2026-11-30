@@ -584,7 +584,11 @@ fn media_worker(tasks: Receiver<(u64, Value)>, events: Sender<String>, proxy_tas
         let result = match command.as_str() {
             "inspect_media" => {
                 let source = request["path"].as_str().unwrap_or_default();
-                let result = inspect_media(source);
+                let result = inspect_media(source, &mut |progress, stage, thumbnail| {
+                    let mut event = json!({"command": "import_progress", "requestId": id, "progress": progress, "stage": stage});
+                    if let Some(thumbnail) = thumbnail { event["thumbnailPath"] = json!(thumbnail); }
+                    let _ = events.send(event.to_string());
+                });
                 if let Ok(metadata) = &result {
                     if let Some(proxy_path) = metadata["proxyPath"].as_str().filter(|value| !value.is_empty()) {
                         let proxy_request = json!({"command":"generate_proxy", "path":source, "proxyPath":proxy_path});
@@ -840,20 +844,52 @@ fn proxy_worker(tasks: Receiver<(u64, Value)>, events: Sender<String>) {
     }
 }
 
-fn media_content_hash(path: &std::path::Path) -> Result<u64, String> {
+/// Content hash used as the cache key. The block size must not change: the hash
+/// covers each block's length prefix, so changing it would orphan every cached proxy.
+fn media_content_hash(path: &std::path::Path, report: &mut dyn FnMut(f64)) -> Result<u64, String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(|e| format!("Could not read media for cache: {e}"))?;
+    let total = file.metadata().map(|meta| meta.len()).unwrap_or(0);
     let mut hasher = DefaultHasher::new();
     let mut block = [0u8; 64 * 1024];
+    let (mut done, mut last_percent) = (0u64, -1i32);
     loop {
         let read = file.read(&mut block).map_err(|e| format!("Could not hash media: {e}"))?;
         if read == 0 { break; }
         block[..read].hash(&mut hasher);
+        done += read as u64;
+        if total > 0 {
+            let fraction = (done as f64 / total as f64).min(1.0);
+            let percent = (fraction * 100.0) as i32;
+            if percent != last_percent { last_percent = percent; report(fraction); }
+        }
     }
     Ok(hasher.finish())
 }
 
-fn inspect_media(path: &str) -> Result<Value, String> {
+/// Runs a prepared ffmpeg command and reports `out_time` / `total_seconds` as 0..1.
+/// The caller must already have added `-progress pipe:1 -nostats`.
+fn run_ffmpeg_with_progress(mut command: std::process::Command, total_seconds: f64, report: &mut dyn FnMut(f64)) -> bool {
+    use std::io::{BufRead, BufReader};
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else { return false; };
+    if let Some(output) = child.stdout.take() {
+        let mut last_percent = -1i32;
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            let Some(value) = line.strip_prefix("out_time_us=") else { continue; };
+            let Ok(microseconds) = value.trim().parse::<f64>() else { continue; };
+            if total_seconds > 0.0 {
+                let fraction = (microseconds / 1_000_000.0 / total_seconds).clamp(0.0, 1.0);
+                let percent = (fraction * 100.0) as i32;
+                if percent != last_percent { last_percent = percent; report(fraction); }
+            }
+        }
+    }
+    child.wait().is_ok_and(|status| status.success())
+}
+
+/// `report(progress 0..1, stage label, thumbnail path once it exists)`.
+fn inspect_media(path: &str, report: &mut dyn FnMut(f64, &str, Option<&str>)) -> Result<Value, String> {
     use std::{
         path::Path,
     };
@@ -915,8 +951,9 @@ fn inspect_media(path: &str) -> Result<Value, String> {
             .ok_or_else(|| "FFprobe did not report a usable duration".to_owned())?;
     }
 
+    report(0.02, "Reading file", None);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Media");
-    let media_hash = media_content_hash(path)?;
+    let media_hash = media_content_hash(path, &mut |fraction| report(0.02 + fraction * 0.28, "Reading file", None))?;
     let cache_dir = std::env::temp_dir().join("pluto-media-cache");
     let _ = std::fs::create_dir_all(&cache_dir);
     let waveform = cache_dir.join(format!("{media_hash:016x}-wave-v7.png"));
@@ -926,58 +963,7 @@ fn inspect_media(path: &str) -> Result<Value, String> {
     } else { std::path::PathBuf::new() };
     if kind == "video" { remember_media_proxy(&path.to_string_lossy(), proxy.clone()); }
     let ffmpeg = multimedia_binary("ffmpeg");
-    let waveform_path = if has_audio {
-        let generated = if waveform.is_file() {
-            true
-        } else {
-            media_command(&ffmpeg)
-                .args(["-v", "error", "-i"])
-                .arg(path)
-                .args(["-filter_complex", "showwavespic=s=1024x128:colors=white:scale=sqrt:draw=full:filter=peak", "-frames:v", "1", "-y"])
-                .arg(&waveform)
-                .status()
-                .is_ok_and(|status| status.success())
-        };
-        generated.then(|| waveform.to_string_lossy().into_owned())
-    } else { None };
-    // Raylib streams cached audio proxies so MP4/MOV audio never needs to be
-    // decoded by FFmpeg during playback. OGG is preferred; MP3 is the fallback
-    // for bundled FFmpeg builds that omit libvorbis.
-    let audio_playback = cache_dir.join(format!("{media_hash:016x}-playback-v2.ogg"));
-    let audio_playback_path = if has_audio {
-        let ogg_ready = if audio_playback.metadata().is_ok_and(|meta| meta.len() > 256) {
-            true
-        } else {
-            let _ = std::fs::remove_file(&audio_playback);
-            media_command(&ffmpeg)
-                .args(["-hide_banner", "-loglevel", "error", "-i"])
-                .arg(path)
-                .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "2", "-ar", "48000", "-c:a", "libvorbis", "-q:a", "4", "-y"])
-                .arg(&audio_playback)
-                .status()
-                .is_ok_and(|status| status.success())
-                && audio_playback.metadata().is_ok_and(|meta| meta.len() > 256)
-        };
-        if ogg_ready {
-            Some(audio_playback.to_string_lossy().into_owned())
-        } else {
-            let mp3 = cache_dir.join(format!("{media_hash:016x}-playback-v2.mp3"));
-            let mp3_ready = if mp3.metadata().is_ok_and(|meta| meta.len() > 256) {
-                true
-            } else {
-                let _ = std::fs::remove_file(&mp3);
-                media_command(&ffmpeg)
-                    .args(["-hide_banner", "-loglevel", "error", "-i"])
-                    .arg(path)
-                    .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "2", "-ar", "48000", "-c:a", "libmp3lame", "-q:a", "3", "-y"])
-                    .arg(&mp3)
-                    .status()
-                    .is_ok_and(|status| status.success())
-                    && mp3.metadata().is_ok_and(|meta| meta.len() > 256)
-            };
-            mp3_ready.then(|| mp3.to_string_lossy().into_owned())
-        }
-    } else { None };
+    report(0.30, "Creating preview", None);
     let thumbnail_path = if kind == "audio" {
         None
     } else {
@@ -1025,6 +1011,62 @@ fn inspect_media(path: &str) -> Result<Value, String> {
         };
         generated.then(|| thumbnail.to_string_lossy().into_owned())
     };
+    report(0.38, "Preview ready", thumbnail_path.as_deref());
+    // Raylib streams cached audio proxies so MP4/MOV audio never needs to be
+    // decoded by FFmpeg during playback. OGG is preferred; MP3 is the fallback
+    // for bundled FFmpeg builds that omit libvorbis.
+    let audio_playback = cache_dir.join(format!("{media_hash:016x}-playback-v2.ogg"));
+    let audio_playback_path = if has_audio {
+        let ogg_ready = if audio_playback.metadata().is_ok_and(|meta| meta.len() > 256) {
+            true
+        } else {
+            let _ = std::fs::remove_file(&audio_playback);
+            let mut command = media_command(&ffmpeg);
+            command.args(["-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-nostats", "-i"])
+                .arg(path)
+                .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "2", "-ar", "48000", "-c:a", "libvorbis", "-q:a", "4", "-y"])
+                .arg(&audio_playback);
+            run_ffmpeg_with_progress(command, duration, &mut |fraction| report(0.38 + fraction * 0.50, "Preparing audio", None))
+                && audio_playback.metadata().is_ok_and(|meta| meta.len() > 256)
+        };
+        if ogg_ready {
+            Some(audio_playback.to_string_lossy().into_owned())
+        } else {
+            let mp3 = cache_dir.join(format!("{media_hash:016x}-playback-v2.mp3"));
+            let mp3_ready = if mp3.metadata().is_ok_and(|meta| meta.len() > 256) {
+                true
+            } else {
+                let _ = std::fs::remove_file(&mp3);
+                let mut command = media_command(&ffmpeg);
+                command.args(["-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-nostats", "-i"])
+                    .arg(path)
+                    .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "2", "-ar", "48000", "-c:a", "libmp3lame", "-q:a", "3", "-y"])
+                    .arg(&mp3);
+                run_ffmpeg_with_progress(command, duration, &mut |fraction| report(0.38 + fraction * 0.50, "Preparing audio", None))
+                    && mp3.metadata().is_ok_and(|meta| meta.len() > 256)
+            };
+            mp3_ready.then(|| mp3.to_string_lossy().into_owned())
+        }
+    } else { None };
+    report(0.88, "Drawing waveform", None);
+    // The cached audio proxy is tiny next to a multi-GB video, so reading it
+    // avoids a second full pass over the original file.
+    let wave_source: std::path::PathBuf = audio_playback_path.as_ref().map(std::path::PathBuf::from).unwrap_or_else(|| path.to_path_buf());
+    let waveform_path = if has_audio {
+        let generated = if waveform.is_file() {
+            true
+        } else {
+            media_command(&ffmpeg)
+                .args(["-v", "error", "-i"])
+                .arg(&wave_source)
+                .args(["-filter_complex", "showwavespic=s=1024x128:colors=white:scale=sqrt:draw=full:filter=peak", "-frames:v", "1", "-y"])
+                .arg(&waveform)
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        generated.then(|| waveform.to_string_lossy().into_owned())
+    } else { None };
+    report(0.98, "Finishing", None);
     Ok(json!({
         "path": path.to_string_lossy(), "name": name, "duration": duration,
         "kind": kind, "hasAudio": has_audio,

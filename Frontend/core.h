@@ -61,7 +61,7 @@ enum {
     I_PLAYHEAD_CUT,
     K_APP_LOGO = 99,
     K_THUMB = 100, K_KNOB, K_WHEEL, K_SWITCH, K_SLIDER, K_ROTRULER, K_RULER, K_PREVIEW,
-    K_CLIP, K_SCROLLBAR, K_PILL, K_FILTER, K_CHIP, K_GLOW, K_SPLIT, K_ROT_ICON, K_VSLIDER
+    K_CLIP, K_SCROLLBAR, K_PILL, K_FILTER, K_CHIP, K_GLOW, K_SPLIT, K_ROT_ICON, K_VSLIDER, K_IMPORT
 };
 
 typedef struct { int kind; Clay_Color a, b, c; float v, f; int i; } Cust;
@@ -301,6 +301,8 @@ static Rectangle gTextBoxDragRect;
 static bool gTextBoxMoving;
 static Vector2 gTextBoxMoveOffset;
 static bool gTextBoxMoveChanged;
+/* Smart-guide lines shown while a text box is dragged (screen-space; <0 = none). */
+static float gTextSnapGuideX = -1.f, gTextSnapGuideY = -1.f;
 static Rectangle gTextBoxScreenRect;
 static bool gTextBoxScreenRectValid;
 static bool gTextAutoUpdatePending;
@@ -431,6 +433,48 @@ typedef struct {
 static ImportedMedia gImported[MAX_IMPORTED_MEDIA];
 static int gImportedCount;
 static int gMediaSelected = -1;
+
+/* Imports that are still being prepared by the backend. Each one is drawn as a
+   "ghost" tile at the end of the media grid until the real asset replaces it. */
+#define MAX_IMPORT_JOBS 8
+typedef struct {
+    uint64_t id;                  /* backend request id */
+    char name[260], path[1024], stage[48];
+    float progress;               /* newest backend value, 0..1 (only ever increases) */
+    Texture2D thumbnail;          /* arrives early so the ghost can show a preview */
+    bool failed;
+    double failedAt;
+} ImportJob;
+static ImportJob gImportJobs[MAX_IMPORT_JOBS];
+static int gImportJobCount;
+
+static int PlutoImportJobFind(uint64_t id) {
+    for (int i = 0; i < gImportJobCount; i++) if (gImportJobs[i].id == id) return i;
+    return -1;
+}
+static bool PlutoImportJobBusyWithPath(const char *path) {
+    for (int i = 0; i < gImportJobCount; i++)
+        if (!gImportJobs[i].failed && strcmp(gImportJobs[i].path, path) == 0) return true;
+    return false;
+}
+static void PlutoImportJobRemoveAt(int index) {
+    if (index < 0 || index >= gImportJobCount) return;
+    if (gImportJobs[index].thumbnail.id) UnloadTexture(gImportJobs[index].thumbnail);
+    for (int i = index; i + 1 < gImportJobCount; i++) gImportJobs[i] = gImportJobs[i + 1];
+    memset(&gImportJobs[--gImportJobCount], 0, sizeof(ImportJob));
+}
+static bool PlutoImportJobAdd(uint64_t id, const char *path) {
+    if (!id || gImportJobCount >= MAX_IMPORT_JOBS) return false;
+    ImportJob *job = &gImportJobs[gImportJobCount++];
+    memset(job, 0, sizeof(*job));
+    job->id = id;
+    snprintf(job->path, sizeof(job->path), "%s", path);
+    const char *base = path;
+    for (const char *p = path; *p; p++) if (*p == '\\' || *p == '/') base = p + 1;
+    snprintf(job->name, sizeof(job->name), "%s", base);
+    snprintf(job->stage, sizeof(job->stage), "Starting");
+    return true;
+}
 static char gBackendMessage[256];
 
 #define MAX_TIMELINE_CLIPS 256

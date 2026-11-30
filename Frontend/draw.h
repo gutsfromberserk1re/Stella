@@ -662,6 +662,71 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         }
     } break;
 
+    case K_IMPORT: {
+        /* Ghost media tile: dimmed preview + iOS-style progress ring + name. */
+        int jobIndex = cu->i;
+        ImportJob *job = jobIndex >= 0 && jobIndex < gImportJobCount ? &gImportJobs[jobIndex] : NULL;
+        bool failed = cu->f > .5f;
+        float progress = fmaxf(0.f, fminf(1.f, cu->v));
+        double now = GetTime();
+        const Color accent = {120, 170, 255, 255};
+
+        if (job && job->thumbnail.id) {
+            DrawTexturePro(job->thumbnail, (Rectangle){0, 0, (float)job->thumbnail.width, (float)job->thumbnail.height}, r,
+                           (Vector2){0, 0}, 0.f, WHITE);
+            FillRR(r, 10, (Color){12, 13, 17, 170});     /* visible, but clearly not usable yet */
+        } else {
+            GradRR(r, 10, (Color){40, 42, 49, 255}, (Color){27, 28, 33, 255});
+            /* Soft shimmer sweeping left to right while the preview is still being made. */
+            float sweep = fmodf((float)now * .6f, 1.7f) - .35f;
+            float bw = r.width * .34f, bx = r.x + sweep * r.width;
+            float x0 = fmaxf(bx, r.x + 3.f), x1 = fminf(bx + bw, r.x + r.width - 3.f);
+            if (x1 - x0 > 2.f) {
+                float mid = bx + bw * .5f;
+                Color clear = (Color){255, 255, 255, 0}, glow = (Color){255, 255, 255, 16};
+                if (mid > x0) DrawRectangleGradientH((int)x0, (int)(r.y + 3.f), (int)(fminf(mid, x1) - x0), (int)(r.height - 6.f), clear, glow);
+                if (mid < x1) DrawRectangleGradientH((int)fmaxf(mid, x0), (int)(r.y + 3.f), (int)(x1 - fmaxf(mid, x0)), (int)(r.height - 6.f), glow, clear);
+            }
+        }
+        StrokeRR(r, 10, 1, failed ? (Color){190, 96, 96, 200} : (Color){255, 255, 255, 38});
+
+        float rad = fmaxf(8.f, fminf(14.f, r.height * .17f));
+        Vector2 c = {r.x + r.width * .5f, r.y + r.height * .36f};
+        Ring(c, rad, 2.6f, (Color){255, 255, 255, 52});
+        if (failed) {
+            const char *bang = "!";
+            TxtAt(1, bang, c.x - TxtW(1, bang, 13.f) * .5f, c.y - 8.f, 13.f, (Color){226, 128, 128, 255});
+        } else if (progress < .02f) {
+            float a = (float)fmod(now * 380.0, 360.0);          /* indeterminate until the first real value */
+            DrawRing(c, rad - 1.3f, rad + 1.3f, a, a + 80.f, 24, accent);
+        } else {
+            float sweep = 360.f * progress;
+            DrawRing(c, rad - 1.3f, rad + 1.3f, -90.f, -90.f + sweep, 64, accent);
+            float endA = (-90.f + sweep) * DEG2RAD;
+            DrawCircleV((Vector2){c.x + cosf(endA) * rad, c.y + sinf(endA) * rad}, 1.3f, accent);
+            DrawCircleV((Vector2){c.x, c.y - rad}, 1.3f, accent);
+        }
+
+        char line[96];
+        if (failed) snprintf(line, sizeof(line), "Import failed");
+        else snprintf(line, sizeof(line), "Importing %d%%", (int)(progress * 100.f + .5f));
+        float ty = c.y + rad + 3.f;
+        TxtAt(1, line, r.x + (r.width - TxtW(1, line, 9.5f)) * .5f, ty, 9.5f,
+              failed ? (Color){226, 150, 150, 255} : (Color){235, 237, 242, 255});
+
+        /* File name, trimmed on a character boundary so it always fits the tile. */
+        char label[260];
+        snprintf(label, sizeof(label), "%s", job ? job->name : "");
+        float maxW = r.width - 12.f;
+        while (TxtW(0, label, 9.5f) > maxW && strlen(label) > 4) {
+            size_t n = strlen(label) - 1;
+            while (n > 0 && ((unsigned char)label[n] & 0xC0) == 0x80) n--;   /* skip UTF-8 continuation bytes */
+            label[n] = 0;
+            if (n >= 3 && TxtW(0, label, 9.5f) <= maxW - TxtW(0, "...", 9.5f)) { strcat(label, "..."); break; }
+        }
+        TxtAt(0, label, r.x + (r.width - TxtW(0, label, 9.5f)) * .5f, ty + 10.5f, 9.5f, (Color){160, 163, 172, 255});
+    } break;
+
     case K_KNOB: {
         Vector2 c = {r.x + r.width / 2, r.y + r.height / 2};
         float scale = cu->b.r;
@@ -839,15 +904,28 @@ static void DrawCustom(Cust *cu, Rectangle r) {
             Rectangle textBox = gTextBoxDragging ? gTextBoxDragRect : gTextBoxScreenRect;
             bool showTextBox = gTextBoxDragging || (gTextTitleSelected && gTextBoxScreenRectValid);
             if (showTextBox && textBox.width > 1.f && textBox.height > 1.f) {
-                DrawRectangleRec(textBox, (Color){104, 157, 255, 18});
-                DrawRectangleLinesEx(textBox, 1.5f, (Color){151, 187, 255, 235});
-                Vector2 corners[4] = {
-                    {textBox.x, textBox.y}, {textBox.x + textBox.width, textBox.y},
-                    {textBox.x, textBox.y + textBox.height},
-                    {textBox.x + textBox.width, textBox.y + textBox.height}
-                };
-                for (int i = 0; i < 4; i++) DrawCircleV(corners[i], 3.5f, (Color){224, 235, 255, 255});
+                /* Never paint outside the preview frame (a box hanging off the
+                   frame used to spill over the neighbouring panels). */
+                Rectangle limit = {r.x - 4.f, r.y - 4.f, r.width + 8.f, r.height + 8.f};
+                Rectangle vis = GetCollisionRec(textBox, limit);
+                if (vis.width > 1.f && vis.height > 1.f) {
+                    DrawRectangleRec(vis, (Color){104, 157, 255, 18});
+                    DrawRectangleLinesEx(vis, 1.5f, (Color){151, 187, 255, 235});
+                    Vector2 corners[4] = {
+                        {textBox.x, textBox.y}, {textBox.x + textBox.width, textBox.y},
+                        {textBox.x, textBox.y + textBox.height},
+                        {textBox.x + textBox.width, textBox.y + textBox.height}
+                    };
+                    for (int i = 0; i < 4; i++)
+                        if (CheckCollisionPointRec(corners[i], limit))
+                            DrawCircleV(corners[i], 3.5f, (Color){224, 235, 255, 255});
+                }
                 if (gTextInputFocused && gTextTitleSelected) PlutoDrawTextCaret();
+            }
+            if (gTextBoxMoving) {
+                Color guide = (Color){255, 214, 102, 230};
+                if (gTextSnapGuideX >= 0.f) DrawLineEx((Vector2){gTextSnapGuideX, r.y}, (Vector2){gTextSnapGuideX, r.y + r.height}, 1.f, guide);
+                if (gTextSnapGuideY >= 0.f) DrawLineEx((Vector2){r.x, gTextSnapGuideY}, (Vector2){r.x + r.width, gTextSnapGuideY}, 1.f, guide);
             }
         }
         DrawRectangleLinesEx(r, 1.5f, WHITE);

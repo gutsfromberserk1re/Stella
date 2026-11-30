@@ -34,7 +34,9 @@ static void MediaView(void) {
     if (columns > 3) columns = 3;
     float tileWidth = fmaxf(72.f, fminf(desiredTileWidth,
         (mediaBox.width - 18.f - 9.f * (columns - 1)) / columns));
-    int mediaCount = gImportedCount;
+    for (int j = gImportJobCount - 1; j >= 0; j--)
+        if (gImportJobs[j].failed && GetTime() - gImportJobs[j].failedAt > 8.0) PlutoImportJobRemoveAt(j);
+    int mediaCount = gImportedCount + gImportJobCount;
     int rows = (mediaCount + columns - 1) / columns;
     CLAY(CLAY_ID("LibContent"), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 9, .padding = {0, 0, 0, 12}}}) {
         Clay_ElementId sid = CLAY_ID("Search");
@@ -49,6 +51,26 @@ static void MediaView(void) {
                 for (int col = 0; col < columns; col++) {
                     int i = row * columns + col;
                     if (i >= mediaCount) break;
+                    if (i >= gImportedCount) {
+                        /* Ghost tile for a file that is still being prepared. */
+                        int jobIndex = i - gImportedCount;
+                        ImportJob *job = &gImportJobs[jobIndex];
+                        Clay_ElementId gid = CLAY_IDI("ImportGhost", jobIndex);
+                        Bs gb = Interact(gid);
+                        if (job->failed && gb.clicked) job->failedAt = -1e9;   /* dismiss on the next frame */
+                        if (Clay_PointerOver(gid)) {
+                            Clay_BoundingBox gbx = Clay_GetElementData(gid).boundingBox;
+                            snprintf(gMediaHoverName, sizeof(gMediaHoverName), "%s  -  %s", job->name, job->stage);
+                            gMediaHoverRect = (Rectangle){gbx.x, gbx.y, gbx.width, gbx.height};
+                        }
+                        float shown = Anim(gid.id + 5u, job->progress, 9.f);
+                        CLAY(CLAY_IDI("Media", i), {.layout = {COLM, .sizing = {FIX(tileWidth), FIT}, .childGap = 6}}) {
+                            CLAY(gid, {.layout = {.sizing = {GROW, FIX(tileWidth * 9.f / 16.f)}},
+                                       .custom = {.customData = NC(K_IMPORT, C_CARD, C_CARD, C_CARD,
+                                                                   shown, job->failed ? 1.f : 0.f, jobIndex)}}) {}
+                        }
+                        continue;
+                    }
                     ImportedMedia *m = &gImported[i];
                     const char *name = m->name;
                     bool mediaMissing = !m->path[0] || !FileExists(m->path);
