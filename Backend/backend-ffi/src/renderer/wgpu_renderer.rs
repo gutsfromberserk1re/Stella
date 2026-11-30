@@ -27,6 +27,9 @@ fn wgl_debug_log(message: &str) {
     eprintln!("{message}");
 }
 
+// Mapped readbacks submitted but not yet delivered; tells the poller thread when to keep polling.
+static PENDING_READBACKS: AtomicUsize = AtomicUsize::new(0);
+
 static SHARED_GL_FALLBACK_REPORTED: AtomicBool = AtomicBool::new(false);
 
 pub fn report_shared_gl_fallback(message: &str) {
@@ -122,6 +125,8 @@ struct RendererState {
     uniform_stride: usize,
     uniform_scratch: Vec<u8>,
     tick: u64,
+    // Wakes the readback poller thread after a frame that needs a mapped readback is submitted.
+    poll_wake: mpsc::Sender<()>,
 }
 
 fn create_uniform_buffer(device: &wgpu::Device, stride: usize, capacity: usize) -> wgpu::Buffer {
@@ -363,15 +368,27 @@ fn init_state() -> Result<RendererState, String> {
         let queue = Arc::new(queue);
 
         // Native wgpu backends require Device::poll to drive map_async callbacks.
-        // Keep that work off the preview workers and never use Maintain::Wait in
-        // the interactive renderer. A 1ms cadence keeps mapped frames moving
-        // without spinning a core at 100% CPU.
+        // Maintain::Wait is never used (it would block queue submission on the GPU).
+        // The poller sleeps until a frame is submitted, then polls at a fine cadence
+        // only while GPU work is still pending, so mapped frames are delivered within
+        // a fraction of a millisecond of completing and an idle preview costs no CPU.
         let poll_device = Arc::clone(&device);
+        let (poll_wake, wake_rx) = mpsc::channel::<()>();
         thread::Builder::new()
             .name("stella-wgpu-readback-poller".into())
             .spawn(move || loop {
+                // The timeout is a safety net in case a wake-up is ever missed.
+                if let Err(mpsc::RecvTimeoutError::Disconnected) = wake_rx.recv_timeout(Duration::from_millis(8)) {
+                    break;
+                }
+                while wake_rx.try_recv().is_ok() {}
+                // Poll while mapped readbacks are outstanding; bounded so a stuck frame cannot spin forever.
                 poll_device.poll(wgpu::Maintain::Poll);
-                thread::sleep(Duration::from_millis(1));
+                for _ in 0..5000 {
+                    if PENDING_READBACKS.load(Ordering::Acquire) == 0 { break; }
+                    thread::sleep(Duration::from_micros(200));
+                    poll_device.poll(wgpu::Maintain::Poll);
+                }
             })
             .map_err(|e| format!("could not start WGPU readback poller: {e}"))?;
 
@@ -459,6 +476,7 @@ fn init_state() -> Result<RendererState, String> {
             texture_pool: Vec::new(),
             target: None,
             shared_gl_context,
+            poll_wake,
             shared_gl_targets: (0..3).map(|_| SharedGlTargetSlot {
                 width: 0, height: 0, texture: None, view: None, gl_name: 0,
                 token: 0, in_use: false, ready_fence: 0,
@@ -569,9 +587,10 @@ impl GpuPreviewRenderer {
             let view = texture.create_view(&Default::default());
             let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
             let padded_row = (tw * 4 + align - 1) & !(align - 1);
-            let readbacks = (0..3).map(|slot| ReadbackSlot {
+            // Four slots (instead of three) absorb a late frame without "all slots busy" drops.
+            let readbacks = (0..4).map(|slot| ReadbackSlot {
                 buffer: Arc::new(r.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(if slot == 0 { "Stella preview readback slot 0" } else if slot == 1 { "Stella preview readback slot 1" } else { "Stella preview readback slot 2" }),
+                    label: Some(match slot { 0 => "Stella preview readback slot 0", 1 => "Stella preview readback slot 1", 2 => "Stella preview readback slot 2", _ => "Stella preview readback slot 3" }),
                     size: padded_row as u64 * th as u64,
                     usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                     mapped_at_creation: false,
@@ -647,7 +666,7 @@ impl GpuPreviewRenderer {
         let target = r.target.as_ref().expect("persistent target initialized");
         let slot_index = target.readbacks.iter().position(|slot| {
             slot.busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
-        }).ok_or_else(|| "All three WGPU preview readback slots are busy".to_owned())?;
+        }).ok_or_else(|| "All WGPU preview readback slots are busy".to_owned())?;
         let readback = Arc::clone(&target.readbacks[slot_index].buffer);
         let slot_busy = Arc::clone(&target.readbacks[slot_index].busy);
         let padded_row = target.padded_row;
@@ -684,7 +703,9 @@ impl GpuPreviewRenderer {
         let row_bytes = tw as usize * 4;
         let padded_row_usize = padded_row as usize;
         let total = row_bytes * th as usize;
+        PENDING_READBACKS.fetch_add(1, Ordering::AcqRel);
         readback.slice(..).map_async(wgpu::MapMode::Read, move |map_result| {
+            PENDING_READBACKS.fetch_sub(1, Ordering::AcqRel);
             let result = match map_result {
                 Ok(()) => {
                     let mapped = callback_buffer.slice(..).get_mapped_range();
@@ -707,6 +728,9 @@ impl GpuPreviewRenderer {
             slot_busy.store(false, Ordering::Release);
             let _ = tx.send(result);
         });
+        // Wake the poller only now: map_async is registered, so the callback fires as soon as
+        // the GPU finishes this frame.
+        let _ = r.poll_wake.send(());
         // The renderer lock is deliberately released here. Other preview tasks
         // may submit work and use the other readback slots while this one maps.
         drop(guard);
