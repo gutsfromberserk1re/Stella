@@ -740,7 +740,11 @@ int main(void) {
     /* Prevent Windows bitmap-scaling the UI on scaled displays. */
     SetProcessDPIAware();
 #endif
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_UNDECORATED | FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT | FLAG_WINDOW_HIGHDPI);
+    /* MSAA stays on by default for smoother UI edges. Set STELLA_NO_MSAA=1 to test whether the
+       multisampled pixel format is what stops WGPU/OpenGL zero-copy preview sharing. */
+    unsigned int windowFlags = FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_UNDECORATED | FLAG_VSYNC_HINT | FLAG_WINDOW_HIGHDPI;
+    if (!getenv("STELLA_NO_MSAA")) windowFlags |= FLAG_MSAA_4X_HINT;
+    SetConfigFlags(windowFlags);
     InitWindow(1600, 967, "Stella");   /* borderless custom title bar; 967 px tall => Transform fits */
     SetExitKey(KEY_NULL);              /* Escape closes drawers, not the app */
     InitAudioDevice();
