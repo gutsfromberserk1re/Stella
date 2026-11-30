@@ -525,6 +525,23 @@ static float TimelineMagneticStart(float start, float duration, int targetTrack,
         order[insert] = i;
         count++;
     }
+    if (count == 0 && targetTrack < TIMELINE_MAX_VIDEO_TRACKS &&
+        (movingIndex < 0 || !gTimelineClips[movingIndex].isTitle)) {
+        /* Mirrors Rust: nothing else is in the shared video sequence, so the
+           dragged unit is its head and snaps to 0:00 on V1 and on every higher
+           layer. Group members keep their offsets relative to the earliest one. */
+        if (movingIndex < 0) return 0.f;
+        float head = gTimelineClips[movingIndex].start;
+        if (excludeGroup && *excludeGroup) {
+            for (int i = 0; i < gTimelineClipCount; i++) {
+                const TimelineClipUi *c = &gTimelineClips[i];
+                if (c->groupId[0] && strcmp(c->groupId, excludeGroup) == 0 &&
+                    c->track < TIMELINE_MAX_VIDEO_TRACKS && !c->isTitle && c->start < head)
+                    head = c->start;
+            }
+        }
+        return fmaxf(0.f, gTimelineClips[movingIndex].start - head);
+    }
     if (count == 0 || start <= gTimelineClips[order[0]].start + .0001f)
         return fmaxf(0.f, start);
 

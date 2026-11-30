@@ -442,6 +442,8 @@ typedef struct {
     char name[260], path[1024], stage[48];
     float progress;               /* newest backend value, 0..1 (only ever increases) */
     Texture2D thumbnail;          /* arrives early so the ghost can show a preview */
+    float duration;               /* seconds, sent with the first progress event */
+    bool hasDuration;
     bool failed;
     double failedAt;
 } ImportJob;

@@ -1356,6 +1356,25 @@ static void PlutoPollBackend(void) {
                 else if (strcmp(state, "complete") == 0) snprintf(gBackendMessage, sizeof(gBackendMessage), "%s model ready", index == 0 ? "Performance" : index == 1 ? "Balanced" : "Quality");
                 else if (strcmp(state, "cancelled") == 0) snprintf(gBackendMessage, sizeof(gBackendMessage), "Model download cancelled");
             }
+        } else if (strstr(event, "\"command\":\"import_progress\"")) {
+            double requestId = 0.0, progress = 0.0, duration = 0.0;
+            if (PlutoJsonNumber(event, "requestId", &requestId)) {
+                int j = PlutoImportJobFind((uint64_t)requestId);
+                if (j >= 0) {
+                    ImportJob *job = &gImportJobs[j];
+                    if (PlutoJsonNumber(event, "progress", &progress) && (float)progress > job->progress)
+                        job->progress = fminf(1.f, (float)progress);
+                    PlutoJsonString(event, "stage", job->stage, sizeof(job->stage));
+                    if (PlutoJsonNumber(event, "duration", &duration) && duration > 0.0) {
+                        job->duration = (float)duration; job->hasDuration = true;
+                    }
+                    char thumbPath[1024];
+                    if (!job->thumbnail.id && PlutoJsonString(event, "thumbnailPath", thumbPath, sizeof(thumbPath))) {
+                        job->thumbnail = LoadTexture(thumbPath);
+                        if (job->thumbnail.id) SetTextureFilter(job->thumbnail, TEXTURE_FILTER_BILINEAR);
+                    }
+                }
+            }
         } else if (strstr(event, "\"command\":\"transcription\"")) {
             char state[32] = {0}, detail[256] = {0}, sourceId[64] = {0};
             double requestId = 0.0, progress = 0.0;
@@ -1549,6 +1568,10 @@ static void PlutoPollBackend(void) {
             }
         } else if (strstr(event, "\"ok\":true")) {
             char path[1024], name[260], kind[16]; double duration = 0.0;
+            if (strstr(event, "\"command\":\"inspect_media\"")) {
+                double doneId = 0.0;     /* the real asset replaces its ghost tile this same frame */
+                if (PlutoJsonNumber(event, "requestId", &doneId)) PlutoImportJobRemoveAt(PlutoImportJobFind((uint64_t)doneId));
+            }
             if (PlutoJsonString(event, "path", path, sizeof(path)) &&
                 PlutoJsonString(event, "name", name, sizeof(name)) &&
                 PlutoJsonString(event, "kind", kind, sizeof(kind)) &&
@@ -1594,6 +1617,14 @@ static void PlutoPollBackend(void) {
             }
         } else {
             PlutoJsonString(event, "error", gBackendMessage, sizeof(gBackendMessage));
+            if (strstr(event, "\"command\":\"inspect_media\"")) {
+                double failedId = 0.0;
+                int j = PlutoJsonNumber(event, "requestId", &failedId) ? PlutoImportJobFind((uint64_t)failedId) : -1;
+                if (j >= 0) {
+                    gImportJobs[j].failed = true; gImportJobs[j].failedAt = GetTime();
+                    snprintf(gImportJobs[j].stage, sizeof(gImportJobs[j].stage), "Failed");
+                }
+            }
 #ifdef _WIN32
             if (strstr(event, "\"command\":\"inspect_media\"")) gPendingRelinkClipId[0] = 0;
 #endif
@@ -1933,7 +1964,13 @@ static void PlutoRequestMediaImport(void) {
             request[n++] = (char)*p;
         }
         n += (size_t)snprintf(request + n, cap - n, "\"}");
-        if (!gBackend.submit(request)) strcpy(gBackendMessage, "Could not queue media inspection");
+        if (PlutoImportJobBusyWithPath(utf8)) {
+            strcpy(gBackendMessage, "That file is already importing");
+        } else {
+            uint64_t jobId = gBackend.submit(request);
+            if (!jobId) strcpy(gBackendMessage, "Could not queue media inspection");
+            else PlutoImportJobAdd(jobId, utf8);   /* ghost tile appears instantly */
+        }
         free(request);
     }
     free(utf8);

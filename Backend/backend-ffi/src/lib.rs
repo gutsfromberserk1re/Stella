@@ -584,8 +584,9 @@ fn media_worker(tasks: Receiver<(u64, Value)>, events: Sender<String>, proxy_tas
         let result = match command.as_str() {
             "inspect_media" => {
                 let source = request["path"].as_str().unwrap_or_default();
-                let result = inspect_media(source, &mut |progress, stage, thumbnail| {
+                let result = inspect_media(source, &mut |progress, stage, thumbnail, duration| {
                     let mut event = json!({"command": "import_progress", "requestId": id, "progress": progress, "stage": stage});
+                    if let Some(duration) = duration { event["duration"] = json!(duration); }
                     if let Some(thumbnail) = thumbnail { event["thumbnailPath"] = json!(thumbnail); }
                     let _ = events.send(event.to_string());
                 });
@@ -888,8 +889,8 @@ fn run_ffmpeg_with_progress(mut command: std::process::Command, total_seconds: f
     child.wait().is_ok_and(|status| status.success())
 }
 
-/// `report(progress 0..1, stage label, thumbnail path once it exists)`.
-fn inspect_media(path: &str, report: &mut dyn FnMut(f64, &str, Option<&str>)) -> Result<Value, String> {
+/// `report_raw(progress 0..1, stage label, thumbnail path once it exists, duration once known)`.
+fn inspect_media(path: &str, report_raw: &mut dyn FnMut(f64, &str, Option<&str>, Option<f64>)) -> Result<Value, String> {
     use std::{
         path::Path,
     };
@@ -951,6 +952,8 @@ fn inspect_media(path: &str, report: &mut dyn FnMut(f64, &str, Option<&str>)) ->
             .ok_or_else(|| "FFprobe did not report a usable duration".to_owned())?;
     }
 
+    // Every progress event from here on carries the duration so the UI can show it on the placeholder.
+    let mut report = |progress: f64, stage: &str, thumbnail: Option<&str>| report_raw(progress, stage, thumbnail, Some(duration));
     report(0.02, "Reading file", None);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Media");
     let media_hash = media_content_hash(path, &mut |fraction| report(0.02 + fraction * 0.28, "Reading file", None))?;

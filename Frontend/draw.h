@@ -663,56 +663,48 @@ static void DrawCustom(Cust *cu, Rectangle r) {
     } break;
 
     case K_IMPORT: {
-        /* Ghost media tile: dimmed preview + iOS-style progress ring + name. */
+        /* Ghost media tile: black placeholder that fills left -> right as the import
+           progresses, revealing the preview frame as soon as it exists, with the
+           clip duration badge shown in the same spot as on the finished tile. */
         int jobIndex = cu->i;
         ImportJob *job = jobIndex >= 0 && jobIndex < gImportJobCount ? &gImportJobs[jobIndex] : NULL;
         bool failed = cu->f > .5f;
         float progress = fmaxf(0.f, fminf(1.f, cu->v));
-        double now = GetTime();
         const Color accent = {120, 170, 255, 255};
 
-        if (job && job->thumbnail.id) {
-            DrawTexturePro(job->thumbnail, (Rectangle){0, 0, (float)job->thumbnail.width, (float)job->thumbnail.height}, r,
-                           (Vector2){0, 0}, 0.f, WHITE);
-            FillRR(r, 10, (Color){12, 13, 17, 170});     /* visible, but clearly not usable yet */
-        } else {
-            GradRR(r, 10, (Color){40, 42, 49, 255}, (Color){27, 28, 33, 255});
-            /* Soft shimmer sweeping left to right while the preview is still being made. */
-            float sweep = fmodf((float)now * .6f, 1.7f) - .35f;
-            float bw = r.width * .34f, bx = r.x + sweep * r.width;
-            float x0 = fmaxf(bx, r.x + 3.f), x1 = fminf(bx + bw, r.x + r.width - 3.f);
-            if (x1 - x0 > 2.f) {
-                float mid = bx + bw * .5f;
-                Color clear = (Color){255, 255, 255, 0}, glow = (Color){255, 255, 255, 16};
-                if (mid > x0) DrawRectangleGradientH((int)x0, (int)(r.y + 3.f), (int)(fminf(mid, x1) - x0), (int)(r.height - 6.f), clear, glow);
-                if (mid < x1) DrawRectangleGradientH((int)fmaxf(mid, x0), (int)(r.y + 3.f), (int)(x1 - fmaxf(mid, x0)), (int)(r.height - 6.f), glow, clear);
+        FillRR(r, 10, (Color){0, 0, 0, 255});                       /* black placeholder */
+        float fw = floorf(r.width * progress);
+        if (!failed && fw > 1.f) {
+            if (job && job->thumbnail.id) {
+                /* Reveal only the already-loaded fraction of the preview, left to right. */
+                Rectangle src = {0, 0, (float)job->thumbnail.width * progress, (float)job->thumbnail.height};
+                Rectangle dst = {r.x, r.y, fw, r.height};
+                DrawTexturePro(job->thumbnail, src, dst, (Vector2){0, 0}, 0.f, (Color){255, 255, 255, 235});
+            } else {
+                DrawRectangleGradientH((int)r.x, (int)r.y, (int)fw, (int)r.height,
+                                       (Color){22, 23, 28, 255}, (Color){50, 53, 62, 255});
             }
+            /* Soft leading edge so the wipe reads as motion. */
+            float gw = fminf(18.f, fw);
+            DrawRectangleGradientH((int)(r.x + fw - gw), (int)r.y, (int)gw, (int)r.height,
+                                   (Color){accent.r, accent.g, accent.b, 0}, (Color){accent.r, accent.g, accent.b, 70});
+            DrawRectangle((int)(r.x + fw - 1.f), (int)r.y, 2, (int)r.height, (Color){accent.r, accent.g, accent.b, 200});
         }
         StrokeRR(r, 10, 1, failed ? (Color){190, 96, 96, 200} : (Color){255, 255, 255, 38});
 
-        float rad = fmaxf(8.f, fminf(14.f, r.height * .17f));
-        Vector2 c = {r.x + r.width * .5f, r.y + r.height * .36f};
-        Ring(c, rad, 2.6f, (Color){255, 255, 255, 52});
-        if (failed) {
-            const char *bang = "!";
-            TxtAt(1, bang, c.x - TxtW(1, bang, 13.f) * .5f, c.y - 8.f, 13.f, (Color){226, 128, 128, 255});
-        } else if (progress < .02f) {
-            float a = (float)fmod(now * 380.0, 360.0);          /* indeterminate until the first real value */
-            DrawRing(c, rad - 1.3f, rad + 1.3f, a, a + 80.f, 24, accent);
-        } else {
-            float sweep = 360.f * progress;
-            DrawRing(c, rad - 1.3f, rad + 1.3f, -90.f, -90.f + sweep, 64, accent);
-            float endA = (-90.f + sweep) * DEG2RAD;
-            DrawCircleV((Vector2){c.x + cosf(endA) * rad, c.y + sinf(endA) * rad}, 1.3f, accent);
-            DrawCircleV((Vector2){c.x, c.y - rad}, 1.3f, accent);
-        }
-
+        /* Centre: percentage (or failure) with the current stage underneath. */
         char line[96];
         if (failed) snprintf(line, sizeof(line), "Import failed");
-        else snprintf(line, sizeof(line), "Importing %d%%", (int)(progress * 100.f + .5f));
-        float ty = c.y + rad + 3.f;
-        TxtAt(1, line, r.x + (r.width - TxtW(1, line, 9.5f)) * .5f, ty, 9.5f,
-              failed ? (Color){226, 150, 150, 255} : (Color){235, 237, 242, 255});
+        else snprintf(line, sizeof(line), "%d%%", (int)(progress * 100.f + .5f));
+        float lw = TxtW(1, line, 15.f);
+        float cy = r.y + r.height * .5f - 12.f;
+        TxtAt(1, line, r.x + (r.width - lw) * .5f + 1.f, cy + 1.f, 15.f, (Color){0, 0, 0, 160});   /* shadow keeps it legible over the preview */
+        TxtAt(1, line, r.x + (r.width - lw) * .5f, cy, 15.f, failed ? (Color){226, 150, 150, 255} : (Color){240, 242, 247, 255});
+        if (!failed && job && job->stage[0]) {
+            float sw = TxtW(0, job->stage, 10.f);
+            TxtAt(0, job->stage, r.x + (r.width - sw) * .5f + 1.f, cy + 21.f, 10.f, (Color){0, 0, 0, 160});
+            TxtAt(0, job->stage, r.x + (r.width - sw) * .5f, cy + 20.f, 10.f, (Color){190, 194, 204, 255});
+        }
 
         /* File name, trimmed on a character boundary so it always fits the tile. */
         char label[260];
@@ -724,7 +716,18 @@ static void DrawCustom(Cust *cu, Rectangle r) {
             label[n] = 0;
             if (n >= 3 && TxtW(0, label, 9.5f) <= maxW - TxtW(0, "...", 9.5f)) { strcat(label, "..."); break; }
         }
-        TxtAt(0, label, r.x + (r.width - TxtW(0, label, 9.5f)) * .5f, ty + 10.5f, 9.5f, (Color){160, 163, 172, 255});
+        TxtAt(0, label, r.x + 7.f, r.y + 7.f + 1.f, 9.5f, (Color){0, 0, 0, 170});
+        TxtAt(0, label, r.x + 6.f, r.y + 7.f, 9.5f, (Color){200, 203, 212, 255});
+
+        /* Duration badge: identical placement/style to a finished media tile. */
+        if (!failed && job && job->hasDuration) {
+            char dur[24];
+            snprintf(dur, sizeof(dur), "%d:%02d", (int)job->duration / 60, (int)job->duration % 60);
+            float tw = TxtW(1, dur, 12.5f);
+            Rectangle badge = {r.x + 6.f, r.y + r.height - 6.f - 18.f, tw + 10.f, 18.f};
+            FillRR(badge, 5, (Color){0, 0, 0, 150});
+            TxtAt(1, dur, badge.x + 5.f, badge.y + 2.f, 12.5f, (Color){235, 237, 242, 255});
+        }
     } break;
 
     case K_KNOB: {

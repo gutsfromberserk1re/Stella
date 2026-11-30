@@ -391,6 +391,17 @@ impl Timeline {
             if !snapped_to_another_lane || (lane_cut - start).abs() > EPSILON {
                 start = lane_cut;
             }
+        } else if self.magnetic && !moving_is_title && desired_track.is_video() {
+            /* Nothing else lives in the shared video sequence, so this edit unit
+               is its head. Like the primary storyline, it can never leave a gap
+               before it - on V1 *or* any higher layer (V2-V6). The earliest video
+               member goes to 0:00 and the rest of the group keeps its offsets. */
+            let head = members.iter()
+                .filter(|clip| clip.track.is_video() && !clip_is_title(clip))
+                .map(|clip| clip.start)
+                .min_by(|a, b| a.total_cmp(b))
+                .unwrap_or(original.start);
+            start = (original.start - head).max(0.0);
         }
 
         let lanes = original.track.lanes();
@@ -1346,7 +1357,7 @@ mod tests {
     fn ordinary_v6_clips_can_move_across_subtitles_without_snapping_to_them() {
         let mut timeline = Timeline::default();
         timeline.snapping = false;
-        timeline.magnetic = true;
+        timeline.magnetic = false;
         timeline.add_clip(subtitle_clip("subtitle", 4.0, 2.0)).unwrap();
         let mut video = video_clip("v6-video", 0.0, 1.0);
         video.track = TrackId::V6;
@@ -1609,10 +1620,37 @@ mod tests {
     }
 
     #[test]
+    fn lone_clip_moved_to_a_higher_video_layer_is_pinned_to_zero() {
+        let mut timeline = Timeline::default();
+        timeline.snapping = false;
+        timeline.magnetic = true;
+        timeline.clips.push(video_clip("only", 0.0, 4.0));
+        // V1 -> V2 with nothing else in the video sequence: no gap on the left.
+        let moved = timeline.move_clip("only", 14.0, TrackId::V2, 0.0, 0.0).unwrap();
+        assert_eq!(moved.track, TrackId::V2);
+        assert!(moved.start.abs() < 1e-9, "lone clip on V2 must start at 0:00, got {}", moved.start);
+        // Dragging it sideways on V2 must not reopen a gap either.
+        let moved = timeline.move_clip("only", 9.0, TrackId::V2, 0.0, 0.0).unwrap();
+        assert!(moved.start.abs() < 1e-9);
+    }
+
+    #[test]
+    fn upper_layer_clip_still_snaps_to_the_storyline_end_when_dropped_past_it() {
+        let mut timeline = Timeline::default();
+        timeline.snapping = false;
+        timeline.magnetic = true;
+        timeline.clips.push(video_clip("base", 0.0, 4.0));
+        timeline.clips.push(video_clip("mover", 4.0, 2.0));
+        let moved = timeline.move_clip("mover", 9.0, TrackId::V2, 0.0, 0.0).unwrap();
+        assert!((moved.start - 4.0).abs() < 1e-9, "joins the end of the shared sequence, got {}", moved.start);
+    }
+
+    #[test]
     fn move_clip_is_free_when_proximity_snapping_is_disabled() {
         let mut timeline = Timeline::default();
         timeline.clips.push(video_clip("one", 0.0, 2.0));
         timeline.snapping = false;
+        timeline.magnetic = false;
         let moved = timeline.move_clip("one", 5.37, TrackId::V1, 0.0, 0.25).unwrap();
         assert!((moved.start - 5.37).abs() < 1e-9);
     }
@@ -1627,6 +1665,7 @@ mod tests {
         let mut timeline = Timeline::default();
         timeline.clips.push(clip);
         timeline.snapping = false;
+        timeline.magnetic = false;
 
         timeline.move_clip("animated", 7.0, TrackId::V1, 0.0, 0.0).unwrap();
         let moved = timeline.clips.iter().find(|clip| clip.id == "animated").unwrap();
@@ -1651,6 +1690,7 @@ mod tests {
         let mut timeline = Timeline::default();
         timeline.clips.extend([video, audio]);
         timeline.snapping = false;
+        timeline.magnetic = false;
 
         timeline.move_clip("video", 7.0, TrackId::V1, 0.0, 0.0).unwrap();
         let video = timeline.clips.iter().find(|clip| clip.id == "video").unwrap();
