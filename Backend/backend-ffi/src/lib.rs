@@ -1309,7 +1309,8 @@ fn transition_between(left: &Clip, right: &Clip) -> Option<(String, f64)> {
     // legacy named-direction strings while passing the new angle alongside
     // the transition kind to the common preview/export shader.
     if kind == "wipe" || kind == "slide" {
-        let angle = left.extra.pointer("/props/transitionOut/angle")
+        let angle = left.extra.get("props")
+            .and_then(|props| props.pointer("/transitionOut/angle"))
             .and_then(Value::as_f64).filter(|value| value.is_finite()).unwrap_or(0.0)
             .clamp(-180.0, 180.0);
         kind = format!("{kind}@{angle:.3}");
@@ -1355,7 +1356,8 @@ fn merge_json_object(target: &mut Value, source: &Value) {
 }
 
 fn is_adjustment_layer(clip: &Clip) -> bool {
-    clip.extra.pointer("/props/adjustmentLayer/enabled")
+    clip.extra.get("props")
+        .and_then(|props| props.pointer("/adjustmentLayer/enabled"))
         .and_then(Value::as_bool).unwrap_or(false)
 }
 

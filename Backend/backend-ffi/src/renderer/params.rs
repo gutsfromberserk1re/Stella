@@ -10,6 +10,8 @@
 //! consecutive vec4 slots. This matches the WGSL uniform layout exactly.
 use serde_json::Value;
 
+const MASK_MAX_POINTS: usize = 256;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct LayerUniforms {
@@ -40,7 +42,7 @@ pub struct LayerUniforms {
     pub fx11: [f32; 4],  // crt_amount, scan_spacing_px, curvature, tint_hue_degrees
     pub fx12: [f32; 4],  // halation_amount, blur_radius_px, highlight_threshold, warmth
     pub mask0: [f32; 4], // enabled, point_count, reserved, reserved
-    pub mask_points: [[f32; 4]; 16], // normalized polygon vertices (xy)
+    pub mask_points: [[f32; 4]; MASK_MAX_POINTS], // normalized polygon vertices (xy)
 }
 
 fn n(value: &Value, key: &str, fallback: f64) -> f64 {
@@ -127,7 +129,7 @@ impl LayerUniforms {
             fx11: [0.0; 4],
             fx12: [0.0; 4],
             mask0: [0.0; 4],
-            mask_points: [[0.0; 4]; 16],
+            mask_points: [[0.0; 4]; MASK_MAX_POINTS],
         }
     }
 
@@ -525,7 +527,7 @@ impl LayerUniforms {
         let mask_points = mask["points"].as_array();
         if mask["enabled"].as_bool().unwrap_or(false) {
             if let Some(points) = mask_points {
-                let count = points.len().min(16);
+                let count = points.len().min(MASK_MAX_POINTS);
                 if count >= 3 {
                     u.mask0 = [1.0, count as f32, 0.0, 0.0];
                     for (index, point) in points.iter().take(count).enumerate() {
@@ -535,7 +537,7 @@ impl LayerUniforms {
                             u.mask_points[index] = [x as f32, y as f32, 0.0, 0.0];
                         } else {
                             u.mask0 = [0.0; 4];
-                            u.mask_points = [[0.0; 4]; 16];
+                            u.mask_points = [[0.0; 4]; MASK_MAX_POINTS];
                             break;
                         }
                     }
@@ -581,6 +583,22 @@ impl LayerUniforms {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn polygon_mask_accepts_up_to_256_points_and_truncates_safely() {
+        let points: Vec<Value> = (0..300)
+            .map(|index| json!([index as f64 / 300.0, 0.5]))
+            .collect();
+        let props = json!({
+            "mask": { "enabled": true, "points": points }
+        });
+        let uniforms = LayerUniforms::from_props(&props, 0.0);
+
+        assert_eq!(uniforms.mask0[0], 1.0);
+        assert_eq!(uniforms.mask0[1], 256.0);
+        assert!((uniforms.mask_points[255][0] - (255.0 / 300.0)).abs() < 1e-6);
+        assert_eq!(uniforms.mask_points[255][1], 0.5);
+    }
 
     #[test]
     fn identity_uniforms_disable_expensive_shader_stages() {

@@ -471,7 +471,7 @@ static Rectangle gMediaBinTabRects[MAX_MEDIA_BINS + 1];
 static bool gMediaBinsInitialized;
 static bool gMediaContextOpen, gMediaInsertSubmenuOpen;
 static Vector2 gMediaContextPos;
-#define STELLA_MASK_MAX_POINTS 16
+#define STELLA_MASK_MAX_POINTS 256
 static Vector2 gPenPoints[STELLA_MASK_MAX_POINTS];
 static int gPenPointCount;
 static bool gPenPathClosed, gPenMaskEnabled;

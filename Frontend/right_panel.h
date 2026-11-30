@@ -310,13 +310,24 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
         const char *cursor = maskPoints + strlen("\"points\":[");
         double coordinates[STELLA_MASK_MAX_POINTS * 2];
         int coordinateCount = 0;
-        while (cursor < clipEnd && *cursor != ']' && coordinateCount < STELLA_MASK_MAX_POINTS * 2) {
-            char *numberEnd = NULL;
-            double number = strtod(cursor, &numberEnd);
-            if (numberEnd != cursor && numberEnd <= clipEnd && isfinite(number)) {
-                coordinates[coordinateCount++] = number;
-                cursor = numberEnd;
-            } else cursor++;
+        int arrayDepth = 1; /* The outer points array is already open. */
+        while (cursor < clipEnd && arrayDepth > 0 && coordinateCount < STELLA_MASK_MAX_POINTS * 2) {
+            if (*cursor == '[') {
+                arrayDepth++;
+                cursor++;
+            } else if (*cursor == ']') {
+                arrayDepth--;
+                cursor++;
+            } else {
+                char *numberEnd = NULL;
+                double number = strtod(cursor, &numberEnd);
+                if (numberEnd != cursor && numberEnd <= clipEnd && isfinite(number)) {
+                    coordinates[coordinateCount++] = number;
+                    cursor = numberEnd;
+                } else {
+                    cursor++;
+                }
+            }
         }
         if ((coordinateCount % 2) == 0) {
             for (int i = 0; i < coordinateCount / 2; i++) {

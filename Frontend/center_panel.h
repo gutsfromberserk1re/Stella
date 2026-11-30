@@ -219,7 +219,7 @@ static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
             gPenPathClosed = true;
             gPenMaskEnabled = true;
             snprintf(gPenClipId, sizeof(gPenClipId), "%s", gTimelineClips[gTimelineSelected].id);
-            char updates[1800];
+            char updates[12288];
             size_t used = (size_t)snprintf(updates, sizeof(updates), "[{\"path\":\"props.mask.enabled\",\"value\":true},{\"path\":\"props.mask.points\",\"value\":[");
             for (int i = 0; i < gPenPointCount && used < sizeof(updates); i++) {
                 used += (size_t)snprintf(updates + used, sizeof(updates) - used,

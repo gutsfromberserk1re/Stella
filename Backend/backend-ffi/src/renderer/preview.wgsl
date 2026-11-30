@@ -33,7 +33,7 @@ struct Params {
     fx11:  vec4<f32>, // CRT amount, scan spacing px, curvature, tint hue degrees
     fx12:  vec4<f32>, // halation amount, radius px, highlight threshold, warmth
     mask0: vec4<f32>, // enabled, point count, reserved, reserved
-    mask_points: array<vec4<f32>, 16>, // normalized polygon points (xy)
+    mask_points: array<vec4<f32>, 256>, // normalized polygon points (xy)
 };
 
 @group(0) @binding(0) var source_texture: texture_2d<f32>;
@@ -200,16 +200,17 @@ fn blur_highlights(uv: vec2<f32>, radius_px: f32, threshold: f32, ruv: vec2<f32>
 
 fn mask_contains(point: vec2<f32>, count: i32) -> bool {
     var inside = false;
-    var j = max(count - 1, 0);
-    for (var i = 0; i < 16; i = i + 1) {
-        if (i < count) {
-            let pi = u.mask_points[i].xy;
-            let pj = u.mask_points[j].xy;
-            let crosses = ((pi.y > point.y) != (pj.y > point.y))
-                && (point.x < (pj.x - pi.x) * (point.y - pi.y) / (pj.y - pi.y + 0.000001) + pi.x);
-            if (crosses) { inside = !inside; }
-            j = i;
-        }
+    let safe_count = clamp(count, 0, 256);
+    var j = max(safe_count - 1, 0);
+    // Iterate only the vertices this polygon actually uses. This avoids paying
+    // the full 256-vertex cost for the common small-mask case.
+    for (var i = 0; i < safe_count; i = i + 1) {
+        let pi = u.mask_points[i].xy;
+        let pj = u.mask_points[j].xy;
+        let crosses = ((pi.y > point.y) != (pj.y > point.y))
+            && (point.x < (pj.x - pi.x) * (point.y - pi.y) / (pj.y - pi.y + 0.000001) + pi.x);
+        if (crosses) { inside = !inside; }
+        j = i;
     }
     return inside;
 }
