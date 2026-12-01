@@ -45,7 +45,7 @@ static bool MediaInsertSolid(bool white, bool adjustment) {
     snprintf(path, sizeof(path), "%s/%s_%u.png", folder,
              adjustment ? "Adjustment" : white ? "White" : "Black", serial);
     Image image = GenImageColor(192, 108, adjustment ? BLANK : white ? RAYWHITE : BLACK);
-    bool saved = SaveImage(image, path);
+    bool saved = ExportImage(image, path);
     UnloadImage(image);
     if (!saved) return false;
 
@@ -117,7 +117,7 @@ static void MediaView(void) {
             Icon(I_SEARCH, 19, Mix(C_MUTED, C_TEXT, sb.hover * .6f));
             Tx("Search media", 16, C_MUTED, 0);
         }
-        CLAY(CLAY_ID("MediaBinsRow"), {.layout = {.sizing = {GROW, FIX(32)}, .childGap = 6, .clip = {.horizontal = true}}}) {
+        CLAY(CLAY_ID("MediaBinsRow"), {.layout = {.sizing = {GROW, FIX(32)}, .childGap = 6}, .clip = {.horizontal = true}}) {
             Clay_ElementId allId = CLAY_ID("MediaBinAll");
             Bs allButton = Interact(allId);
             Clay_BoundingBox allBox = Clay_GetElementData(allId).boundingBox;
@@ -136,11 +136,12 @@ static void MediaView(void) {
                 gMediaBinTabRects[b + 1] = (Rectangle){box.x, box.y, box.width, box.height};
                 if (bb.clicked) gMediaActiveBin = b;
                 bool isActive = gMediaActiveBin == b;
+                Clay_Color binAccent = (Clay_Color){gMediaBins[b].accent.r, gMediaBins[b].accent.g, gMediaBins[b].accent.b, 255};
                 CLAY(bid, {.layout = {.sizing = {FIT, GROW}, .padding = {10, 9, 0, 0}, .childGap = 5, .childAlignment = AL_C},
                             .backgroundColor = isActive ? RGB(49, 51, 59) : RGB(29, 30, 34),
                             .cornerRadius = CLAY_CORNER_RADIUS(9),
-                            .border = {.color = isActive ? gMediaBins[b].accent : C_CARDB, .width = CLAY_BORDER_OUTSIDE(1)}}) {
-                    CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}, .backgroundColor = (Clay_Color){gMediaBins[b].accent.r, gMediaBins[b].accent.g, gMediaBins[b].accent.b, 255}, .cornerRadius = CLAY_CORNER_RADIUS(3)}}) {}
+                            .border = {.color = isActive ? binAccent : C_CARDB, .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                    CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}}, .backgroundColor = binAccent, .cornerRadius = CLAY_CORNER_RADIUS(3)}) {}
                     Tx(gMediaBins[b].name, 12.5f, isActive ? C_TEXT : C_MUTED, 0);
                 }
             }
