@@ -58,12 +58,10 @@ static void StrokeRR(Rectangle r, float rad, float t, Color c) {
     DrawRectangleRec((Rectangle){r.x + rad, r.y + r.height - t, r.width - 2 * rad, t}, c);
     DrawRectangleRec((Rectangle){r.x, r.y + rad, t, r.height - 2 * rad}, c);
     DrawRectangleRec((Rectangle){r.x + r.width - t, r.y + rad, t, r.height - 2 * rad}, c);
-    /* Quarter arcs only need a few segments per pixel of radius; 48 per corner was ~4x more triangles than visible. */
-    int arcSeg = (int)ceilf(rad * .75f); if (arcSeg < 6) arcSeg = 6; if (arcSeg > 20) arcSeg = 20;
-    DrawRing((Vector2){r.x + rad, r.y + rad},                     rad - t, rad, 180, 270, arcSeg, c);
-    DrawRing((Vector2){r.x + r.width - rad, r.y + rad},           rad - t, rad, 270, 360, arcSeg, c);
-    DrawRing((Vector2){r.x + r.width - rad, r.y + r.height - rad}, rad - t, rad, 0, 90, arcSeg, c);
-    DrawRing((Vector2){r.x + rad, r.y + r.height - rad},          rad - t, rad, 90, 180, arcSeg, c);
+    DrawRing((Vector2){r.x + rad, r.y + rad},                     rad - t, rad, 180, 270, 48, c);
+    DrawRing((Vector2){r.x + r.width - rad, r.y + rad},           rad - t, rad, 270, 360, 48, c);
+    DrawRing((Vector2){r.x + r.width - rad, r.y + r.height - rad}, rad - t, rad, 0, 90, 48, c);
+    DrawRing((Vector2){r.x + rad, r.y + r.height - rad},          rad - t, rad, 90, 180, 48, c);
 }
 static void DottedLine(Vector2 a, Vector2 b, float dash, float gap, float thickness, Color color) {
     Vector2 d = {b.x - a.x, b.y - a.y};

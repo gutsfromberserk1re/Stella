@@ -1094,7 +1094,7 @@ fn parse_srt_cues(source: &str, clip_duration: f64, clip_start: f64) -> Vec<Valu
     let mut cues = Vec::new();
     let mut block: Vec<&str> = Vec::new();
 
-    let mut flush_block = |lines: &[&str], cues: &mut Vec<Value>| {
+    let flush_block = |lines: &[&str], cues: &mut Vec<Value>| {
         if lines.is_empty() { return; }
         // Search for the timestamp instead of assuming a numeric cue index.
         let Some(timing_index) = lines.iter().position(|line| line.contains("-->")) else { return; };
@@ -1370,11 +1370,11 @@ fn effective_props_for_clip(clip: &Clip, all_clips: &[Clip], at: f64) -> Value {
     if !props.is_object() { props = json!({}); }
     if !clip.track.is_video() || is_adjustment_layer(clip) { return props; }
     let mut active: Vec<&Clip> = all_clips.iter().filter(|adjustment| {
-        is_adjustment_layer(adjustment)
-            && adjustment.track.is_video()
+        adjustment.track.is_video()
             && adjustment.track.sort_index() > clip.track.sort_index()
             && at >= adjustment.start
             && at < adjustment.end()
+            && is_adjustment_layer(adjustment)
     }).collect();
     active.sort_by_key(|adjustment| adjustment.track.sort_index());
     for adjustment in active {
@@ -1397,11 +1397,11 @@ fn adjustment_mask_for_clip(clip: &Clip, all_clips: &[Clip], at: f64) -> Value {
         return Value::Null;
     }
     all_clips.iter().filter(|adjustment| {
-        is_adjustment_layer(adjustment)
-            && adjustment.track.is_video()
+        adjustment.track.is_video()
             && adjustment.track.sort_index() > clip.track.sort_index()
             && at >= adjustment.start
             && at < adjustment.end()
+            && is_adjustment_layer(adjustment)
     }).max_by_key(|adjustment| adjustment.track.sort_index())
         .and_then(|adjustment| adjustment.extra.get("props"))
         .and_then(|props| props.get("mask"))
@@ -3441,7 +3441,7 @@ mod tests {
         let inactive = adjustment_mask_for_clip(&base, &[base.clone(), adjustment.clone()], 2.0);
         assert!(inactive.is_null());
 
-        let adjustment_masked_clip = adjustment_mask_for_clip(&adjustment, &[base, adjustment], 1.0);
+        let adjustment_masked_clip = adjustment_mask_for_clip(&adjustment, &[base, adjustment.clone()], 1.0);
         assert!(adjustment_masked_clip.is_null(), "an adjustment layer must not mask itself");
     }
 
