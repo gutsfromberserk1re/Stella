@@ -187,7 +187,9 @@ static TransitionButton gTransitionButtons[64];
 static int gTransitionButtonCount;
 static int   gTimelineSelected = -1, gMediaDragIndex = -1, gClipDragIndex = -1;
 static int   gClipDragTrack;
-static float gClipDragOffset, gClipDragOrigStart, gTimelinePanMouse, gTimelinePanOrig;
+static bool  gClipDragMoved;
+static Vector2 gClipDragPressMouse;
+static float gClipDragOrigStart, gTimelinePanMouse, gTimelinePanOrig;
 static int   gClipTrimIndex = -1, gClipTrimEdge;
 static float gClipTrimOrigStart, gClipTrimOrigEnd, gClipTrimOrigOffset, gClipTrimSourceDuration;
 static float gClipTrimMouseX, gClipTrimPixelsPerSecond;
@@ -476,6 +478,10 @@ static Vector2 gPenPoints[STELLA_MASK_MAX_POINTS];
 static int gPenPointCount;
 static bool gPenPathClosed, gPenMaskEnabled;
 static char gPenClipId[64];
+/* Preview mask gestures: Select drags the whole polygon; Ctrl+Pen drags one node. */
+static bool gPenMaskDragWhole, gPenNodeDragActive, gPenDragChanged;
+static int gPenNodeDragIndex = -1;
+static Vector2 gPenDragLastMouse;
 
 /* Imports that are still being prepared by the backend. Each one is drawn as a
    "ghost" tile at the end of the media grid until the real asset replaces it. */

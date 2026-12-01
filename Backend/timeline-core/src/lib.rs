@@ -314,6 +314,15 @@ impl Timeline {
         if original.track.is_video() != desired_track.is_video() {
             return Err(TimelineError::InvalidRange);
         }
+        /* Selection clicks must never become timeline edits. The frontend now
+           gates drag initiation on pointer movement, and this backend guard is
+           a second line of defence for rounded/no-op move requests. Without it,
+           the empty-storyline magnetic rule could pull a lone overlay to 0:00. */
+        if original.track == desired_track
+            && (desired_start.max(0.0) - original.start).abs() <= 0.0005
+        {
+            return Ok(original);
+        }
         if clip_is_subtitle(&original) {
             let mut moved = original.clone();
             /* The synthetic S lane keeps exact subtitle cue timestamps and
@@ -1643,6 +1652,23 @@ mod tests {
         timeline.clips.push(video_clip("mover", 4.0, 2.0));
         let moved = timeline.move_clip("mover", 9.0, TrackId::V2, 0.0, 0.0).unwrap();
         assert!((moved.start - 4.0).abs() < 1e-9, "joins the end of the shared sequence, got {}", moved.start);
+    }
+
+    #[test]
+    fn a_noop_click_move_does_not_pull_a_lone_adjustment_layer_to_zero() {
+        let mut adjustment = video_clip("adjustment", 8.25, 3.0);
+        adjustment.track = TrackId::V2;
+        adjustment.extra.insert("props".into(), serde_json::json!({
+            "adjustmentLayer": { "enabled": true }
+        }));
+        let mut timeline = Timeline::default();
+        timeline.clips.push(adjustment);
+
+        /* The four-decimal timeline request can be a hair away from the
+           stored timestamp even though the user only selected the clip. */
+        let unchanged = timeline.move_clip("adjustment", 8.25002, TrackId::V2, 0.0, 0.25).unwrap();
+        assert!((unchanged.start - 8.25).abs() < 1e-9);
+        assert_eq!(unchanged.track, TrackId::V2);
     }
 
     #[test]

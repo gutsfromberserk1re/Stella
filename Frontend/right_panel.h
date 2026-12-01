@@ -338,6 +338,11 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
         }
     }
     gPenPathClosed = gPenMaskEnabled && gPenPointCount >= 3;
+    snprintf(gPenClipId, sizeof(gPenClipId), "%s", selectedEffectClipId);
+    gPenMaskDragWhole = false;
+    gPenNodeDragActive = false;
+    gPenNodeDragIndex = -1;
+    gPenDragChanged = false;
 
     gTextTitleSelected = false;
     gTextIsSubtitle = false;

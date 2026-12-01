@@ -147,8 +147,8 @@ static Vector2 IconPoint(float x, float y, float w, float h, float nx, float ny,
 }
 
 /* User-supplied monochrome tool icons; tint at draw time to match the UI theme. */
-static Texture2D gToolIcons[8];
-static const char *gToolIconFiles[8] = {"color-palette.ico", "link.ico", "palm.ico", "selection.ico", "magnet.ico", "library.ico", "Scissors.ico", "Trim.ico"};
+static Texture2D gToolIcons[10];
+static const char *gToolIconFiles[10] = {"color-palette.ico", "link.ico", "palm.ico", "selection.ico", "magnet.ico", "library.ico", "Scissors.ico", "Trim.ico", "distort.ico", "pen.ico"};
 static Texture2D gKnobTexture, gAppLogo;
 
 static void LoadKnobTexture(void) {
@@ -450,7 +450,7 @@ static Texture2D LoadAppLogoIco(const char *path) {
 static bool DrawAssetIcon(int k, Rectangle r, Color tint) {
     int slot = k == I_PALETTE ? 0 : k == I_LINK ? 1 : k == I_HAND ? 2 : k == I_POINTER ? 3 :
                k == I_MAGNET ? 4 : k == I_LIBRARY ? 5 : k == I_BLADE ? 6 :
-               k == I_PLAYHEAD_CUT ? 7 : -1;
+               k == I_PLAYHEAD_CUT ? 7 : k == I_DISTORT ? 8 : k == I_PEN ? 9 : -1;
     if (slot < 0 || gToolIcons[slot].id == 0) return false;
     Texture2D tex = gToolIcons[slot];
     if (k == I_LINK) { r.x += r.width * .08f; r.y += r.height * .08f; r.width *= .84f; r.height *= .84f; }
@@ -461,13 +461,13 @@ static bool DrawAssetIcon(int k, Rectangle r, Color tint) {
 
 static void LoadUiIcons(void) {
     const char *appDir = GetApplicationDirectory();
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 10; i++) {
         const char *path = TextFormat("%sIcons/Tools/%s", appDir, gToolIconFiles[i]);
         if (!FileExists(path)) path = TextFormat("Icons/Tools/%s", gToolIconFiles[i]);
         if (FileExists(path)) {
             gToolIcons[i] = LoadToolIconIco(path);
             if (gToolIcons[i].id) SetTextureFilter(gToolIcons[i], TEXTURE_FILTER_BILINEAR);
-            if (gToolIcons[i].id && (i == 1 || i == 6 || i == 7)) {   /* High-resolution monochrome tool ICOs. */
+            if (gToolIcons[i].id && (i == 1 || i == 6 || i == 7 || i == 8 || i == 9)) {   /* High-resolution monochrome tool ICOs. */
                 GenTextureMipmaps(&gToolIcons[i]);
                 SetTextureFilter(gToolIcons[i], TEXTURE_FILTER_TRILINEAR);
             }
@@ -482,7 +482,7 @@ static void LoadUiIcons(void) {
 }
 
 static void UnloadUiIcons(void) {
-    for (int i = 0; i < 8; i++) if (gToolIcons[i].id) UnloadTexture(gToolIcons[i]);
+    for (int i = 0; i < 10; i++) if (gToolIcons[i].id) UnloadTexture(gToolIcons[i]);
     if (gKnobTexture.id) UnloadTexture(gKnobTexture);
     if (gWheelTex.id) UnloadTexture(gWheelTex);
     if (gPuckTex.id) UnloadTexture(gPuckTex);
@@ -494,7 +494,7 @@ static void DrawIcon(int k, Rectangle r, Color c, float v) {
     /* Keep direct-drawn controls (notably the export aspect-ratio lock) on the
        exact same source artwork as the toolbar. Fall back to vectors if an ICO
        is unavailable, so non-Windows development builds remain usable. */
-    if ((k == I_LINK || k == I_BLADE || k == I_PLAYHEAD_CUT) && DrawAssetIcon(k, r, c)) return;
+    if ((k == I_LINK || k == I_BLADE || k == I_PLAYHEAD_CUT || k == I_DISTORT || k == I_PEN) && DrawAssetIcon(k, r, c)) return;
     float x = r.x, y = r.y, w = r.width, h = r.height;
     float t = fmaxf(1.3f, w / 11.0f);
 #define P(a, b) IconPoint(x, y, w, h, a, b, (k == I_RESET || k == I_ROT) ? v : 0.f)
@@ -531,8 +531,16 @@ static void DrawIcon(int k, Rectangle r, Color c, float v) {
     case I_CROP:    LN(.3, .1, .3, .7); LN(.3, .7, .9, .7); LN(.1, .3, .7, .3); LN(.7, .3, .7, .9); break;
     case I_POS:     LN(.5, .08, .5, .36); LN(.5, .64, .5, .92); LN(.08, .5, .36, .5); LN(.64, .5, .92, .5); DrawCircleV(P(.5, .5), .05f * w, c); break;
     case I_SCALE:   LN(.12, .88, .88, .12); LN(.55, .12, .88, .12); LN(.88, .12, .88, .45); LN(.12, .55, .12, .88); LN(.12, .88, .45, .88); break;
-    case I_RESET:   Arc(P(.5, .5), .34f * w, t, 210, 500, c); LN(.2, .33, .2, .1); LN(.2, .33, .42, .33); break;
-    case I_ROT:     Arc(P(.5, .5), .34f * w, t, 210, 500, c); LN(.2, .33, .2, .1); LN(.2, .33, .42, .33); break;
+    case I_RESET:
+    case I_ROT: {
+                    /* Rotate the complete circular-arrow mark as one unit.
+                       The arrowhead points already use P(...), but the arc is
+                       generated from angles, so its sweep must receive the
+                       same rotation offset or it appears to stay stationary. */
+                    Arc(P(.5, .5), .34f * w, t, 210.f + v, 500.f + v, c);
+                    LN(.2, .33, .2, .1);
+                    LN(.2, .33, .42, .33);
+                } break;
     case I_LINK: {
                     /* Two open, interlocking chain links, drawn with a clean rounded stroke. */
                     CubicStroke(P(.43, .47), P(.50, .37), P(.58, .27), P(.65, .22), t, c);
@@ -1026,14 +1034,24 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         }
         if ((gTimelineTool == 4 || gPenMaskEnabled) && gPenPointCount > 0) {
             Color pen = (Color){255, 116, 170, 245};
+            bool showNodes = gTimelineTool == 4;
+            bool nodeTool = showNodes && gCtrlDown;
             for (int i = 0; i < gPenPointCount; i++) {
                 Vector2 point = {r.x + gPenPoints[i].x * r.width, r.y + gPenPoints[i].y * r.height};
                 if (i > 0) {
                     Vector2 previous = {r.x + gPenPoints[i - 1].x * r.width, r.y + gPenPoints[i - 1].y * r.height};
                     DrawLineEx(previous, point, 2.f, pen);
                 }
-                DrawCircleV(point, 4.f, (Color){18, 19, 23, 230});
-                DrawCircleV(point, 2.5f, pen);
+                if (showNodes) {
+                    if (nodeTool) {
+                        DrawCircleV(point, 7.f, (Color){14, 15, 18, 245});
+                        DrawCircleLines((int)point.x, (int)point.y, 6.f, (Color){242, 244, 250, 245});
+                        DrawCircleV(point, 2.8f, pen);
+                    } else {
+                        DrawCircleV(point, 4.f, (Color){18, 19, 23, 230});
+                        DrawCircleV(point, 2.5f, pen);
+                    }
+                }
             }
             if (gPenPathClosed && gPenPointCount > 2) {
                 Vector2 first = {r.x + gPenPoints[0].x * r.width, r.y + gPenPoints[0].y * r.height};

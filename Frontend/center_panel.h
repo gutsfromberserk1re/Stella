@@ -173,7 +173,74 @@ static void UpdateTextToolBox(Clay_ElementId previewFrameId) {
         }
     }
 }
+static bool PenMaskWritePoints(bool live) {
+    if (gPenPointCount < 3 || gPenPointCount > STELLA_MASK_MAX_POINTS) return false;
+    char properties[8192];
+    size_t used = (size_t)snprintf(properties, sizeof(properties),
+        "[{\"path\":\"props.mask.points\",\"value\":[");
+    if (used >= sizeof(properties)) return false;
+    for (int i = 0; i < gPenPointCount; i++) {
+        int written = snprintf(properties + used, sizeof(properties) - used,
+            "%s[%.6f,%.6f]", i ? "," : "", gPenPoints[i].x, gPenPoints[i].y);
+        if (written < 0 || (size_t)written >= sizeof(properties) - used) return false;
+        used += (size_t)written;
+    }
+    if (used + 3 >= sizeof(properties)) return false;
+    properties[used++] = ']';
+    properties[used++] = '}';
+    properties[used++] = ']';
+    properties[used] = 0;
+    return live ? PlutoTimelineSetPropertiesLiveJson(properties)
+                : PlutoTimelineSetPropertiesJson(properties);
+}
+
+static void PenFinishPreviewDrag(void) {
+    if (gPenDragChanged && gTimelinePropertyEditOpen) PlutoTimelineEndPropertyEdit();
+    gPenMaskDragWhole = false;
+    gPenNodeDragActive = false;
+    gPenNodeDragIndex = -1;
+    gPenDragChanged = false;
+}
+
+static int PenMaskNearestNode(Vector2 mouse, Rectangle frame, float maxDistance) {
+    int nearest = -1;
+    float nearestDistance = maxDistance;
+    for (int i = 0; i < gPenPointCount; i++) {
+        Vector2 point = {frame.x + gPenPoints[i].x * frame.width,
+                         frame.y + gPenPoints[i].y * frame.height};
+        float distance = hypotf(mouse.x - point.x, mouse.y - point.y);
+        if (distance <= nearestDistance) {
+            nearestDistance = distance;
+            nearest = i;
+        }
+    }
+    return nearest;
+}
+
+static bool PenMaskContainsPoint(Vector2 mouse, Rectangle frame) {
+    if (gPenPointCount < 3 || !gPenPathClosed) return false;
+    bool inside = false;
+    for (int i = 0, j = gPenPointCount - 1; i < gPenPointCount; j = i++) {
+        Vector2 a = {frame.x + gPenPoints[j].x * frame.width,
+                     frame.y + gPenPoints[j].y * frame.height};
+        Vector2 b = {frame.x + gPenPoints[i].x * frame.width,
+                     frame.y + gPenPoints[i].y * frame.height};
+        float dx = b.x - a.x, dy = b.y - a.y;
+        float lengthSq = dx * dx + dy * dy;
+        float t = lengthSq > 0.0001f
+            ? PreviewClamp(((mouse.x - a.x) * dx + (mouse.y - a.y) * dy) / lengthSq, 0.f, 1.f)
+            : 0.f;
+        float edgeDistance = hypotf(mouse.x - (a.x + t * dx), mouse.y - (a.y + t * dy));
+        if (edgeDistance <= 8.f) return true;
+        if (((a.y > mouse.y) != (b.y > mouse.y)) &&
+            (mouse.x < (b.x - a.x) * (mouse.y - a.y) / ((b.y - a.y) + 0.000001f) + a.x))
+            inside = !inside;
+    }
+    return inside;
+}
+
 static void PenToolReset(bool disableAppliedMask) {
+    if (gPenMaskDragWhole || gPenNodeDragActive) PenFinishPreviewDrag();
     if (disableAppliedMask && gPenMaskEnabled && gTimelineSelected >= 0 &&
         gTimelineSelected < gTimelineClipCount && gPenClipId[0] &&
         strcmp(gPenClipId, gTimelineClips[gTimelineSelected].id) == 0) {
@@ -189,22 +256,108 @@ static void PenToolReset(bool disableAppliedMask) {
 static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
     Clay_BoundingBox bounds = Clay_GetElementData(previewFrameId).boundingBox;
     Rectangle frame = {bounds.x, bounds.y, bounds.width, bounds.height};
-    if (gTimelineTool != 4 || frame.width < 2.f || frame.height < 2.f) return;
+    if (frame.width < 2.f || frame.height < 2.f) return;
+
     if (gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
         const char *selectedId = gTimelineClips[gTimelineSelected].id;
-        if (gPenClipId[0] && strcmp(gPenClipId, selectedId) != 0) PenToolReset(false);
+        if (gPenClipId[0] && strcmp(gPenClipId, selectedId) != 0) {
+            PenFinishPreviewDrag();
+            PenToolReset(false);
+        }
         if (!gPenClipId[0]) snprintf(gPenClipId, sizeof(gPenClipId), "%s", selectedId);
     }
+
     Vector2 mouse = GetMousePosition();
     bool overFrame = CheckCollisionPointRec(mouse, frame);
+    bool penActive = gTimelineTool == 4;
+    bool temporaryNodeTool = penActive && gCtrlDown;
+    bool validVideoClip = gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount &&
+                          gTimelineClips[gTimelineSelected].track < TIMELINE_MAX_VIDEO_TRACKS;
+
+    if (IsKeyPressed(KEY_ESCAPE) && (penActive || gPenMaskDragWhole || gPenNodeDragActive)) {
+        PenToolReset(true);
+        return;
+    }
+
+    /* Ctrl is a temporary node tool while Pen remains selected. A drag begun
+       on a vertex continues until mouse release or Ctrl is released. */
+    if (gPenNodeDragActive) {
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) || !gCtrlDown || !validVideoClip) {
+            PenFinishPreviewDrag();
+            return;
+        }
+        Vector2 next = {
+            PreviewClamp((mouse.x - frame.x) / frame.width, 0.f, 1.f),
+            PreviewClamp((mouse.y - frame.y) / frame.height, 0.f, 1.f)
+        };
+        Vector2 *point = &gPenPoints[gPenNodeDragIndex];
+        if (fabsf(point->x - next.x) > 0.00001f || fabsf(point->y - next.y) > 0.00001f) {
+            *point = next;
+            if (PenMaskWritePoints(true)) gPenDragChanged = true;
+        }
+        gHand = true;
+        return;
+    }
+
+    /* Select tool moves the closed mask as one object from its fill or edge. */
+    if (gPenMaskDragWhole) {
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) || !validVideoClip) {
+            PenFinishPreviewDrag();
+            return;
+        }
+        float dx = (mouse.x - gPenDragLastMouse.x) / frame.width;
+        float dy = (mouse.y - gPenDragLastMouse.y) / frame.height;
+        float minX = 1.f, minY = 1.f, maxX = 0.f, maxY = 0.f;
+        for (int i = 0; i < gPenPointCount; i++) {
+            minX = fminf(minX, gPenPoints[i].x); maxX = fmaxf(maxX, gPenPoints[i].x);
+            minY = fminf(minY, gPenPoints[i].y); maxY = fmaxf(maxY, gPenPoints[i].y);
+        }
+        dx = PreviewClamp(dx, -minX, 1.f - maxX);
+        dy = PreviewClamp(dy, -minY, 1.f - maxY);
+        if (fabsf(dx) > 0.000001f || fabsf(dy) > 0.000001f) {
+            for (int i = 0; i < gPenPointCount; i++) {
+                gPenPoints[i].x += dx;
+                gPenPoints[i].y += dy;
+            }
+            if (PenMaskWritePoints(true)) gPenDragChanged = true;
+        }
+        gPenDragLastMouse = mouse;
+        gHand = true;
+        return;
+    }
+
+    if (penActive && temporaryNodeTool) {
+        int hoveredNode = overFrame && gPenMaskEnabled && gPenPathClosed
+            ? PenMaskNearestNode(mouse, frame, 12.f) : -1;
+        if (hoveredNode >= 0) gHand = true;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && hoveredNode >= 0 && validVideoClip) {
+            gPenNodeDragActive = true;
+            gPenNodeDragIndex = hoveredNode;
+            gPenDragLastMouse = mouse;
+            gPenDragChanged = false;
+        }
+        return; /* Ctrl+Pen never adds a new vertex. */
+    }
+
+    if (gTimelineTool == 0 && gPenMaskEnabled && gPenPathClosed && overFrame) {
+        bool overMask = PenMaskContainsPoint(mouse, frame);
+        if (overMask) gHand = true;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && overMask && validVideoClip) {
+            gPenMaskDragWhole = true;
+            gPenDragLastMouse = mouse;
+            gPenDragChanged = false;
+            gHand = true;
+        }
+    }
+
+    if (!penActive) return;
     if (overFrame) gCross = true;
-    if (IsKeyPressed(KEY_ESCAPE)) PenToolReset(true);
     if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && overFrame) {
         PenToolReset(true);
         return;
     }
     if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || !overFrame) return;
-    if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount || gTimelineClips[gTimelineSelected].track >= TIMELINE_MAX_VIDEO_TRACKS) {
+    if (!validVideoClip) {
         snprintf(gBackendMessage, sizeof(gBackendMessage), "Select a video clip before drawing a mask");
         return;
     }

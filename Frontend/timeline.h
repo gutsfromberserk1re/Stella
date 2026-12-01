@@ -166,7 +166,7 @@ static void TimelineUpdateAudioTrackVisibility(void) {
 static void TimelineExpandAudioTracksForDrag(void) {
     bool draggingAudio = false;
     int sourceTrack = -1;
-    if (gClipDragIndex >= 0 && gClipDragIndex < gTimelineClipCount &&
+    if (gClipDragIndex >= 0 && gClipDragMoved && gClipDragIndex < gTimelineClipCount &&
         TimelineTrackIsAudio(gClipDragTrack)) {
         draggingAudio = true;
         sourceTrack = gClipDragTrack;
@@ -175,7 +175,7 @@ static void TimelineExpandAudioTracksForDrag(void) {
         draggingAudio = true;
     }
 
-    bool draggingAny = gClipDragIndex >= 0 || gMediaDragIndex >= 0;
+    bool draggingAny = (gClipDragIndex >= 0 && gClipDragMoved) || gMediaDragIndex >= 0;
     if (!draggingAny || (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) &&
                          !IsMouseButtonReleased(MOUSE_BUTTON_LEFT))) {
         gTimelineWasDraggingAudio = false;
@@ -225,7 +225,7 @@ static void TimelineExpandAudioTracksForDrag(void) {
 static void TimelineExpandVideoTracksForDrag(void) {
     bool draggingVideo = false;
     int sourceTrack = -1;
-    if (gClipDragIndex >= 0 && gClipDragIndex < gTimelineClipCount &&
+    if (gClipDragIndex >= 0 && gClipDragMoved && gClipDragIndex < gTimelineClipCount &&
         TimelineTrackIsVideo(gClipDragTrack)) {
         draggingVideo = true;
         sourceTrack = gClipDragTrack;
@@ -234,7 +234,7 @@ static void TimelineExpandVideoTracksForDrag(void) {
         draggingVideo = true;
     }
     bool draggingAny = draggingVideo ||
-        (gClipDragIndex >= 0 && gClipDragIndex < gTimelineClipCount) ||
+        (gClipDragIndex >= 0 && gClipDragMoved && gClipDragIndex < gTimelineClipCount) ||
         (gMediaDragIndex >= 0 && gMediaDragIndex < gImportedCount);
     if (!draggingAny || (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) &&
                          !IsMouseButtonReleased(MOUSE_BUTTON_LEFT))) {
@@ -351,7 +351,8 @@ static int TimelineTrackUnderPointer(void) {
 static int TimelineTrackUnderPointerForDrag(void) {
     /* Outside an active drag this is an ordinary hover query; do not let idle
        pointer movement seed a stale preferred lane for the next drag. */
-    if (gClipDragIndex < 0 && gMediaDragIndex < 0) return TimelineTrackUnderPointer();
+    if ((gClipDragIndex < 0 || !gClipDragMoved) && gMediaDragIndex < 0)
+        return TimelineTrackUnderPointer();
     Vector2 mouse = GetMousePosition();
     Clay_BoundingBox viewport = Clay_GetElementData(CLAY_ID("TrackViewport")).boundingBox;
     if (viewport.width > 0.f && !CheckCollisionPointRec(mouse,
@@ -1029,7 +1030,11 @@ static void TimelineClipLane(int track, float height) {
                     gClipDragTrack = gTimelineClips[i].isSubtitle ? TIMELINE_SUBTITLE_TRACK : track;
                     gTimelineDragTargetTrack = track;
                     gClipDragOrigStart = gTimelineClips[i].start;
-                    gClipDragOffset = GetMousePosition().x - bb.x;
+                    gClipDragPressMouse = pointer;
+                    gClipDragMoved = false;
+                    /* Short clips have a minimum visual width, so their drawn
+                       left edge is not a reliable time origin. Dragging is based
+                       on pointer delta from the clip's actual stored start. */
                     for (int j = 0; j < gTimelineClipCount; j++) {
                         gClipDragSnapshotStart[j] = gTimelineClips[j].start;
                         gClipDragSnapshotTrack[j] = gTimelineClips[j].track;
@@ -1049,59 +1054,67 @@ static void TimelineClipLane(int track, float height) {
                 gTimelineContextOpen = true;
             }
             if (gClipTrimIndex < 0 && gKeyframeDragClip < 0 && gClipDragIndex == i && (gTimelineTool == 0 || gTimelineTool == 1)) {
+                Vector2 dragPointer = GetMousePosition();
+                float dragDx = dragPointer.x - gClipDragPressMouse.x;
+                float dragDy = dragPointer.y - gClipDragPressMouse.y;
+                bool dragThresholdReached = hypotf(dragDx, dragDy) >= 4.f;
                 if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && lane.width > 0.f) {
-                    int hoveredTrack = TimelineTrackUnderPointerForDrag();
-                    bool subtitleClip = gTimelineClips[i].isSubtitle;
-                    int requestedTrack = subtitleClip ? TIMELINE_SUBTITLE_TRACK :
-                        (hoveredTrack >= 0 && TimelineTrackIsVideo(hoveredTrack) == TimelineTrackIsVideo(gClipDragTrack)
-                            ? hoveredTrack : gClipDragTrack);
-                    Clay_BoundingBox targetLane = Clay_GetElementData(CLAY_IDI("TrackLane", requestedTrack)).boundingBox;
-                    float rawStart = fmaxf(0.f, (GetMousePosition().x - targetLane.x - gTimelinePan - gClipDragOffset) / pps);
-                    bool snapEngaged = false;
-                    float start = TimelineSnapStart(rawStart, gTimelineClips[i].duration, requestedTrack, i, gPlayhead, true,
-                                                    gTimelineClips[i].groupId[0] ? gTimelineClips[i].groupId : NULL, &snapEngaged);
-                    if (!subtitleClip) {
-                        float laneCut = TimelineMagneticStart(start, gTimelineClips[i].duration, requestedTrack, i,
-                                                             gTimelineClips[i].groupId[0] ? gTimelineClips[i].groupId : NULL);
-                        /* Match Rust: keep a proximity snap only when it is also
-                           a cut in the destination lane, preserving gapless rows. */
-                        if (!snapEngaged || fabsf(laneCut - start) > .001f) start = laneCut;
-                    }
-                    int targetTrack = subtitleClip ? gTimelineClips[i].track : requestedTrack;
-                    if (TimelineTrackIsAudio(targetTrack) && targetTrack > gTimelinePendingAudioTrack) gTimelinePendingAudioTrack = targetTrack;
-                    int displayTrack = subtitleClip ? TIMELINE_SUBTITLE_TRACK : targetTrack;
-                    Clay_BoundingBox targetBox = Clay_GetElementData(CLAY_IDI("TrackLane", displayTrack)).boundingBox;
-                    float x = targetBox.x + gTimelinePan + start * pps;
-                    float w = fmaxf(46.f, gTimelineClips[i].duration * pps);
-                    float left = fmaxf(targetBox.x, x), right = fminf(targetBox.x + targetBox.width, x + w);
-                    if (right > left) {
-                        float h = fmaxf(1.f, targetBox.height - 8.f);
-                        gMediaDropPreview = (Rectangle){left, targetBox.y + (targetBox.height - h) * .5f, right - left, h};
-                        gMediaDropPreviewClip = i;
-                        gMediaDropPreviewMedia = gTimelineClips[i].mediaIndex;
-                        gMediaDropPreviewVisible = true;
-                        gHand = true;
+                    if (dragThresholdReached) gClipDragMoved = true;
+                    if (gClipDragMoved) {
+                        int hoveredTrack = TimelineTrackUnderPointerForDrag();
+                        bool subtitleClip = gTimelineClips[i].isSubtitle;
+                        int requestedTrack = subtitleClip ? TIMELINE_SUBTITLE_TRACK :
+                            (hoveredTrack >= 0 && TimelineTrackIsVideo(hoveredTrack) == TimelineTrackIsVideo(gClipDragTrack)
+                                ? hoveredTrack : gClipDragTrack);
+                        float rawStart = fmaxf(0.f, gClipDragOrigStart + dragDx / pps);
+                        bool snapEngaged = false;
+                        float start = TimelineSnapStart(rawStart, gTimelineClips[i].duration, requestedTrack, i, gPlayhead, true,
+                                                        gTimelineClips[i].groupId[0] ? gTimelineClips[i].groupId : NULL, &snapEngaged);
+                        if (!subtitleClip) {
+                            float laneCut = TimelineMagneticStart(start, gTimelineClips[i].duration, requestedTrack, i,
+                                                                 gTimelineClips[i].groupId[0] ? gTimelineClips[i].groupId : NULL);
+                            /* Match Rust: keep a proximity snap only when it is also
+                               a cut in the destination lane, preserving gapless rows. */
+                            if (!snapEngaged || fabsf(laneCut - start) > .001f) start = laneCut;
+                        }
+                        int targetTrack = subtitleClip ? gTimelineClips[i].track : requestedTrack;
+                        if (TimelineTrackIsAudio(targetTrack) && targetTrack > gTimelinePendingAudioTrack) gTimelinePendingAudioTrack = targetTrack;
+                        int displayTrack = subtitleClip ? TIMELINE_SUBTITLE_TRACK : targetTrack;
+                        Clay_BoundingBox targetBox = Clay_GetElementData(CLAY_IDI("TrackLane", displayTrack)).boundingBox;
+                        float x = targetBox.x + gTimelinePan + start * pps;
+                        float w = fmaxf(46.f, gTimelineClips[i].duration * pps);
+                        float left = fmaxf(targetBox.x, x), right = fminf(targetBox.x + targetBox.width, x + w);
+                        if (right > left) {
+                            float h = fmaxf(1.f, targetBox.height - 8.f);
+                            gMediaDropPreview = (Rectangle){left, targetBox.y + (targetBox.height - h) * .5f, right - left, h};
+                            gMediaDropPreviewClip = i;
+                            gMediaDropPreviewMedia = gTimelineClips[i].mediaIndex;
+                            gMediaDropPreviewVisible = true;
+                            gHand = true;
+                        }
                     }
                 } else if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+                    if (dragThresholdReached) gClipDragMoved = true;
                     int hoveredTrack = TimelineTrackUnderPointerForDrag();
                     bool subtitleClip = gTimelineClips[i].isSubtitle;
                     int requestedTrack = subtitleClip ? TIMELINE_SUBTITLE_TRACK :
                         (hoveredTrack >= 0 && TimelineTrackIsVideo(hoveredTrack) == TimelineTrackIsVideo(gClipDragTrack)
                             ? hoveredTrack : gClipDragTrack);
-                    Clay_BoundingBox targetLane = Clay_GetElementData(CLAY_IDI("TrackLane", requestedTrack)).boundingBox;
-                    float start = targetLane.width > 0.f
-                        ? fmaxf(0.f, (GetMousePosition().x - targetLane.x - gTimelinePan - gClipDragOffset) / pps)
-                        : gTimelineClips[i].start;
-                    /* Send the raw pointer time to Rust. The preview above already
-                       shows its magnetic projection; Rust applies snapping, source-
-                       lane gap closing and destination-lane insertion exactly once. */
                     int targetTrack = subtitleClip ? gTimelineClips[i].track : requestedTrack;
-                    if (!PlutoTimelineMove(i, start, targetTrack)) {
-                        gTimelineClips[i].start = gClipDragOrigStart;
-                        gTimelineClips[i].track = gClipDragTrack;
-                        PlutoTimelineCall("{\"command\":\"timeline_get\"}");
+                    /* A click only selects. Dispatch a move only after an actual
+                       drag threshold or a lane change; this prevents mouse-up
+                       from accidentally magnetizing a clip to 0:00. */
+                    bool intentionalDrag = gClipDragMoved || dragThresholdReached || targetTrack != gClipDragTrack;
+                    if (intentionalDrag) {
+                        float start = fmaxf(0.f, gClipDragOrigStart + dragDx / pps);
+                        if (!PlutoTimelineMove(i, start, targetTrack)) {
+                            gTimelineClips[i].start = gClipDragOrigStart;
+                            gTimelineClips[i].track = gClipDragTrack;
+                            PlutoTimelineCall("{\"command\":\"timeline_get\"}");
+                        }
                     }
                     gClipDragIndex = -1;
+                    gClipDragMoved = false;
                     gTimelinePendingVideoTrack = -1;
                     gTimelinePendingAudioTrack = -1;
                     gTimelineDragTargetTrack = -1;
@@ -1417,7 +1430,7 @@ static void Timeline(void) {
     /* Dragging near the viewport edges scrolls the timeline underneath the
        pointer. This keeps long media drops and clip moves from feeling like
        they hit an invisible horizontal wall. */
-    if ((gClipDragIndex >= 0 || gMediaDragIndex >= 0) && IsMouseButtonDown(MOUSE_BUTTON_LEFT) &&
+    if (((gClipDragIndex >= 0 && gClipDragMoved) || gMediaDragIndex >= 0) && IsMouseButtonDown(MOUSE_BUTTON_LEFT) &&
         trackViewport.width > 0.f && mouse.y >= trackViewport.y &&
         mouse.y <= trackViewport.y + trackViewport.height) {
         const float edgeZone = 38.f;
