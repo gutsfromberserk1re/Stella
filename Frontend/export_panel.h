@@ -66,6 +66,30 @@ static void ExportText(const char *text, float x, float y, float size, Color col
 static float ExportTextWidth(const char *text, float size) {
     return TxtW(0, text ? text : "", size);
 }
+static void ExportTextB(const char *text, float x, float y, float size, Color color) {
+    TxtAt(1, text ? text : "", x, y, size, color);
+}
+static float ExportTextWidthB(const char *text, float size) {
+    return TxtW(1, text ? text : "", size);
+}
+/* Depth helpers: a soft stacked shadow, a top rim light and a recessed-track look.
+   All are a handful of flat rects, so the panel stays cheap to draw. */
+static void ExportShadow(Rectangle r, float rad, float s, float dy, float spread, int alpha) {
+    for (int i = 3; i >= 1; i--) {
+        float grow = spread * s * (float)i / 3.f;
+        FillRR((Rectangle){r.x - grow, r.y - grow + dy * s, r.width + grow * 2.f, r.height + grow * 2.f},
+               rad + grow, (Color){0, 0, 0, (unsigned char)(alpha / (i + 1))});
+    }
+}
+static void ExportRim(Rectangle r, float rad, int alpha) {
+    float inset = fminf(rad, r.width * .5f);
+    DrawRectangleRec((Rectangle){r.x + inset, r.y + 1.f, r.width - inset * 2.f, 1.f}, (Color){255, 255, 255, (unsigned char)alpha});
+}
+static void ExportRecess(Rectangle r, float rad) {
+    float inset = fminf(rad, r.width * .5f);
+    DrawRectangleRec((Rectangle){r.x + inset, r.y + 1.f, r.width - inset * 2.f, 2.f}, (Color){0, 0, 0, 90});
+    DrawRectangleRec((Rectangle){r.x + inset, r.y + r.height - 1.f, r.width - inset * 2.f, 1.f}, (Color){255, 255, 255, 10});
+}
 
 /* ---- smooth-switch helpers: every control eases toward its target instead of jumping ---- */
 typedef struct { const void *key; float v; } ExportAnimSlot;
@@ -126,21 +150,24 @@ static void UpdateExportPanel(void) {
 #define EXPORT_PANEL_H 970.f
 #define EXPORT_C_TEXT   ((Color){242, 242, 244, 255})
 #define EXPORT_C_MUTED  ((Color){154, 156, 165, 255})
-#define EXPORT_C_FIELD  ((Color){30, 31, 36, 255})
+#define EXPORT_C_FIELD  ((Color){31, 32, 38, 255})
 
 static void ExportPanelCard(Rectangle rect, const char *title, int icon, float s) {
-    FillRR(rect, 18.f * s, (Color){23, 24, 28, 255});
-    StrokeRR(rect, 18.f * s, 1.f, (Color){35, 36, 42, 255});
-    DrawIcon(icon, (Rectangle){rect.x + 18.f * s, rect.y + 19.f * s, 20.f * s, 20.f * s},
+    ExportShadow(rect, 18.f * s, s, 3.f, 7.f, 70);
+    FillRR(rect, 18.f * s, (Color){25, 26, 31, 255});
+    StrokeRR(rect, 18.f * s, 1.f, (Color){41, 42, 49, 255});
+    ExportRim(rect, 18.f * s, 16);
+    DrawIcon(icon, (Rectangle){rect.x + 18.f * s, rect.y + 19.f * s, 21.f * s, 21.f * s},
              EXPORT_C_MUTED, 0.f);
-    ExportText(title, rect.x + 50.f * s, rect.y + 18.f * s, 18.f * s, EXPORT_C_TEXT);
+    ExportTextB(title, rect.x + 52.f * s, rect.y + 17.f * s, 20.f * s, EXPORT_C_TEXT);
 }
 
 /* Inset segmented control with a sliding selection pill. */
 static bool ExportSegmented(Rectangle rect, const char *const *labels, int count,
                             int *selected, float fontSize, float s) {
-    FillRR(rect, 15.f * s, (Color){12, 13, 16, 255});
-    StrokeRR(rect, 15.f * s, 1.f, (Color){30, 31, 36, 255});
+    FillRR(rect, 15.f * s, (Color){11, 12, 15, 255});
+    StrokeRR(rect, 15.f * s, 1.f, (Color){33, 34, 40, 255});
+    ExportRecess(rect, 15.f * s);
     const float inset = 4.f * s, gap = 2.f * s;
     const float itemW = (rect.width - inset * 2.f - gap * (count - 1)) / count;
     bool changed = false;
@@ -150,14 +177,17 @@ static bool ExportSegmented(Rectangle rect, const char *const *labels, int count
     }
     float pos = ExportAnimTo(selected, (float)*selected, 24.f);
     Rectangle pill = {rect.x + inset + pos * (itemW + gap), rect.y + inset, itemW, rect.height - inset * 2.f};
-    FillRR(pill, 12.f * s, (Color){44, 45, 52, 255});
-    StrokeRR(pill, 12.f * s, 1.f, (Color){58, 59, 67, 255});
+    ExportShadow(pill, 12.f * s, s, 2.f, 3.f, 90);
+    FillRR(pill, 12.f * s, (Color){46, 47, 54, 255});
+    StrokeRR(pill, 12.f * s, 1.f, (Color){62, 63, 72, 255});
+    ExportRim(pill, 12.f * s, 26);
     for (int i = 0; i < count; i++) {
         Rectangle item = {rect.x + inset + i * (itemW + gap), rect.y + inset, itemW, rect.height - inset * 2.f};
         float closeness = 1.f - ExportClamp(fabsf(pos - (float)i), 0.f, 1.f);   /* 1 under the pill */
         Color base = ExportHover(item) ? (Color){214, 215, 220, 255} : EXPORT_C_MUTED;
-        float tw = ExportTextWidth(labels[i], fontSize);
-        ExportText(labels[i], item.x + (item.width - tw) * .5f, item.y + (item.height - fontSize) * .5f - 1.f,
+        bool bold = closeness > .5f;
+        float tw = bold ? ExportTextWidthB(labels[i], fontSize) : ExportTextWidth(labels[i], fontSize);
+        (bold ? ExportTextB : ExportText)(labels[i], item.x + (item.width - tw) * .5f, item.y + (item.height - fontSize) * .5f - 1.f,
                    fontSize, ExportMix(base, EXPORT_C_TEXT, closeness));
     }
     return changed;
@@ -166,12 +196,15 @@ static bool ExportSegmented(Rectangle rect, const char *const *labels, int count
 /* Switch whose knob and colour glide between states. */
 static void ExportToggle(Rectangle row, const char *label, bool *value, float fontSize, float s) {
     if (ExportHover(row) && ExportPressed()) *value = !*value;
-    ExportText(label, row.x + 4.f * s, row.y + (row.height - fontSize) * .5f - 1.f, fontSize, EXPORT_C_TEXT);
+    ExportTextB(label, row.x + 4.f * s, row.y + (row.height - fontSize) * .5f - 1.f, fontSize, EXPORT_C_TEXT);
     float on = ExportAnimTo(value, *value ? 1.f : 0.f, 22.f);
     Rectangle track = {row.x + row.width - 48.f * s, row.y + (row.height - 28.f * s) * .5f, 48.f * s, 28.f * s};
     FillRR(track, 14.f * s, ExportMix((Color){58, 59, 66, 255}, (Color){59, 130, 246, 255}, on));
+    ExportRecess(track, 14.f * s);
     float knobX = track.x + 3.f * s + on * 20.f * s;
-    FillRR((Rectangle){knobX, track.y + 3.f * s, 22.f * s, 22.f * s}, 11.f * s, (Color){255, 255, 255, 255});
+    Rectangle knob = {knobX, track.y + 3.f * s, 22.f * s, 22.f * s};
+    ExportShadow(knob, 11.f * s, s, 1.5f, 2.f, 120);
+    FillRR(knob, 11.f * s, (Color){255, 255, 255, 255});
 }
 
 static void ExportApplyPreset(int preset) {
@@ -243,19 +276,19 @@ static void ExportDrawFormatCard(Rectangle card, float s) {
     float x = card.x + 18.f * s;
     float y = card.y + 56.f * s;
     float w = card.width - 36.f * s;
-    const float seg = 44.f * s, font = 15.f * s, label = 14.f * s;
+    const float seg = 46.f * s, font = 16.5f * s, label = 15.5f * s;
     if (gExportTab == 0) {
         const char *const formats[] = {"PNG", "JPG", "WebP", "AVIF"};
         const char *const spaces[] = {"sRGB", "Display P3"};
         ExportSegmented((Rectangle){x, y, w, seg}, formats, 4, &gExportImageFormat, font, s);
         y += 56.f * s;
-        ExportToggle((Rectangle){x, y, w, 36.f * s}, "Transparent background", &gExportTransparent, 16.f * s, s);
+        ExportToggle((Rectangle){x, y, w, 36.f * s}, "Transparent background", &gExportTransparent, 17.5f * s, s);
         y += 46.f * s;
         ExportText("Color space", x + 3.f * s, y, label, EXPORT_C_MUTED);
         y += 28.f * s;
         ExportSegmented((Rectangle){x, y, w, seg}, spaces, 2, &gExportColorSpace, font, s);
         y += 56.f * s;
-        ExportToggle((Rectangle){x, y, w, 36.f * s}, "Include metadata", &gExportMetadata, 16.f * s, s);
+        ExportToggle((Rectangle){x, y, w, 36.f * s}, "Include metadata", &gExportMetadata, 17.5f * s, s);
     } else {
         const char *const formats[] = {"MP4", "WebM", "GIF"};
         const char *const fps[] = {"24", "30", "60"};
@@ -269,23 +302,24 @@ static void ExportDrawFormatCard(Rectangle card, float s) {
         y += 28.f * s;
         ExportSegmented((Rectangle){x, y, w, seg}, gExportQualityLabels, 4, &gExportQuality, font, s);
         y += 56.f * s;
-        ExportToggle((Rectangle){x, y, w, 36.f * s}, "Include audio", &gExportAudio, 16.f * s, s);
+        ExportToggle((Rectangle){x, y, w, 36.f * s}, "Include audio", &gExportAudio, 17.5f * s, s);
     }
 }
 
 static void ExportDrawDimensionField(Rectangle field, const char *label, int value, bool isWidth, float s) {
     FillRR(field, 12.f * s, EXPORT_C_FIELD);
-    StrokeRR(field, 12.f * s, 1.f, (Color){43, 44, 50, 255});
-    ExportText(label, field.x + 12.f * s, field.y + (field.height - 14.f * s) * .5f - 1.f, 14.f * s,
-               (Color){143, 147, 157, 255});
+    StrokeRR(field, 12.f * s, 1.f, (Color){45, 46, 53, 255});
+    ExportRecess(field, 12.f * s);
+    ExportText(label, field.x + 12.f * s, field.y + (field.height - 15.f * s) * .5f - 1.f, 15.f * s,
+               (Color){150, 154, 164, 255});
     const char *number = TextFormat("%d", value);
-    float numberSize = 17.f * s;
-    float valueX = field.x + 40.f * s;
-    ExportText(number, valueX, field.y + (field.height - numberSize) * .5f - 1.f, numberSize,
-               (Color){238, 239, 243, 255});
-    float valueW = ExportTextWidth(number, numberSize);
-    ExportText("px", valueX + valueW + 4.f * s, field.y + (field.height - 12.f * s) * .5f + 1.f, 12.f * s,
-               (Color){143, 147, 157, 255});
+    float numberSize = 19.f * s;
+    float valueX = field.x + 42.f * s;
+    ExportTextB(number, valueX, field.y + (field.height - numberSize) * .5f - 1.f, numberSize,
+               (Color){242, 243, 247, 255});
+    float valueW = ExportTextWidthB(number, numberSize);
+    ExportText("px", valueX + valueW + 4.f * s, field.y + (field.height - 13.f * s) * .5f + 1.f, 13.f * s,
+               (Color){150, 154, 164, 255});
     const float half = field.height * .5f;
     Rectangle up = {field.x + field.width - 28.f * s, field.y + 2.f * s, 24.f * s, half - 2.f * s};
     Rectangle down = {field.x + field.width - 28.f * s, field.y + half, 24.f * s, half - 2.f * s};
@@ -307,7 +341,7 @@ static void ExportDrawSizeCard(Rectangle card, float s) {
     float x = card.x + 18.f * s;
     float y = card.y + 56.f * s;
     float w = card.width - 36.f * s;
-    ExportSegmented((Rectangle){x, y, w, 44.f * s}, gExportPresetLabels, 5, &gExportPreset, 14.f * s, s);
+    ExportSegmented((Rectangle){x, y, w, 46.f * s}, gExportPresetLabels, 5, &gExportPreset, 15.5f * s, s);
     if (gExportPreset < 4) ExportApplyPreset(gExportPreset);
 
     y += 56.f * s;
@@ -362,7 +396,7 @@ static void ExportDrawFolderPath(const char *path, Rectangle area, float s) {
     char display[160];
     const char *value = (path && path[0]) ? path : "Choose a folder...";
     snprintf(display, sizeof(display), "%s", value);
-    const float size = 14.f * s;
+    const float size = 15.5f * s;
     if (ExportTextWidth(display, size) > area.width) {
         size_t length = strlen(display);
         while (length > 8) {
@@ -386,10 +420,12 @@ static void ExportDrawSaveCard(Rectangle card, float s) {
     float y = card.y + 56.f * s;
     float w = card.width - 36.f * s;
     const char *ext = gExportTab == 0 ? gExportImageExts[gExportImageFormat] : gExportVideoExts[gExportVideoFormat];
-    const float rowH = 46.f * s, nameSize = 16.f * s;
+    const float rowH = 48.f * s, nameSize = 17.5f * s;
     Rectangle filename = {x, y, w, rowH};
     FillRR(filename, 12.f * s, EXPORT_C_FIELD);
-    ExportText(gExportName, filename.x + 16.f * s, filename.y + (rowH - nameSize) * .5f - 1.f, nameSize,
+    StrokeRR(filename, 12.f * s, 1.f, (Color){45, 46, 53, 255});
+    ExportRecess(filename, 12.f * s);
+    ExportTextB(gExportName, filename.x + 16.f * s, filename.y + (rowH - nameSize) * .5f - 1.f, nameSize,
                (Color){236, 236, 240, 255});
     char extension[24];
     snprintf(extension, sizeof(extension), ".%s", ext);
@@ -400,15 +436,17 @@ static void ExportDrawSaveCard(Rectangle card, float s) {
     y += rowH + 10.f * s;
     Rectangle folder = {x, y, w, rowH};
     FillRR(folder, 12.f * s, EXPORT_C_FIELD);
+    StrokeRR(folder, 12.f * s, 1.f, (Color){45, 46, 53, 255});
+    ExportRecess(folder, 12.f * s);
     float fi = 18.f * s;
     DrawIcon(I_LIBRARY, (Rectangle){folder.x + 14.f * s, folder.y + (rowH - fi) * .5f, fi, fi}, EXPORT_C_MUTED, 0.f);
     float changeW = 76.f * s;
     Rectangle change = {folder.x + folder.width - changeW - 6.f * s, folder.y + 6.f * s, changeW, rowH - 12.f * s};
     bool hover = ExportHover(change);
     FillRR(change, 9.f * s, hover ? (Color){42, 43, 50, 255} : (Color){0, 0, 0, 0});
-    float changeSize = 14.f * s;
-    float changeTextW = ExportTextWidth("Change", changeSize);
-    ExportText("Change", change.x + (change.width - changeTextW) * .5f, change.y + (change.height - changeSize) * .5f - 1.f,
+    float changeSize = 15.5f * s;
+    float changeTextW = ExportTextWidthB("Change", changeSize);
+    ExportTextB("Change", change.x + (change.width - changeTextW) * .5f, change.y + (change.height - changeSize) * .5f - 1.f,
                changeSize, hover ? EXPORT_C_TEXT : EXPORT_C_MUTED);
     Rectangle pathArea = {folder.x + 44.f * s, folder.y + (rowH - 14.f * s) * .5f - 1.f,
                           folder.width - 44.f * s - changeW - 18.f * s, 17.f * s};
@@ -418,8 +456,9 @@ static void ExportDrawSaveCard(Rectangle card, float s) {
 
 /* Image / Video switch: the selection pill glides between the two tabs. */
 static void ExportDrawTabBar(Rectangle rect, float s) {
-    FillRR(rect, 15.f * s, (Color){12, 13, 16, 255});
-    StrokeRR(rect, 15.f * s, 1.f, (Color){30, 31, 36, 255});
+    FillRR(rect, 15.f * s, (Color){11, 12, 15, 255});
+    StrokeRR(rect, 15.f * s, 1.f, (Color){33, 34, 40, 255});
+    ExportRecess(rect, 15.f * s);
     const char *labels[] = {"Image", "Video"};
     const int icons[] = {I_MOUNTAIN, I_FILM};
     float pad = 4.f * s, gap = 2.f * s;
@@ -436,18 +475,20 @@ static void ExportDrawTabBar(Rectangle rect, float s) {
     }
     float pos = ExportAnimTo(&gExportTab, (float)gExportTab, 22.f);
     Rectangle pill = {rect.x + pad + pos * (w + gap), rect.y + pad, w, rect.height - pad * 2.f};
-    FillRR(pill, 12.f * s, (Color){44, 45, 52, 255});
-    StrokeRR(pill, 12.f * s, 1.f, (Color){58, 59, 67, 255});
+    ExportShadow(pill, 12.f * s, s, 2.f, 3.f, 90);
+    FillRR(pill, 12.f * s, (Color){46, 47, 54, 255});
+    StrokeRR(pill, 12.f * s, 1.f, (Color){62, 63, 72, 255});
+    ExportRim(pill, 12.f * s, 26);
     for (int i = 0; i < 2; i++) {
         Rectangle item = {rect.x + pad + i * (w + gap), rect.y + pad, w, rect.height - pad * 2.f};
         float closeness = 1.f - ExportClamp(fabsf(pos - (float)i), 0.f, 1.f);
         Color fg = ExportMix(ExportHover(item) ? (Color){214, 215, 220, 255} : EXPORT_C_MUTED, EXPORT_C_TEXT, closeness);
-        float size = 15.f * s, icon = 17.f * s;
-        float tw = ExportTextWidth(labels[i], size);
+        float size = 16.5f * s, icon = 18.f * s;
+        float tw = ExportTextWidthB(labels[i], size);
         float groupW = icon + 8.f * s + tw;
         float groupX = item.x + (item.width - groupW) * .5f;
         DrawIcon(icons[i], (Rectangle){groupX, item.y + (item.height - icon) * .5f, icon, icon}, fg, 0.f);
-        ExportText(labels[i], groupX + icon + 8.f * s, item.y + (item.height - size) * .5f - 1.f, size, fg);
+        ExportTextB(labels[i], groupX + icon + 8.f * s, item.y + (item.height - size) * .5f - 1.f, size, fg);
     }
 }
 
@@ -455,11 +496,13 @@ static void ExportDrawHeader(Rectangle panel, float s, Rectangle *closeRect) {
     float pad = 22.f * s;
     DrawIcon(I_EXPORT, (Rectangle){panel.x + pad, panel.y + 26.f * s, 20.f * s, 20.f * s},
              (Color){224, 227, 234, 255}, 0.f);
-    ExportText("Export", panel.x + pad + 33.f * s, panel.y + 24.f * s, 22.f * s, EXPORT_C_TEXT);
+    ExportTextB("Export", panel.x + pad + 34.f * s, panel.y + 23.f * s, 24.f * s, EXPORT_C_TEXT);
     *closeRect = (Rectangle){panel.x + panel.width - pad - 34.f * s, panel.y + 19.f * s, 34.f * s, 34.f * s};
     bool hover = ExportHover(*closeRect);
-    FillRR(*closeRect, 11.f * s, hover ? (Color){40, 42, 49, 255} : (Color){28, 29, 34, 255});
-    StrokeRR(*closeRect, 11.f * s, 1.f, (Color){47, 49, 56, 255});
+    ExportShadow(*closeRect, 11.f * s, s, 2.f, 3.f, 80);
+    FillRR(*closeRect, 11.f * s, hover ? (Color){42, 44, 51, 255} : (Color){30, 31, 37, 255});
+    StrokeRR(*closeRect, 11.f * s, 1.f, (Color){50, 52, 60, 255});
+    ExportRim(*closeRect, 11.f * s, 22);
     float ci = 16.f * s;
     DrawIcon(I_CLOSE, (Rectangle){closeRect->x + (closeRect->width - ci) * .5f, closeRect->y + (closeRect->height - ci) * .5f, ci, ci},
              hover ? EXPORT_C_TEXT : (Color){205, 207, 214, 255}, 0.f);
@@ -471,7 +514,7 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
     const float innerX = footer.x, innerW = footer.width;
     const bool failed = gExportState == EXPORT_FAILED && gExportError[0];
     const char *summary = failed ? gExportError : gExportFeedback[0] ? gExportFeedback : ExportSummary();
-    float summarySize = 14.f * s;
+    float summarySize = 15.5f * s;
     float summaryW = ExportTextWidth(summary, summarySize);
     if (summaryW > innerW) summarySize *= innerW / summaryW;      /* never clip the line */
     ExportText(summary, innerX + 2.f * s, footer.y + 1.f * s, summarySize,
@@ -497,6 +540,7 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
     const float radius = 22.f * s;
     bool hover = (canExport || busy) && ExportHover(button);
     const bool lit = canExport || busy || done;
+    if (lit) ExportShadow(button, radius, s, 4.f, 8.f, 110);
     FillRR(button, radius, lit ? (hover ? (Color){228, 230, 235, 255} : (Color){244, 244, 246, 255})
                                : (Color){42, 43, 49, 255});
     const Color blue = {59, 130, 246, 255};
@@ -519,12 +563,12 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
         StrokeRR(button, radius, 1.f, canExport ? (Color){255, 255, 255, 255} : (Color){61, 63, 70, 255});
     }
     Color fg = lit ? (Color){20, 21, 24, 255} : (Color){146, 149, 158, 255};
-    float iconW = 18.f * s, textSize = 18.f * s;
-    float textW = ExportTextWidth(buttonText, textSize);
+    float iconW = 19.f * s, textSize = 19.5f * s;
+    float textW = ExportTextWidthB(buttonText, textSize);
     float groupW = iconW + 9.f * s + textW;
     float groupX = button.x + (button.width - groupW) * .5f;
     DrawIcon(I_EXPORT, (Rectangle){groupX, button.y + (button.height - iconW) * .5f, iconW, iconW}, fg, 0.f);
-    ExportText(buttonText, groupX + iconW + 9.f * s, button.y + (button.height - textSize) * .5f - 1.f, textSize, fg);
+    ExportTextB(buttonText, groupX + iconW + 9.f * s, button.y + (button.height - textSize) * .5f - 1.f, textSize, fg);
 
     if (hover && busy && ExportPressed()) {
         PlutoCancelExport();
@@ -562,10 +606,10 @@ static void DrawExportPanel(void) {
     FillRR((Rectangle){0.f, 0.f, (float)screenW, (float)screenH}, 0.f, scrim);
 
     BeginScissorMode(0, 0, screenW, screenH);
-    FillRR((Rectangle){panel.x - 5.f * s, panel.y + 5.f * s, panel.width, panel.height}, 18.f * s,
-           (Color){0, 0, 0, (unsigned char)(90.f * gExportPanelT)});
-    FillRR(panel, 18.f * s, (Color){19, 20, 24, 255});
-    StrokeRR(panel, 18.f * s, 1.f * s, (Color){38, 39, 45, 255});
+    ExportShadow(panel, 18.f * s, s, 8.f, 26.f, (int)(150.f * gExportPanelT));
+    FillRR(panel, 18.f * s, (Color){20, 21, 25, 255});
+    StrokeRR(panel, 18.f * s, 1.f * s, (Color){42, 43, 50, 255});
+    ExportRim(panel, 18.f * s, 20);
 
     Rectangle close;
     ExportDrawHeader(panel, s, &close);
