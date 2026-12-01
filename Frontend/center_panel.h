@@ -36,7 +36,18 @@ static void UpdateTextToolBox(Clay_ElementId previewFrameId) {
     Rectangle frame = {bounds.x, bounds.y, bounds.width, bounds.height};
     Vector2 mouse = GetMousePosition();
     bool frameValid = frame.width > 1.f && frame.height > 1.f;
-    bool textToolActive = (gTimelineTool == 0 || gTimelineTool == 3);
+    /* Text-frame interaction and handles are exclusive to the Text tool.
+       Select remains a timeline/clip-selection tool; it must not leave a title
+       transform rectangle floating over the preview. */
+    bool textToolActive = (gTimelineTool == 3);
+
+    if (!textToolActive) {
+        gTextBoxDragging = false;
+        gTextBoxMoving = false;
+        gTextBoxMoveChanged = false;
+        gTextBoxScreenRectValid = false;
+        return;
+    }
 
     gTextBoxScreenRectValid = false;
     if (textToolActive && gTextTitleSelected && frameValid && !gTextBoxDragging) {
@@ -48,10 +59,10 @@ static void UpdateTextToolBox(Clay_ElementId previewFrameId) {
     bool overSelectedTitle = textToolActive && gTextTitleSelected && gTextBoxScreenRectValid &&
                              CheckCollisionPointRec(mouse, gTextBoxScreenRect);
     if (gTimelineTool == 3 && overFrame) gCross = true;
-    if (gTimelineTool == 0 && overSelectedTitle) gHand = true;
+    if (overSelectedTitle) gHand = true;
 
-    /* A single click selects/grabs a title; a second click enters inline editing.
-       This works with both the Select tool and the Text tool. */
+    /* A single click grabs a title; a second click enters inline editing.
+       This behaviour is deliberately limited to the Text tool. */
     if (textToolActive && !gTextBoxDragging && !gTextBoxMoving &&
         IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && overFrame) {
         static double lastTitleBoxClickAt;
@@ -78,7 +89,7 @@ static void UpdateTextToolBox(Clay_ElementId previewFrameId) {
                 snprintf(lastTitleBoxClickId, sizeof(lastTitleBoxClickId), "%s", clipId);
                 /* When the content editor already has focus, keep the first click
                    as an edit click. Otherwise it begins a movable title gesture. */
-                if ((!gTextInputFocused || gTimelineTool == 0) && clipId[0]) {
+                if (!gTextInputFocused && clipId[0]) {
                     Rectangle box = gTextBoxScreenRect;
                     /* Close any previous text-edit burst, then snapshot the
                        selected title before the first drag delta is applied. */
@@ -327,7 +338,7 @@ static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
     }
 
     if (penActive && temporaryNodeTool) {
-        int hoveredNode = overFrame && gPenMaskEnabled && gPenPathClosed
+        int hoveredNode = overFrame && gPenMaskEnabled && gPenPathClosed && gPenMaskOutlineVisible
             ? PenMaskNearestNode(mouse, frame, 12.f) : -1;
         if (hoveredNode >= 0) gHand = true;
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && hoveredNode >= 0 && validVideoClip) {
@@ -339,7 +350,7 @@ static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
         return; /* Ctrl+Pen never adds a new vertex. */
     }
 
-    if (gTimelineTool == 0 && gPenMaskEnabled && gPenPathClosed && overFrame) {
+    if (gTimelineTool == 0 && gPenMaskEnabled && gPenPathClosed && gPenMaskOutlineVisible && overFrame) {
         bool overMask = PenMaskContainsPoint(mouse, frame);
         if (overMask) gHand = true;
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && overMask && validVideoClip) {
@@ -372,6 +383,8 @@ static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
             gPenPathClosed = true;
             gPenMaskEnabled = true;
             snprintf(gPenClipId, sizeof(gPenClipId), "%s", gTimelineClips[gTimelineSelected].id);
+            gPenMaskOutlineVisible = true;
+            TimelineSetMaskOutlineVisible(gPenClipId, true);
             char updates[12288];
             size_t used = (size_t)snprintf(updates, sizeof(updates), "[{\"path\":\"props.mask.enabled\",\"value\":true},{\"path\":\"props.mask.points\",\"value\":[");
             for (int i = 0; i < gPenPointCount && used < sizeof(updates); i++) {
@@ -461,24 +474,24 @@ static void CenterPanel(void) {
                 Clay_ElementId previewQuality = CLAY_ID("PreviewQuality");
                 Bs q = Interact(previewQuality);
                 if (q.clicked) { gPreviewMenuOpen = !gPreviewMenuOpen; gPreviewFpsMenuOpen = false; }
-                CLAY(previewQuality, {.layout = {.sizing = {FIT, FIX(30)}, .padding = {10, 10, 0, 0}, .childGap = 5, .childAlignment = AL_Y},
+                CLAY(previewQuality, {.layout = {.sizing = {FIT, FIX(35)}, .padding = {12, 12, 0, 0}, .childGap = 6, .childAlignment = AL_Y},
                                       .backgroundColor = Mix(RGB(30, 31, 36), RGB(44, 46, 52), q.hover * .75f),
-                                      .cornerRadius = CLAY_CORNER_RADIUS(8),
+                                      .cornerRadius = CLAY_CORNER_RADIUS(9),
                                       .border = {.color = Mix(RGB(42, 44, 50), RGB(72, 76, 86), q.hover * .75f), .width = CLAY_BORDER_OUTSIDE(1)}}) {
-                    Tx(Fmt("%dp", gPreviewRes), 13, C_TEXT, 0);
-                    Icon(I_CHEV_DN, 12, C_MUTED);
+                    Tx(Fmt("%dp", gPreviewRes), 15, C_TEXT, 0);
+                    Icon(I_CHEV_DN, 14, C_MUTED);
                 }
                 Clay_ElementId previewFps = CLAY_ID("PreviewFps");
                 Bs f = Interact(previewFps);
                 if (f.clicked) { gPreviewFpsMenuOpen = !gPreviewFpsMenuOpen; gPreviewMenuOpen = false; }
-                CLAY(previewFps, {.layout = {.sizing = {FIT, FIX(30)}, .padding = {10, 10, 0, 0}, .childGap = 5, .childAlignment = AL_Y},
+                CLAY(previewFps, {.layout = {.sizing = {FIT, FIX(35)}, .padding = {12, 12, 0, 0}, .childGap = 6, .childAlignment = AL_Y},
                                   .backgroundColor = Mix(RGB(30, 31, 36), RGB(44, 46, 52), f.hover * .75f),
-                                  .cornerRadius = CLAY_CORNER_RADIUS(8),
+                                  .cornerRadius = CLAY_CORNER_RADIUS(9),
                                   .border = {.color = Mix(RGB(42, 44, 50), RGB(72, 76, 86), f.hover * .75f), .width = CLAY_BORDER_OUTSIDE(1)}}) {
-                    Tx(Fmt("%d fps", gPreviewFps), 13, C_TEXT, 0);
-                    Icon(I_CHEV_DN, 12, C_MUTED);
+                    Tx(Fmt("%d fps", gPreviewFps), 15, C_TEXT, 0);
+                    Icon(I_CHEV_DN, 14, C_MUTED);
                 }
-                if (IconBtn(CLAY_ID("GridBtn"), I_GRID, 30, 17, C_DIM, gTimelineGrid, 8)) gTimelineGrid = !gTimelineGrid;
+                if (IconBtn(CLAY_ID("GridBtn"), I_GRID, 35, 20, C_DIM, gTimelineGrid, 9)) gTimelineGrid = !gTimelineGrid;
             }
         }
     }

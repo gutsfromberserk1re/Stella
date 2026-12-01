@@ -339,6 +339,7 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
     }
     gPenPathClosed = gPenMaskEnabled && gPenPointCount >= 3;
     snprintf(gPenClipId, sizeof(gPenClipId), "%s", selectedEffectClipId);
+    gPenMaskOutlineVisible = TimelineMaskOutlineVisible(gPenClipId);
     gPenMaskDragWhole = false;
     gPenNodeDragActive = false;
     gPenNodeDragIndex = -1;
@@ -4080,9 +4081,10 @@ static void RightPanel(void) {
                                        .clip = {.horizontal = true}}) {
                 if (gTimelineSelected < 0 && gRightTab != 3) {
                     CLAY(CLAY_ID("NoClip"), {.layout = {.sizing = {GROW, GROW}, .childAlignment = AL_C}}) {
-                        CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 10, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
-                            Icon(I_FILM, 26, C_MUTED);
+                        CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 12, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
+                            Icon(I_FILM, 28, C_MUTED);
                             Tx("Nothing to adjust", 17, C_TEXT, 1);
+                            TxWrap("Select a clip on the timeline to edit its properties.", 14, C_MUTED, 0);
                         }
                     }
                 } else {

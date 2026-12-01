@@ -60,11 +60,19 @@ static bool ExportBackendAvailable(void) {
 static bool ExportHover(Rectangle rect) {
     return CheckCollisionPointRec((GetMousePosition)(), rect);
 }
+/* The export drawer was consistently a little harder to read than the rest
+   of Stella. Scale every label/value by 25% in one place, and keep the text's
+   visual centre anchored to the original layout position. Geometry, hitboxes,
+   icons, and panel spacing remain unchanged. Width queries use the same scale
+   so centred/right-aligned text and path truncation stay accurate. */
+#define EXPORT_TEXT_SCALE 1.25f
 static void ExportText(const char *text, float x, float y, float size, Color color) {
-    TxtAt(0, text ? text : "", x, y, size, color);
+    const float enlarged = size * EXPORT_TEXT_SCALE;
+    y -= (enlarged - size) * 0.5f;
+    TxtAt(0, text ? text : "", x, y, enlarged, color);
 }
 static float ExportTextWidth(const char *text, float size) {
-    return TxtW(0, text ? text : "", size);
+    return TxtW(0, text ? text : "", size * EXPORT_TEXT_SCALE);
 }
 
 /* ---- smooth-switch helpers: every control eases toward its target instead of jumping ---- */

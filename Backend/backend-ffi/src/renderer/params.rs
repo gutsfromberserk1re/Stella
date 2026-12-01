@@ -411,7 +411,7 @@ impl LayerUniforms {
         // to +/-4 photographic stops instead of adding it directly to RGB;
         // the previous additive mapping made a value of +1 add 0.5 to every
         // channel and clipped most footage to white.
-        let exposure_ev = (n(light, "exposure", 0.0) / 25.0).clamp(-4.0, 4.0);
+        let mut exposure_ev = (n(light, "exposure", 0.0) / 25.0).clamp(-4.0, 4.0);
         let mut brightness = (n(light, "brightness", 0.0) / 100.0 * 0.25).clamp(-0.25, 0.25);
         let mut contrast = (2.0_f64.powf((n(light, "contrast", 0.0) / 100.0
             + n(detail, "clarity", 0.0) / 180.0).clamp(-2.0, 2.0))).clamp(0.25, 4.0);

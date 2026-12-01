@@ -61,7 +61,7 @@ enum {
     I_PLAYHEAD_CUT,
     K_APP_LOGO = 99,
     K_THUMB = 100, K_KNOB, K_WHEEL, K_SWITCH, K_SLIDER, K_ROTRULER, K_RULER, K_PREVIEW,
-    K_CLIP, K_SCROLLBAR, K_PILL, K_FILTER, K_CHIP, K_GLOW, K_SPLIT, K_ROT_ICON, K_VSLIDER, K_IMPORT, K_TRANSITION
+    K_CLIP, K_SCROLLBAR, K_PILL, K_FILTER, K_CHIP, K_GLOW, K_SPLIT, K_ROT_ICON, K_VSLIDER, K_IMPORT, K_TRANSITION, K_MEDIA_FOLDER, K_TOOL_ICON
 };
 
 typedef struct { int kind; Clay_Color a, b, c; float v, f; int i; } Cust;
@@ -174,6 +174,14 @@ static int gMediaDropPreviewMedia = -1;
 static int   gTimelineTool;
 static float gTimelineZoom = 1.f, gTimelinePan, gPlayhead;
 static bool  gTimelineSnap = true, gTimelinePlaying, gTimelineGrid;
+
+/* Keyframe markers use the same pixels-per-second scale as the playhead.
+   Clip cards can be widened to a 46px minimum for readability, so deriving a
+   keyframe's X from a percentage of the rendered card width is inaccurate. */
+static float TimelinePixelsPerSecond(void) { return 21.5f * gTimelineZoom; }
+static float TimelineClipTimeToScreenX(float clipScreenX, float clipStart, float time) {
+    return clipScreenX + (time - clipStart) * TimelinePixelsPerSecond();
+}
 static char gTransitionType[16] = "none";
 static float gTransitionDuration = 1.f;
 static float gTransitionAngle = 0.f;
@@ -311,6 +319,23 @@ static bool gTextBoxMoveChanged;
 static float gTextSnapGuideX = -1.f, gTextSnapGuideY = -1.f;
 static Rectangle gTextBoxScreenRect;
 static bool gTextBoxScreenRectValid;
+
+/* Switching away from the Text tool must cancel any stale box gesture. This
+   prevents selection handles from lingering over a placed title after T is
+   deselected (for example, after a drag was interrupted by a tool switch). */
+static void StellaSetTimelineTool(int tool) {
+    if (gTimelineTool == tool) return;
+    gTimelineTool = tool;
+    if (tool != 3) {
+        gTextBoxDragging = false;
+        gTextBoxMoving = false;
+        gTextBoxMoveChanged = false;
+        gTextBoxScreenRectValid = false;
+        gTextInputFocused = false;
+        gTextFocusStartedAt = 0.0;
+    }
+}
+
 static bool gTextAutoUpdatePending;
 static double gTextAutoUpdateChangedAt, gTextAutoUpdateCommitAt, gTextAutoUpdateLastFlushAt;
 static char gTextAutoUpdateClipId[64];
@@ -464,12 +489,19 @@ typedef struct {
 static ImportedMedia gImported[MAX_IMPORTED_MEDIA];
 static int gImportedCount;
 static int gMediaSelected = -1;
+/* Recovery restores library metadata asynchronously through the normal media inspector. */
+static char gRecoveryMediaPaths[MAX_IMPORTED_MEDIA][1024];
+static int gRecoveryMediaFolders[MAX_IMPORTED_MEDIA];
+static bool gRecoveryMediaConsumed[MAX_IMPORTED_MEDIA];
+static int gRecoveryMediaCount, gRecoveryMediaNext;
+static bool gRecoveryImportsActive;
 #define MAX_MEDIA_BINS 16
-typedef struct { char name[48]; Color accent; } MediaBin;
+typedef struct { char name[48]; Color accent; int parent; } MediaBin;
 static MediaBin gMediaBins[MAX_MEDIA_BINS];
 static int gMediaBinCount, gMediaActiveBin = -1;
 static int gMediaBinAssignment[MAX_IMPORTED_MEDIA];
-static Rectangle gMediaBinTabRects[MAX_MEDIA_BINS + 1];
+static Rectangle gMediaFolderRects[MAX_MEDIA_BINS];
+static Rectangle gMediaBackRect;
 static bool gMediaBinsInitialized;
 static bool gMediaContextOpen, gMediaInsertSubmenuOpen;
 static Vector2 gMediaContextPos;
@@ -477,6 +509,7 @@ static Vector2 gMediaContextPos;
 static Vector2 gPenPoints[STELLA_MASK_MAX_POINTS];
 static int gPenPointCount;
 static bool gPenPathClosed, gPenMaskEnabled;
+static bool gPenMaskOutlineVisible = true;
 static char gPenClipId[64];
 /* Preview mask gestures: Select drags the whole polygon; Ctrl+Pen drags one node. */
 static bool gPenMaskDragWhole, gPenNodeDragActive, gPenDragChanged;
@@ -544,7 +577,7 @@ typedef struct {
     int track, mediaIndex; /* 0..5 = video V1..V6, 6..11 = audio A1..A6 */
     float start, duration, sourceOffset, sourceDuration, transitionDuration, speed;
     float audioVolume, audioPan, audioFadeInDuration, audioFadeOutDuration;
-    bool hasAudio, audioFadeIn, audioFadeOut, isSubtitle, isTitle, isAdjustment;
+    bool hasAudio, audioFadeIn, audioFadeOut, isSubtitle, isTitle, isAdjustment, hasMask;
     TimelineKeyframeUi keyframes[32];
     int keyframeCount;
 } TimelineClipUi;
@@ -556,6 +589,32 @@ static float gSelectedKeyframeTime = -1.f;
 
 static TimelineClipUi gTimelineClips[MAX_TIMELINE_CLIPS];
 static int gTimelineClipCount;
+
+typedef struct { char clipId[64]; bool visible; } MaskOutlineState;
+static MaskOutlineState gMaskOutlineStates[MAX_TIMELINE_CLIPS];
+static int gMaskOutlineStateCount;
+
+static bool TimelineMaskOutlineVisible(const char *clipId) {
+    if (!clipId || !clipId[0]) return true;
+    for (int i = 0; i < gMaskOutlineStateCount; i++)
+        if (strcmp(gMaskOutlineStates[i].clipId, clipId) == 0)
+            return gMaskOutlineStates[i].visible;
+    return true;
+}
+
+static void TimelineSetMaskOutlineVisible(const char *clipId, bool visible) {
+    if (!clipId || !clipId[0]) return;
+    for (int i = 0; i < gMaskOutlineStateCount; i++) {
+        if (strcmp(gMaskOutlineStates[i].clipId, clipId) == 0) {
+            gMaskOutlineStates[i].visible = visible;
+            return;
+        }
+    }
+    if (gMaskOutlineStateCount >= MAX_TIMELINE_CLIPS) return;
+    MaskOutlineState *state = &gMaskOutlineStates[gMaskOutlineStateCount++];
+    snprintf(state->clipId, sizeof(state->clipId), "%s", clipId);
+    state->visible = visible;
+}
 static float gClipDragSnapshotStart[MAX_TIMELINE_CLIPS];
 static int gClipDragSnapshotTrack[MAX_TIMELINE_CLIPS];
 static bool gTimelineMultiSelect[MAX_TIMELINE_CLIPS];

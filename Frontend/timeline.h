@@ -2,7 +2,7 @@
 /* ------------------------------------------------------------------ */
 /* Rust-backed timeline and editing controls                            */
 /* ------------------------------------------------------------------ */
-static float TimelinePps(void) { return 21.5f * gTimelineZoom; }
+static float TimelinePps(void) { return TimelinePixelsPerSecond(); }
 #define TIMELINE_LANE_MIN 56.f
 #define TIMELINE_LANE_MAX 80.f
 #define TIMELINE_SUBTITLE_TRACK (TIMELINE_MAX_VIDEO_TRACKS + TIMELINE_MAX_AUDIO_TRACKS)
@@ -713,8 +713,8 @@ static int TimelineKeyframeHit(int clipIndex, Clay_BoundingBox bounds, Vector2 m
     for (int k = 0; k < clip->keyframeCount; k++) {
         float time = clip->keyframes[k].time;
         if (time < clip->start - .001f || time > clip->start + clip->duration + .001f) continue;
-        float x = bounds.x + (time - clip->start) / fmaxf(.001f, clip->duration) * bounds.width;
-        float y = bounds.y + 14.f;
+        float x = TimelineClipTimeToScreenX(bounds.x, clip->start, time);
+        float y = bounds.y + 13.f;
         if (fabsf(mouse.x - x) <= 13.f && fabsf(mouse.y - y) <= 15.f) return k;
     }
     return -1;
@@ -742,17 +742,46 @@ static int TimelineSelectedKeyframeIndex(int clipIndex) {
     return TimelineKeyframeAtTime(clipIndex, gSelectedKeyframeTime, .0015f);
 }
 
-static bool TimelineKeyframeToolbarButton(Clay_ElementId id, int icon, bool active, bool accent, float size) {
+static bool TimelineKeyframeToolbarButton(Clay_ElementId id, int icon, float size) {
     Bs b = Interact(id);
-    /* Keyframe navigation is deliberately icon-only: no nested button cards,
-       fills or borders. The diamond has its own cool accent so it reads as the
-       keyframe action without painting a background behind it. */
-    Clay_Color iconColor = accent
-        ? (active ? RGB(166, 244, 250) : RGB(91, 194, 211))
-        : RGB(143, 147, 158);
-    iconColor = Mix(iconColor, C_TEXT, b.hover * .62f);
+    /* The toolbar's keyframe action stays neutral grey, matching the previous /
+       next controls. Cyan is reserved for keyframes placed on timeline clips. */
+    Clay_Color iconColor = Mix(RGB(143, 147, 158), C_TEXT, b.hover * .62f);
     CLAY(id, {.layout = {.sizing = {FIX(size), FIX(30)}, .childAlignment = AL_C}}) {
         Icon(icon, 15.5f, iconColor);
+    }
+    return b.clicked;
+}
+
+static float gTimelineToolShinePhase[9] = {-1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f};
+static bool gTimelineToolShineWasHovered[9];
+
+static bool TimelineToolIconButton(Clay_ElementId id, int icon, float box, float iconSize,
+                                   Clay_Color base, bool selected, float radius, int shineSlot) {
+    Bs b = Interact(id);
+    bool over = Clay_PointerOver(id);
+    if (shineSlot >= 0 && shineSlot < 9) {
+        if (!over) {
+            gTimelineToolShineWasHovered[shineSlot] = false;
+            gTimelineToolShinePhase[shineSlot] = -1.f;
+        } else {
+            if (!gTimelineToolShineWasHovered[shineSlot]) gTimelineToolShinePhase[shineSlot] = 0.f;
+            if (gTimelineToolShinePhase[shineSlot] >= 0.f) {
+                gTimelineToolShinePhase[shineSlot] += fmaxf(0.f, gDt) * 1.9f;
+                if (gTimelineToolShinePhase[shineSlot] >= 1.f) gTimelineToolShinePhase[shineSlot] = -1.f;
+            }
+            gTimelineToolShineWasHovered[shineSlot] = true;
+        }
+    }
+    Clay_Color iconColor = Mix(base, C_TEXT, b.hover);
+    Clay_Color background = selected
+        ? Mix(C_SEL, RGB(90, 95, 106), b.press * .6f)
+        : RGBA(255, 255, 255, 14 * b.hover + 56 * b.press);
+    float shine = (shineSlot >= 0 && shineSlot < 9) ? gTimelineToolShinePhase[shineSlot] : -1.f;
+    CLAY(id, {.layout = {.sizing = {FIX(box), FIX(box)}, .childAlignment = AL_C},
+              .backgroundColor = background, .cornerRadius = CLAY_CORNER_RADIUS(radius)}) {
+        CLAY_AUTO_ID({.layout = {.sizing = {FIX(iconSize), FIX(iconSize)}},
+                      .custom = {.customData = NC(K_TOOL_ICON, iconColor, iconColor, iconColor, shine, 0, icon)}}) {}
     }
     return b.clicked;
 }
@@ -767,6 +796,17 @@ static bool TimelineKeyframeAtPointer(Vector2 mouse) {
 
 /* Add an edit at the playhead without requiring a second click on a clip.
    Snapshot clip IDs because each split refreshes/reorders the Rust timeline. */
+/* Plain K and the toolbar action split only the primary selected clip.
+   If it is linked to source audio, timeline-core treats that pair as one edit
+   unit and splits the partner automatically. Shift+K uses the all-layer path. */
+static int TimelineCutSelectedAtPlayhead(void) {
+    if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return 0;
+    TimelineClipUi *clip = &gTimelineClips[gTimelineSelected];
+    if (gPlayhead <= clip->start + .001f ||
+        gPlayhead >= clip->start + clip->duration - .001f) return 0;
+    return PlutoTimelineSplit(gTimelineSelected, gPlayhead) ? 1 : 0;
+}
+
 static int TimelineCutAtPlayhead(bool includeVideo, bool includeAudio) {
     char splitIds[MAX_TIMELINE_CLIPS][64];
     int splitCount = 0;
@@ -941,9 +981,24 @@ static void TimelineClipLane(int track, float height) {
             Bs b = Interact(clipId);
             Clay_BoundingBox bb = Clay_GetElementData(clipId).boundingBox;
             Vector2 pointer = GetMousePosition();
+            bool maskRibbonPressed = false;
+            if (gTimelineClips[i].hasMask && bb.width >= 34.f && bb.height >= 24.f) {
+                Rectangle maskRibbon = {bb.x + bb.width - 22.f, bb.y + 3.f, 17.f, 16.f};
+                bool overMaskRibbon = CheckCollisionPointRec(pointer, maskRibbon);
+                if (overMaskRibbon) gHand = true;
+                if (overMaskRibbon && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                    bool nextVisible = !TimelineMaskOutlineVisible(gTimelineClips[i].id);
+                    TimelineSetMaskOutlineVisible(gTimelineClips[i].id, nextVisible);
+                    PlutoTimelineSelect(i);
+                    if (strcmp(gPenClipId, gTimelineClips[i].id) == 0)
+                        gPenMaskOutlineVisible = nextVisible;
+                    maskRibbonPressed = true;
+                    gPreviewDirty = true;
+                }
+            }
             bool keyframePressed = false;
             bool trimPressed = false;
-            if (!transitionPressed && gTimelineTool == 0 && !gTimelineScrubbing &&
+            if (!maskRibbonPressed && !transitionPressed && gTimelineTool == 0 && !gTimelineScrubbing &&
                 !gTimelineContextConsumedClick && gKeyframeDragClip < 0 &&
                 Clay_PointerOver(clipId) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
                 int hitKeyframe = TimelineKeyframeHit(i, bb, pointer);
@@ -960,7 +1015,7 @@ static void TimelineClipLane(int track, float height) {
                     gPreviewDebounce = 0.f;
                 }
             }
-            if (!keyframePressed && gClipTrimIndex < 0 && gClipDragIndex < 0 &&
+            if (!maskRibbonPressed && !keyframePressed && gClipTrimIndex < 0 && gClipDragIndex < 0 &&
                 !transitionPressed && gTimelineTool == 0 && !gTimelineScrubbing &&
                 !gTimelineContextConsumedClick && Clay_PointerOver(clipId) &&
                 IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -990,8 +1045,11 @@ static void TimelineClipLane(int track, float height) {
             }
             if (gKeyframeDragClip == i && gKeyframeDragIndex >= 0 &&
                 (IsMouseButtonDown(MOUSE_BUTTON_LEFT) || IsMouseButtonReleased(MOUSE_BUTTON_LEFT))) {
+                /* Use the same fixed pixels-per-second scale as the playhead
+                   and keyframe markers. Never divide by the rendered clip width:
+                   short clips may be visually expanded to the 46px minimum. */
                 float rawTime = gTimelineClips[i].start +
-                    (pointer.x - bb.x) / fmaxf(1.f, bb.width) * gTimelineClips[i].duration;
+                    (pointer.x - bb.x) / fmaxf(0.001f, TimelinePps());
                 float frameRate = (float)fmaxf(1, gPreviewFps);
                 float nextTime = roundf(rawTime * frameRate) / frameRate;
                 nextTime = fmaxf(gTimelineClips[i].start,
@@ -1012,7 +1070,7 @@ static void TimelineClipLane(int track, float height) {
                     gKeyframeDragIndex = -1;
                 }
             }
-            if (!keyframePressed && !trimPressed && gClipTrimIndex < 0 && gKeyframeDragClip < 0 && !transitionPressed && !gTimelineScrubbing && !gTimelineContextConsumedClick &&
+            if (!maskRibbonPressed && !keyframePressed && !trimPressed && gClipTrimIndex < 0 && gKeyframeDragClip < 0 && !transitionPressed && !gTimelineScrubbing && !gTimelineContextConsumedClick &&
                 Clay_PointerOver(clipId) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
                 gSelectedKeyframeClip = -1;
                 gSelectedKeyframeTime = -1.f;
@@ -1124,9 +1182,16 @@ static void TimelineClipLane(int track, float height) {
                 }
             }
             if (b.clicked && gTimelineTool == 2) {
-                float cutAt = (GetMousePosition().x - lane.x - gTimelinePan) / pps;
-                bool insideClip = cutAt > gTimelineClips[i].start + .001f &&
-                    cutAt < gTimelineClips[i].start + gTimelineClips[i].duration - .001f;
+                float rawCutAt = (GetMousePosition().x - lane.x - gTimelinePan) / pps;
+                /* Blade cuts land on the active timeline frame grid. Without
+                   this, pointer sub-pixels create fractional-frame segments;
+                   those tiny timing differences become visible as seams and
+                   make repeated cuts appear to creep along the timeline. */
+                const float cutFrameRate = (float)fmaxf(1, gPreviewFps);
+                const float cutFrameGuard = fmaxf(.0005f, .5f / cutFrameRate);
+                float cutAt = roundf(rawCutAt * cutFrameRate) / cutFrameRate;
+                bool insideClip = cutAt > gTimelineClips[i].start + cutFrameGuard &&
+                    cutAt < gTimelineClips[i].start + gTimelineClips[i].duration - cutFrameGuard;
                 double now = GetTime();
                 /* A split changes the clip geometry underneath the pointer. On a
                    double-click the second press can therefore resolve to a nearby
@@ -1559,38 +1624,33 @@ static void Timeline(void) {
 
     CLAY(CLAY_ID("Timeline"), {.layout = {COLM, .sizing = {GROW, CLAY_SIZING_FIXED(gTimeH)}}, PANEL}) {
         CLAY(CLAY_ID("TlBar"), {.layout = {.sizing = {GROW, FIX(56)}, .padding = {14, 12, 0, 0}, .childGap = 4, .childAlignment = AL_Y}}) {
-            if (IconBtn(CLAY_ID("ToolPtr"), I_POINTER, 36, 18, C_TEXT, gTimelineTool == 0, 9)) { gTimelineTool = 0; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
-            if (IconBtn(CLAY_ID("ToolHand"), I_HAND, 36, 18, C_DIM, gTimelineTool == 1, 9)) { gTimelineTool = 1; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
-            if (IconBtn(CLAY_ID("ToolCut"), I_BLADE, 36, 18, C_DIM, gTimelineTool == 2, 9)) { gTimelineTool = 2; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
-            if (IconBtn(CLAY_ID("ToolPlayheadCut"), I_PLAYHEAD_CUT, 36, 18, C_DIM, false, 9)) {
-                gTimelineTool = 0;
-                gTextInputFocused = false;
-                gTextFocusStartedAt = 0.0;
+            if (TimelineToolIconButton(CLAY_ID("ToolPtr"), I_POINTER, 36, 18, C_TEXT, gTimelineTool == 0, 9, 0)) { StellaSetTimelineTool(0); }
+            if (TimelineToolIconButton(CLAY_ID("ToolHand"), I_HAND, 36, 18.9f, C_DIM, gTimelineTool == 1, 9, 1)) { StellaSetTimelineTool(1); }
+            if (TimelineToolIconButton(CLAY_ID("ToolCut"), I_BLADE, 36, 18.9f, C_DIM, gTimelineTool == 2, 9, 2)) { StellaSetTimelineTool(2); }
+            if (TimelineToolIconButton(CLAY_ID("ToolPlayheadCut"), I_PLAYHEAD_CUT, 36, 18.9f, C_DIM, false, 9, 3)) {
+                StellaSetTimelineTool(0);
                 PlutoTimelineEndPropertyEdit();
-                TimelineCutAtPlayhead(true, true);
+                TimelineCutSelectedAtPlayhead();
             }
-            if (IconBtn(CLAY_ID("ToolText"), I_TEXT, 36, 18, C_DIM, gTimelineTool == 3, 9)) {
-                gTimelineTool = 3;
+            if (TimelineToolIconButton(CLAY_ID("ToolText"), I_TEXT, 36, 18.9f, C_DIM, gTimelineTool == 3, 9, 4)) {
+                StellaSetTimelineTool(3);
                 gRightTab = 3;
-                gTextInputFocused = false; gTextFocusStartedAt = 0.0;
                 gScroll = gScrollT = 0.f;
             }
-            if (IconBtn(CLAY_ID("ToolPen"), I_PEN, 36, 18, C_DIM, gTimelineTool == 4, 9)) {
-                gTimelineTool = 4;
-                gTextInputFocused = false;
-                gTextFocusStartedAt = 0.0;
+            if (TimelineToolIconButton(CLAY_ID("ToolPen"), I_PEN, 36, 18.9f, C_DIM, gTimelineTool == 4, 9, 5)) {
+                StellaSetTimelineTool(4);
             }
             GAPX(8)
             CLAY_AUTO_ID({.layout = {.sizing = {FIX(1), FIX(20)}}, .backgroundColor = RGB(46, 48, 54)}) {}
             GAPX(8)
-            if (IconBtn(CLAY_ID("ToolDel"), I_TRASH, 36, 18, C_DIM, false, 9)) PlutoTimelineDelete(gTimelineSelected);
+            if (TimelineToolIconButton(CLAY_ID("ToolDel"), I_TRASH, 36, 18.9f, C_DIM, false, 9, 6)) PlutoTimelineDelete(gTimelineSelected);
             GAPX(8)
-            if (IconBtn(CLAY_ID("Undo"), I_UNDO, 34, 16, RGB(143, 146, 155), false, 8)) TimelineHistoryAction(false);
-            if (IconBtn(CLAY_ID("Redo"), I_REDO, 34, 16, RGB(143, 146, 155), false, 8)) TimelineHistoryAction(true);
+            if (TimelineToolIconButton(CLAY_ID("Undo"), I_UNDO, 34, 16.8f, RGB(143, 146, 155), false, 8, 7)) TimelineHistoryAction(false);
+            if (TimelineToolIconButton(CLAY_ID("Redo"), I_REDO, 34, 16.8f, RGB(143, 146, 155), false, 8, 8)) TimelineHistoryAction(true);
             HSPACE
             int keyframeOnPlayhead = TimelineKeyframeAtPlayhead(gTimelineSelected);
             CLAY(CLAY_ID("KfGroup"), {.layout = {.sizing = {FIT, FIX(32)}, .childGap = 8, .childAlignment = AL_Y}}) {
-                if (TimelineKeyframeToolbarButton(CLAY_ID("KfPrev"), I_KF_PREV, false, false, 30) &&
+                if (TimelineKeyframeToolbarButton(CLAY_ID("KfPrev"), I_KF_PREV, 30) &&
                     gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
                     float prev = -1.f;
                     TimelineClipUi *clip = &gTimelineClips[gTimelineSelected];
@@ -1607,8 +1667,7 @@ static void Timeline(void) {
                     gPreviewDirty = true; gPreviewDebounce = 0.f;
                 }
                 if (TimelineKeyframeToolbarButton(CLAY_ID("KfToggle"),
-                            keyframeOnPlayhead >= 0 ? I_KF_DIAMOND_MINUS : I_KF_DIAMOND,
-                            keyframeOnPlayhead >= 0, true, 32) && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
+                            keyframeOnPlayhead >= 0 ? I_KF_DIAMOND_MINUS : I_KF_DIAMOND, 32) && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
                     if (keyframeOnPlayhead >= 0) {
                         float at = gTimelineClips[gTimelineSelected].keyframes[keyframeOnPlayhead].time;
                         PlutoTimelineDeleteKeyframe(gTimelineSelected, at);
@@ -1617,7 +1676,7 @@ static void Timeline(void) {
                         gSelectedKeyframeTime = gPlayhead;
                     }
                 }
-                if (TimelineKeyframeToolbarButton(CLAY_ID("KfNext"), I_KF_NEXT, false, false, 30) &&
+                if (TimelineKeyframeToolbarButton(CLAY_ID("KfNext"), I_KF_NEXT, 30) &&
                     gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
                     float next = -1.f;
                     TimelineClipUi *clip = &gTimelineClips[gTimelineSelected];

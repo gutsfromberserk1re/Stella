@@ -593,15 +593,31 @@ static void AudioPlaybackShutdown(void) {
 /* ------------------------------------------------------------------ */
 /* UI: top bar                                                         */
 /* ------------------------------------------------------------------ */
+static float gAppLogoShinePhase = -1.f;
+static bool gAppLogoShineWasHovered;
+
 static void TopBar(void) {
+    Clay_ElementId logoId = CLAY_ID("Logo");
+    bool logoHovered = Clay_PointerOver(logoId);
+    if (!logoHovered) {
+        gAppLogoShineWasHovered = false;
+        gAppLogoShinePhase = -1.f;
+    } else {
+        if (!gAppLogoShineWasHovered) gAppLogoShinePhase = 0.f;
+        if (gAppLogoShinePhase >= 0.f) {
+            gAppLogoShinePhase += fmaxf(0.f, gDt) * 1.9f;
+            if (gAppLogoShinePhase >= 1.f) gAppLogoShinePhase = -1.f;
+        }
+        gAppLogoShineWasHovered = true;
+    }
     CLAY(CLAY_ID("TopBar"), {.layout = {.sizing = {GROW, FIX(48)}, .padding = {12, 12, 0, 0}, .childAlignment = AL_Y}}) {
-        CLAY(CLAY_ID("LeftCluster"), {.layout = {.sizing = {FIX(316), FIT}, .childAlignment = AL_Y}}) {
-            CLAY(CLAY_ID("Logo"), {.layout = {.sizing = {FIX(34), FIX(34)}},
-                                    .custom = {.customData = NC(K_APP_LOGO, C_TEXT, C_TEXT, C_CARD, 0, 0, 0)}}) {}
+        CLAY(CLAY_ID("LeftCluster"), {.layout = {.sizing = {FIX(328), FIT}, .childAlignment = AL_Y}}) {
+            CLAY(logoId, {.layout = {.sizing = {FIX(37.4f), FIX(37.4f)}},
+                          .custom = {.customData = NC(K_APP_LOGO, C_TEXT, C_TEXT, C_CARD, gAppLogoShinePhase, 0, 0)}}) {}
             GAPX(14)
-            Tx("Stella", 17, C_TEXT, 0);
+            Tx("Stella", 18.7f, C_TEXT, 0);
             GAPX(40)
-            Tx("Untitled Project", 15, C_DIM, 0);
+            Tx("Untitled Project", 16.9f, C_DIM, 0);
         }
         Clay_ElementId ex = CLAY_ID("Export");
         Bs b = Interact(ex);
@@ -809,6 +825,7 @@ int main(void) {
             OutputDebugStringA("Stella: WGPU/OpenGL sharing unavailable; preview will use async readback\n");
 #endif
         PlutoTimelineCall("{\"command\":\"timeline_get\"}");
+        PlutoAutosaveOfferRecovery();
     }
     SetWindowMinSize(1180, 720);
 #ifdef _WIN32
@@ -974,24 +991,23 @@ int main(void) {
             if (gCtrlDown && IsKeyPressed(KEY_Z)) TimelineHistoryAction(gShiftDown);
             else if (gCtrlDown && IsKeyPressed(KEY_Y)) TimelineHistoryAction(true);
             else if (!gCtrlDown && !altDown) {
-                if (IsKeyPressed(KEY_V)) { gTimelineTool = 0; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
-                if (IsKeyPressed(KEY_H)) { gTimelineTool = 1; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
-                if (IsKeyPressed(KEY_C)) { gTimelineTool = 2; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
-                if (IsKeyPressed(KEY_T)) { gTimelineTool = 3; gRightTab = 3; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
-                if (IsKeyPressed(KEY_P)) { gTimelineTool = 4; gTextInputFocused = false; gTextFocusStartedAt = 0.0; }
+                if (IsKeyPressed(KEY_V)) StellaSetTimelineTool(0);
+                if (IsKeyPressed(KEY_H)) StellaSetTimelineTool(1);
+                if (IsKeyPressed(KEY_C)) StellaSetTimelineTool(2);
+                if (IsKeyPressed(KEY_T)) { StellaSetTimelineTool(3); gRightTab = 3; }
+                if (IsKeyPressed(KEY_P)) StellaSetTimelineTool(4);
                 if (IsKeyPressed(KEY_S)) PlutoTimelineSnap(!gTimelineSnap);
             }
         }
         bool kPressed = IsKeyPressed(KEY_K);
         bool kShift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
-        bool kCtrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
         if (gEditValueId == 0 && !textEntryOwnsKeyboard && !gTimelinePlaying && kPressed) {
-            /* Plain K cuts every clip under the playhead. Shift+K scopes to
-               video, Ctrl+K to audio, and Ctrl+Shift+K to both. */
-            bool includeVideo = !kCtrl || kShift;
-            bool includeAudio = !kShift || kCtrl;
-            TimelineCutAtPlayhead(includeVideo, includeAudio);
-            gTimelineTool = 0;
+            /* K cuts only the selected clip (and its linked AV partner, if any).
+               Shift+K is the explicit all-layers cut at the playhead. */
+            PlutoTimelineEndPropertyEdit();
+            if (kShift) TimelineCutAtPlayhead(true, true);
+            else TimelineCutSelectedAtPlayhead();
+            StellaSetTimelineTool(0);
         }
         if (gEditValueId == 0 && !textEntryOwnsKeyboard && !gTimelinePlaying && IsKeyPressed(KEY_DELETE) &&
             gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
@@ -1086,7 +1102,9 @@ int main(void) {
 
         if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) gDragId = 0;
         PlutoPollBackend();
+        PlutoAutosaveQueueRecoveryImports();
         PlutoWhisperApplyTranscriptionResult();
+        PlutoAutosaveTick();
         gCustN = 0; gHand = false; gCross = false; gResize = 0; gScrubCursor = false;
         gMediaHoverName[0] = 0;
         Clay_RenderCommandArray cmds = BuildUI();
@@ -1131,6 +1149,9 @@ int main(void) {
                        gCross ? MOUSE_CURSOR_CROSSHAIR : gScrubCursor ? MOUSE_CURSOR_RESIZE_EW :
                        gHand ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
     }
+    PlutoTextAutoUpdateFlush();
+    PlutoTimelineEndPropertyEdit();
+    (void)PlutoAutosaveSave(true);
     AudioPlaybackShutdown();
     PlutoReleasePreviewPbos();
     PlutoUnloadMedia();

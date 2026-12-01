@@ -888,6 +888,7 @@ static bool PlutoSyncTimeline(const char *json) {
             PlutoJsonBoolPath(begin, end, "props.text.isSubtitle", &clip->isSubtitle);
             PlutoJsonBoolPath(begin, end, "props.text.isTitle", &clip->isTitle);
             PlutoJsonBoolPath(begin, end, "props.adjustmentLayer.enabled", &clip->isAdjustment);
+            PlutoJsonBoolPath(begin, end, "props.mask.enabled", &clip->hasMask);
             PlutoJsonStringPath(begin, end, "props.text.sourceClipId", clip->subtitleSourceId, sizeof(clip->subtitleSourceId));
             if (clip->isSubtitle)
                 PlutoJsonStringPath(begin, end, "props.text.content", clip->subtitleText, sizeof(clip->subtitleText));
@@ -1000,6 +1001,20 @@ static void PlutoJsonEscape(const char *src, char *dst, size_t cap) {
         else dst[n++] = (char)c;
     }
     dst[n] = 0;
+}
+
+static int PlutoRecoveryMediaFolderForPath(const char *path) {
+    /* -2 means this was not a path from the recovery snapshot; -1 is a valid
+       assignment to the root library (All Media). Keep matching after the
+       initial import queue so a missing file can be reimported later. */
+    if (!path || !path[0]) return -2;
+    for (int i = 0; i < gRecoveryMediaCount; i++) {
+        if (!gRecoveryMediaConsumed[i] && strcmp(path, gRecoveryMediaPaths[i]) == 0) {
+            gRecoveryMediaConsumed[i] = true;
+            return gRecoveryMediaFolders[i];
+        }
+    }
+    return -2;
 }
 
 static bool PlutoTimelineAddMedia(int mediaIndex, float start, int track) {
@@ -1687,8 +1702,10 @@ static void PlutoPollBackend(void) {
                 PlutoJsonNumber(event, "duration", &duration) && gImportedCount < MAX_IMPORTED_MEDIA) {
                 int importedIndex = gImportedCount++;
                 ImportedMedia *asset = &gImported[importedIndex];
-                /* New imports start in All, even after the bins were initialized. */
-                gMediaBinAssignment[importedIndex] = -1;
+                /* Restored media returns to its saved folder; ordinary imports
+                   still land in the folder currently open in the Library. */
+                int recoveredFolder = PlutoRecoveryMediaFolderForPath(path);
+                gMediaBinAssignment[importedIndex] = recoveredFolder != -2 ? recoveredFolder : gMediaActiveBin;
                 strncpy(asset->path, path, sizeof(asset->path) - 1);
                 strncpy(asset->name, name, sizeof(asset->name) - 1);
                 strncpy(asset->kind, kind, sizeof(asset->kind) - 1);
@@ -1733,6 +1750,7 @@ static void PlutoPollBackend(void) {
 #else
                 gBackendMessage[0] = 0;
 #endif
+                if (gRecoveryImportsActive) PlutoTimelineCall("{\"command\":\"timeline_get\"}");
             }
         } else {
             PlutoJsonString(event, "error", gBackendMessage, sizeof(gBackendMessage));
@@ -2139,7 +2157,419 @@ static bool PlutoRequestRelinkClipFile(int clipIndex) {
     return true;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Crash-safe project autosave and recovery                                  */
+/* ------------------------------------------------------------------------- */
+#define STELLA_AUTOSAVE_INTERVAL_SECONDS 15.0
+#define STELLA_RECOVERY_MAX_BYTES (128u * 1024u * 1024u)
+static wchar_t gStellaAutosavePath[32768];
+static wchar_t gStellaAutosaveTempPath[32768];
+static bool gStellaAutosavePathsReady;
+static uint64_t gStellaAutosaveLastHash;
+static double gStellaAutosaveLastAttempt;
+
+static uint64_t PlutoAutosaveHash(const char *data, size_t length) {
+    uint64_t hash = 14695981039346656037ull;
+    /* Ignore the informational timestamp: identical project state should not
+       trigger another full disk write just because 15 seconds elapsed. */
+    size_t skipBegin = length, skipEnd = length;
+    const char *stamp = strstr(data, "\"savedAt\":\"");
+    if (stamp && stamp < data + length) {
+        const char *value = stamp + strlen("\"savedAt\":\"");
+        const char *closing = (const char *)memchr(value, '"', (size_t)((data + length) - value));
+        if (closing) { skipBegin = (size_t)(stamp - data); skipEnd = (size_t)(closing - data) + 1u; }
+    }
+    for (size_t i = 0; i < length; i++) {
+        if (i >= skipBegin && i < skipEnd) continue;
+        hash ^= (unsigned char)data[i]; hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+static bool PlutoAutosaveResolvePaths(void) {
+    if (gStellaAutosavePathsReady) return true;
+    wchar_t localAppData[32768] = {0};
+    DWORD chars = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData,
+                                           (DWORD)(sizeof(localAppData) / sizeof(localAppData[0])));
+    if (!chars || chars >= sizeof(localAppData) / sizeof(localAppData[0])) return false;
+    wchar_t stellaDir[32768] = {0}, recoveryDir[32768] = {0};
+    if (swprintf(stellaDir, sizeof(stellaDir) / sizeof(stellaDir[0]), L"%ls\\Stella", localAppData) < 0 ||
+        swprintf(recoveryDir, sizeof(recoveryDir) / sizeof(recoveryDir[0]), L"%ls\\Recovery", stellaDir) < 0 ||
+        swprintf(gStellaAutosavePath, sizeof(gStellaAutosavePath) / sizeof(gStellaAutosavePath[0]),
+                 L"%ls\\autosave.json", recoveryDir) < 0 ||
+        swprintf(gStellaAutosaveTempPath, sizeof(gStellaAutosaveTempPath) / sizeof(gStellaAutosaveTempPath[0]),
+                 L"%ls\\autosave.json.tmp", recoveryDir) < 0) return false;
+    if (!CreateDirectoryW(stellaDir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    if (!CreateDirectoryW(recoveryDir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    gStellaAutosavePathsReady = true;
+    return true;
+}
+
+static bool PlutoAutosaveWriteAtomic(const char *data, size_t length) {
+    if (!PlutoAutosaveResolvePaths()) return false;
+    HANDLE file = CreateFileW(gStellaAutosaveTempPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    size_t offset = 0;
+    bool okay = true;
+    while (offset < length) {
+        DWORD chunk = (DWORD)((length - offset) > 0x7ffff000u ? 0x7ffff000u : (length - offset));
+        DWORD written = 0;
+        if (!WriteFile(file, data + offset, chunk, &written, NULL) || written != chunk) { okay = false; break; }
+        offset += written;
+    }
+    if (okay && !FlushFileBuffers(file)) okay = false;
+    CloseHandle(file);
+    if (!okay) { DeleteFileW(gStellaAutosaveTempPath); return false; }
+    if (!MoveFileExW(gStellaAutosaveTempPath, gStellaAutosavePath,
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(gStellaAutosaveTempPath);
+        return false;
+    }
+    return true;
+}
+
+static bool PlutoAutosaveRead(char **outData, size_t *outLength) {
+    *outData = NULL; *outLength = 0;
+    if (!PlutoAutosaveResolvePaths()) return false;
+    HANDLE file = CreateFileW(gStellaAutosavePath, GENERIC_READ, FILE_SHARE_READ, NULL,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 ||
+        (unsigned long long)size.QuadPart > STELLA_RECOVERY_MAX_BYTES) {
+        CloseHandle(file); return false;
+    }
+    size_t length = (size_t)size.QuadPart;
+    char *data = (char *)malloc(length + 1);
+    if (!data) { CloseHandle(file); return false; }
+    size_t offset = 0; bool okay = true;
+    while (offset < length) {
+        DWORD chunk = (DWORD)((length - offset) > 0x7ffff000u ? 0x7ffff000u : (length - offset));
+        DWORD readBytes = 0;
+        if (!ReadFile(file, data + offset, chunk, &readBytes, NULL) || readBytes == 0) { okay = false; break; }
+        offset += readBytes;
+    }
+    CloseHandle(file);
+    if (!okay) { free(data); return false; }
+    data[length] = 0;
+    *outData = data; *outLength = length;
+    return true;
+}
+
+static bool PlutoAutosaveAppend(char *buffer, size_t capacity, size_t *used, const char *format, ...) {
+    if (*used >= capacity) return false;
+    va_list args; va_start(args, format);
+    int count = vsnprintf(buffer + *used, capacity - *used, format, args);
+    va_end(args);
+    if (count < 0 || (size_t)count >= capacity - *used) return false;
+    *used += (size_t)count;
+    return true;
+}
+
+static bool PlutoAutosaveBuild(char **outData, size_t *outLength) {
+    *outData = NULL; *outLength = 0;
+    if (!gBackend.request || !gBackend.release) return false;
+    char *response = gBackend.request("{\"command\":\"timeline_get\"}");
+    if (!response) return false;
+    const char *responseEnd = response + strlen(response);
+    const char *timelineBegin = NULL, *timelineEnd = NULL;
+    bool gotTimeline = strstr(response, "\"ok\":true") &&
+        PlutoJsonMemberRange(response, responseEnd, "result", &timelineBegin, &timelineEnd);
+    if (!gotTimeline) { gBackend.release(response); return false; }
+
+    const size_t mediaCapacity = (size_t)MAX_IMPORTED_MEDIA * 2u * (sizeof(gImported[0].path) * 6u + 160u) + 8u;
+    const size_t folderCapacity = (size_t)MAX_MEDIA_BINS * 512u + 8u;
+    char *mediaJson = (char *)calloc(1, mediaCapacity);
+    char *folderJson = (char *)calloc(1, folderCapacity);
+    if (!mediaJson || !folderJson) { free(mediaJson); free(folderJson); gBackend.release(response); return false; }
+    size_t mediaUsed = 0, folderUsed = 0;
+    bool okay = PlutoAutosaveAppend(mediaJson, mediaCapacity, &mediaUsed, "[");
+    int writtenMedia = 0;
+    for (int i = 0; okay && i < gImportedCount; i++) {
+        char escaped[sizeof(gImported[i].path) * 6u + 1u];
+        PlutoJsonEscape(gImported[i].path, escaped, sizeof(escaped));
+        okay = PlutoAutosaveAppend(mediaJson, mediaCapacity, &mediaUsed,
+            "%s{\"path\":\"%s\",\"folder\":%d}", writtenMedia ? "," : "", escaped, gMediaBinAssignment[i]);
+        writtenMedia++;
+    }
+    /* Keep temporarily unavailable or failed-to-import paths in recovery data.
+       A user can reconnect the drive and reimport them after the session opens. */
+    for (int i = 0; okay && i < gRecoveryMediaCount; i++) {
+        if (gRecoveryMediaConsumed[i]) continue;
+        bool alreadyImported = false;
+        for (int j = 0; j < gImportedCount; j++)
+            if (strcmp(gImported[j].path, gRecoveryMediaPaths[i]) == 0) { alreadyImported = true; break; }
+        if (alreadyImported || !gRecoveryMediaPaths[i][0]) continue;
+        char escaped[sizeof(gRecoveryMediaPaths[i]) * 6u + 1u];
+        PlutoJsonEscape(gRecoveryMediaPaths[i], escaped, sizeof(escaped));
+        okay = PlutoAutosaveAppend(mediaJson, mediaCapacity, &mediaUsed,
+            "%s{\"path\":\"%s\",\"folder\":%d}", writtenMedia ? "," : "", escaped, gRecoveryMediaFolders[i]);
+        writtenMedia++;
+    }
+    if (okay) okay = PlutoAutosaveAppend(mediaJson, mediaCapacity, &mediaUsed, "]");
+    if (okay) okay = PlutoAutosaveAppend(folderJson, folderCapacity, &folderUsed, "[");
+    for (int i = 0; okay && i < gMediaBinCount; i++) {
+        char escaped[sizeof(gMediaBins[i].name) * 6u + 1u];
+        PlutoJsonEscape(gMediaBins[i].name, escaped, sizeof(escaped));
+        Color accent = gMediaBins[i].accent;
+        okay = PlutoAutosaveAppend(folderJson, folderCapacity, &folderUsed,
+            "%s{\"name\":\"%s\",\"parent\":%d,\"accent\":[%u,%u,%u,%u]}",
+            i ? "," : "", escaped, gMediaBins[i].parent,
+            (unsigned)accent.r, (unsigned)accent.g, (unsigned)accent.b, (unsigned)accent.a);
+    }
+    if (okay) okay = PlutoAutosaveAppend(folderJson, folderCapacity, &folderUsed, "]");
+
+    size_t timelineLength = (size_t)(timelineEnd - timelineBegin);
+    size_t capacity = timelineLength + mediaUsed + folderUsed + 4096u;
+    char *json = okay ? (char *)calloc(1, capacity) : NULL;
+    if (!json) okay = false;
+    size_t used = 0;
+    SYSTEMTIME now; GetLocalTime(&now);
+    if (okay) okay = PlutoAutosaveAppend(json, capacity, &used,
+        "{\"format\":\"StellaRecovery\",\"version\":1,\"savedAt\":\"%04u-%02u-%02uT%02u:%02u:%02u\","
+        "\"playhead\":%.6f,\"previewResolution\":%d,\"previewFps\":%d,\"activeFolder\":%d,"
+        "\"timeline\":%.*s,\"folders\":%s,\"media\":%s}",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+        (double)gPlayhead, gPreviewRes, gPreviewFps, gMediaActiveBin,
+        (int)timelineLength, timelineBegin, folderJson, mediaJson);
+    free(mediaJson); free(folderJson); gBackend.release(response);
+    if (!okay) { free(json); return false; }
+    *outData = json; *outLength = used;
+    return true;
+}
+
+static bool PlutoAutosaveBusy(void) {
+    bool sliderDragging = false, wheelDragging = false, effectDragging = false;
+    for (int i = 0; i < NSL; i++) sliderDragging = sliderDragging || gSlDrag[i];
+    for (int i = 0; i < 3; i++) wheelDragging = wheelDragging || gWhDrag[i];
+    for (int i = 0; i < VIDEO_FX_COUNT; i++)
+        for (int p = 0; p < 3; p++) effectDragging = effectDragging || gFxSlDrag[i][p];
+    for (int i = 0; i < EXTRA_FX_COUNT; i++)
+        for (int p = 0; p < 4; p++) effectDragging = effectDragging || gExtraFxSlDrag[i][p];
+    for (int i = 0; i < 4; i++) wheelDragging = wheelDragging || gTextWheelDrag[i];
+    return gTimelinePropertyEditOpen || gValueDragging || gRotDrag || sliderDragging ||
+        wheelDragging || effectDragging || gFilterIntensityDrag || gDragTextWheel >= 0 ||
+        gTextBoxDragging || gKeyframeDragClip >= 0 || gClipDragIndex >= 0 || gClipTrimIndex >= 0 ||
+        gTimelinePanning || gTimelineScrubbing || gPenMaskDragWhole || gPenNodeDragActive ||
+        gMediaDragIndex >= 0 || gImportJobCount > 0 || gTextAutoUpdatePending;
+}
+
+static bool PlutoAutosaveSave(bool force) {
+    if (PlutoAutosaveBusy() && !force) return false;
+    char *json = NULL; size_t length = 0;
+    if (!PlutoAutosaveBuild(&json, &length)) return false;
+    uint64_t hash = PlutoAutosaveHash(json, length);
+    if (!force && hash == gStellaAutosaveLastHash) {
+        free(json); gStellaAutosaveLastAttempt = GetTime(); return true;
+    }
+    bool okay = true;
+    if (gTimelineClipCount == 0 && gImportedCount == 0 && gMediaBinCount == 0) {
+        if (PlutoAutosaveResolvePaths()) DeleteFileW(gStellaAutosavePath);
+        gStellaAutosaveLastHash = hash;
+    } else if (PlutoAutosaveWriteAtomic(json, length)) {
+        gStellaAutosaveLastHash = hash;
+    } else okay = false;
+    free(json);
+    gStellaAutosaveLastAttempt = GetTime();
+    return okay;
+}
+
+static void PlutoAutosaveTick(void) {
+    double now = GetTime();
+    if (now - gStellaAutosaveLastAttempt < STELLA_AUTOSAVE_INTERVAL_SECONDS) return;
+    if (!PlutoAutosaveBusy()) {
+        gStellaAutosaveLastAttempt = now;
+        (void)PlutoAutosaveSave(false);
+    }
+}
+
+static bool PlutoAutosaveNextObject(const char **cursor, const char *end,
+                                    const char **objectBegin, const char **objectEnd) {
+    const char *p = *cursor;
+    while (p < end && (*p == ',' || *p == ' ' || *p == '\r' || *p == '\n' || *p == '\t')) p++;
+    if (p >= end || *p == ']') { *cursor = p < end ? p + 1 : end; return false; }
+    if (*p != '{') return false;
+    const char *begin = p; int depth = 0; bool inString = false, escaped = false;
+    for (; p < end; p++) {
+        char c = *p;
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') inString = false;
+            continue;
+        }
+        if (c == '"') inString = true;
+        else if (c == '{') depth++;
+        else if (c == '}' && --depth == 0) { p++; *objectBegin = begin; *objectEnd = p; *cursor = p; return true; }
+    }
+    return false;
+}
+
+static void PlutoAutosaveRestoreFolders(const char *data, const char *end) {
+    gMediaBinCount = 0;
+    for (int i = 0; i < MAX_MEDIA_BINS; i++) gMediaBins[i] = (MediaBin){0};
+    const char *arrayBegin = NULL, *arrayEnd = NULL;
+    if (PlutoJsonMemberRange(data, end, "folders", &arrayBegin, &arrayEnd) && *arrayBegin == '[') {
+        const char *cursor = arrayBegin + 1;
+        while (gMediaBinCount < MAX_MEDIA_BINS) {
+            const char *begin = NULL, *finish = NULL;
+            if (!PlutoAutosaveNextObject(&cursor, arrayEnd - 1, &begin, &finish)) break;
+            int index = gMediaBinCount++;
+            MediaBin *folder = &gMediaBins[index];
+            PlutoJsonStringRange(begin, finish, "name", folder->name, sizeof(folder->name));
+            double value = -1.0;
+            if (PlutoJsonNumberRange(begin, finish, "parent", &value) && isfinite(value) &&
+                value >= -1.0 && value <= (double)index)
+                folder->parent = (int)value;
+            /* Ignore invalid/self/forward parent references from a damaged or
+               hand-edited snapshot instead of creating an un-browsable folder. */
+            if (folder->parent < -1 || folder->parent >= index) folder->parent = -1;
+            const char *accent = NULL, *accentEnd = NULL;
+            if (PlutoJsonMemberRange(begin, finish, "accent", &accent, &accentEnd) && *accent == '[') {
+                unsigned char channels[4] = {220, 112, 166, 255};
+                const char *p = accent + 1;
+                for (int c = 0; c < 4 && p < accentEnd; c++) {
+                    char *tail = NULL; long n = strtol(p, &tail, 10);
+                    if (tail == p) break;
+                    if (n < 0) n = 0;
+                    if (n > 255) n = 255;
+                    channels[c] = (unsigned char)n; p = tail;
+                    while (p < accentEnd && (*p == ',' || *p == ' ')) p++;
+                }
+                folder->accent = (Color){channels[0], channels[1], channels[2], channels[3]};
+            } else folder->accent = (Color){220, 112, 166, 255};
+        }
+    }
+    gMediaBinsInitialized = true;
+    gMediaActiveBin = -1;
+    double active = -1.0;
+    if (PlutoJsonNumberRange(data, end, "activeFolder", &active) && active >= 0.0 && active < gMediaBinCount)
+        gMediaActiveBin = (int)active;
+}
+
+static void PlutoAutosaveRestoreMediaList(const char *data, const char *end) {
+    gRecoveryMediaCount = gRecoveryMediaNext = 0;
+    gRecoveryImportsActive = false;
+    memset(gRecoveryMediaConsumed, 0, sizeof(gRecoveryMediaConsumed));
+    for (int i = 0; i < MAX_IMPORTED_MEDIA; i++) {
+        gRecoveryMediaPaths[i][0] = 0; gRecoveryMediaFolders[i] = -1; gMediaBinAssignment[i] = -1;
+    }
+    const char *arrayBegin = NULL, *arrayEnd = NULL;
+    if (!PlutoJsonMemberRange(data, end, "media", &arrayBegin, &arrayEnd) || *arrayBegin != '[') return;
+    const char *cursor = arrayBegin + 1;
+    while (gRecoveryMediaCount < MAX_IMPORTED_MEDIA) {
+        const char *begin = NULL, *finish = NULL;
+        if (!PlutoAutosaveNextObject(&cursor, arrayEnd - 1, &begin, &finish)) break;
+        int index = gRecoveryMediaCount;
+        if (!PlutoJsonStringRange(begin, finish, "path", gRecoveryMediaPaths[index], sizeof(gRecoveryMediaPaths[index]))) continue;
+        double folder = -1.0;
+        PlutoJsonNumberRange(begin, finish, "folder", &folder);
+        int folderIndex = -1;
+        if (isfinite(folder) && folder >= 0.0 && folder < (double)gMediaBinCount)
+            folderIndex = (int)folder;
+        gRecoveryMediaFolders[index] = folderIndex;
+        gRecoveryMediaCount++;
+    }
+    gRecoveryImportsActive = gRecoveryMediaCount > 0;
+}
+
+static bool PlutoAutosaveRestoreFile(void) {
+    char *data = NULL; size_t length = 0;
+    if (!PlutoAutosaveRead(&data, &length)) return false;
+    const char *end = data + length;
+    double version = 0.0;
+    char format[64] = {0};
+    const char *timelineBegin = NULL, *timelineEnd = NULL;
+    bool valid = PlutoJsonStringRange(data, end, "format", format, sizeof(format)) &&
+        strcmp(format, "StellaRecovery") == 0 &&
+        PlutoJsonNumberRange(data, end, "version", &version) && version == 1.0 &&
+        PlutoJsonMemberRange(data, end, "timeline", &timelineBegin, &timelineEnd) && *timelineBegin == '{';
+    if (!valid) { free(data); return false; }
+    size_t requestCapacity = (size_t)(timelineEnd - timelineBegin) + 96u;
+    char *request = (char *)malloc(requestCapacity);
+    if (!request) { free(data); return false; }
+    int written = snprintf(request, requestCapacity, "{\"command\":\"timeline_restore\",\"timeline\":%.*s}",
+                           (int)(timelineEnd - timelineBegin), timelineBegin);
+    char *response = written > 0 && (size_t)written < requestCapacity && gBackend.request
+        ? gBackend.request(request) : NULL;
+    free(request);
+    bool okay = response && strstr(response, "\"ok\":true") != NULL;
+    if (okay) {
+        PlutoSyncTimeline(response);
+        double value = 0.0;
+        if (PlutoJsonNumberRange(data, end, "playhead", &value) && isfinite(value))
+            gPlayhead = fmaxf(0.f, fminf((float)TimelineDuration(), (float)value));
+        if (PlutoJsonNumberRange(data, end, "previewResolution", &value) && value >= 240 && value <= 1080) gPreviewRes = (int)value;
+        if (PlutoJsonNumberRange(data, end, "previewFps", &value) && value >= 12 && value <= 120) gPreviewFps = (int)value;
+        PlutoAutosaveRestoreFolders(data, end);
+        PlutoAutosaveRestoreMediaList(data, end);
+        gMediaSelected = -1;
+        gPreviewDirty = true;
+        gPreviewDebounce = 1.f;
+    } else if (response) {
+        PlutoJsonString(response, "error", gBackendMessage, sizeof(gBackendMessage));
+    }
+    if (response) gBackend.release(response);
+    free(data);
+    return okay;
+}
+
+static void PlutoAutosaveQueueRecoveryImports(void) {
+    if (!gRecoveryImportsActive || !gBackend.submit) return;
+    while (gRecoveryMediaNext < gRecoveryMediaCount && gImportJobCount < MAX_IMPORT_JOBS) {
+        int index = gRecoveryMediaNext;
+        const char *path = gRecoveryMediaPaths[index];
+        if (!path[0] || !FileExists(path)) {
+            gRecoveryMediaNext++;
+            continue;
+        }
+        char escaped[sizeof(gRecoveryMediaPaths[index]) * 6u + 1u];
+        PlutoJsonEscape(path, escaped, sizeof(escaped));
+        size_t cap = strlen(escaped) + 80u;
+        char *request = (char *)malloc(cap);
+        if (!request) return;
+        int length = snprintf(request, cap, "{\"command\":\"inspect_media\",\"path\":\"%s\"}", escaped);
+        uint64_t id = length > 0 && (size_t)length < cap ? gBackend.submit(request) : 0;
+        free(request);
+        if (!id) return;
+        if (!PlutoImportJobAdd(id, path)) return;
+        gRecoveryMediaNext++;
+    }
+    if (gRecoveryMediaNext >= gRecoveryMediaCount && gImportJobCount == 0)
+        gRecoveryImportsActive = false;
+}
+
+static void PlutoAutosaveOfferRecovery(void) {
+    if (!PlutoAutosaveResolvePaths()) return;
+    DWORD attributes = GetFileAttributesW(gStellaAutosavePath);
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) return;
+    int answer = MessageBoxW((HWND)GetWindowHandle(),
+        L"Stella found an autosaved project from your previous session.\n\nWould you like to recover it?\n\nMedia files must still be available at their original locations.",
+        L"Recover previous Stella session?", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND);
+    if (answer == IDYES) {
+        if (!PlutoAutosaveRestoreFile()) {
+            MessageBoxW((HWND)GetWindowHandle(),
+                L"Stella could not restore this recovery file. It has been kept for inspection.",
+                L"Recovery failed", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+            return;
+        }
+        gStellaAutosaveLastHash = 0;
+        gStellaAutosaveLastAttempt = GetTime();
+    } else {
+        DeleteFileW(gStellaAutosavePath);
+        gStellaAutosaveLastHash = 0;
+    }
+}
+
 #else
+/* The Windows build owns the recovery file. Keep the shared frontend entry
+   points available on other platforms until their native storage backends
+   are implemented, so the cross-platform UI still compiles cleanly. */
+static void PlutoAutosaveOfferRecovery(void) {}
+static void PlutoAutosaveQueueRecoveryImports(void) {}
+static void PlutoAutosaveTick(void) {}
+static bool PlutoAutosaveSave(bool force) { (void)force; return false; }
 typedef struct { int unavailable; } PlutoBackend;
 static PlutoBackend gBackend;
 static bool PlutoBackendLoad(void) { return false; }
@@ -2178,6 +2608,10 @@ static void PlutoUnloadMedia(void) {}
 static void PlutoRequestMediaImport(void) {}
 static bool PlutoTimelineReattachAudio(int videoIndex, int audioIndex) { (void)videoIndex; (void)audioIndex; return false; }
 static bool PlutoRequestRelinkClipFile(int clipIndex) { (void)clipIndex; return false; }
+static void PlutoAutosaveOfferRecovery(void) {}
+static void PlutoAutosaveQueueRecoveryImports(void) {}
+static void PlutoAutosaveTick(void) {}
+static bool PlutoAutosaveSave(bool force) { (void)force; return false; }
 #endif
 
 #endif

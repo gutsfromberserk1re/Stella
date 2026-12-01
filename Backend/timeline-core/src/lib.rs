@@ -655,9 +655,11 @@ impl Timeline {
 
         let left_id = left.id.clone();
         let right_id = right.id.clone();
-        if self.magnetic && !clip_is_subtitle(&left) && !clip_uses_free_title_placement(&left) {
-            self.compact_lane(left.track, &HashSet::new());
-        }
+        // Splitting is a position-preserving edit, not a magnetic placement.
+        // The two halves exactly cover the original interval, so running
+        // compact_lane here is both unnecessary and destructive: it can close
+        // unrelated gaps elsewhere in the shared video sequence and shift
+        // existing edits/keyframes even though the user only made a cut.
         self.refresh_duration();
         Ok((self.find(&left_id)?.clone(), self.find(&right_id)?.clone()))
     }
@@ -1521,6 +1523,35 @@ mod tests {
         let restored = timeline.find("video").unwrap();
         assert_eq!(restored.extra.get("hasAudio").and_then(serde_json::Value::as_bool), Some(true));
         assert_eq!(restored.linked_clip_id, None);
+    }
+
+    #[test]
+    fn splitting_on_magnetic_timeline_preserves_unrelated_clip_positions_and_gaps() {
+        let mut timeline = Timeline::default(); // magnetic mode is enabled by default
+        timeline.clips.extend([
+            video_clip("first", 0.0, 2.0),
+            video_clip("target", 4.0, 6.0),
+            video_clip("later", 14.0, 3.0),
+        ]);
+        let mut overlay = video_clip("overlay", 18.0, 1.0);
+        overlay.track = TrackId::V2;
+        timeline.clips.push(overlay);
+
+        timeline.split_clip("target", 7.25, "target-right".into()).unwrap();
+
+        let first = timeline.find("first").unwrap();
+        let target_left = timeline.find("target").unwrap();
+        let target_right = timeline.find("target-right").unwrap();
+        let later = timeline.find("later").unwrap();
+        let overlay = timeline.find("overlay").unwrap();
+
+        assert_eq!(first.start, 0.0);
+        assert_eq!(target_left.start, 4.0);
+        assert!((target_left.duration - 3.25).abs() < 1e-9);
+        assert_eq!(target_right.start, 7.25);
+        assert!((target_right.duration - 2.75).abs() < 1e-9);
+        assert_eq!(later.start, 14.0, "a cut must not pull later edits across an existing gap");
+        assert_eq!(overlay.start, 18.0, "a cut must not move clips on another video layer");
     }
 
     #[test]
