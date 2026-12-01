@@ -12,6 +12,55 @@ use serde_json::Value;
 
 const MASK_MAX_POINTS: usize = 256;
 
+/// Colour/effect-only values used to preserve a clip's own appearance outside
+/// a masked adjustment layer. This is intentionally smaller than LayerUniforms:
+/// transforms and clip alpha masks remain owned by the original clip.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GradeParams {
+    pub light: [f32; 4],
+    pub bal_s: [f32; 4],
+    pub bal_m: [f32; 4],
+    pub bal_h: [f32; 4],
+    pub hsl: [[f32; 4]; 9],
+    pub fx0: [f32; 4],
+    pub fx1: [f32; 4],
+    pub fx2: [f32; 4],
+    pub fx3: [f32; 4],
+    pub fx4: [f32; 4],
+    pub fx5: [f32; 4],
+    pub fx6: [f32; 4],
+    pub fx7: [f32; 4],
+    pub fx8: [f32; 4],
+    pub fx9: [f32; 4],
+    pub tone0: [f32; 4],
+    pub tone1: [f32; 4],
+    pub fx10: [f32; 4],
+    pub fx11: [f32; 4],
+    pub fx12: [f32; 4],
+}
+
+impl GradeParams {
+    fn neutral() -> Self {
+        Self {
+            light: [0.0, 1.0, 1.0, 0.0],
+            bal_s: [0.0; 4], bal_m: [0.0; 4], bal_h: [0.0; 4],
+            hsl: [[0.0; 4]; 9],
+            fx0: [0.0, 2.5, 0.0, 0.0],
+            fx1: [0.0, 0.0, 0.55, 0.5],
+            fx2: [1.0, 0.0, 1.0, 0.0],
+            fx3: [0.0, 0.0, 0.0, 1.0],
+            fx4: [0.0, 0.0, 1.0, 0.0],
+            fx5: [0.0; 4],
+            fx6: [0.0, 1.0, 0.0, 0.5],
+            fx7: [0.0, 0.0, 0.0, 0.5],
+            fx8: [0.0; 4], fx9: [0.0; 4],
+            tone0: [0.0; 4], tone1: [0.0; 4],
+            fx10: [0.0; 4], fx11: [0.0; 4], fx12: [0.0; 4],
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct LayerUniforms {
@@ -41,8 +90,11 @@ pub struct LayerUniforms {
     pub fx10: [f32; 4],  // grain_amount, grain_size_px, roughness, reserved
     pub fx11: [f32; 4],  // crt_amount, scan_spacing_px, curvature, tint_hue_degrees
     pub fx12: [f32; 4],  // halation_amount, blur_radius_px, highlight_threshold, warmth
-    pub mask0: [f32; 4], // enabled, point_count, reserved, reserved
-    pub mask_points: [[f32; 4]; MASK_MAX_POINTS], // normalized polygon vertices (xy)
+    pub mask0: [f32; 4], // clip alpha mask: enabled, point_count
+    pub mask_points: [[f32; 4]; MASK_MAX_POINTS], // clip-local polygon vertices (xy)
+    pub adjustment_mask0: [f32; 4], // effect-only mask: enabled, point_count
+    pub adjustment_mask_points: [[f32; 4]; MASK_MAX_POINTS], // composition-normalized polygon
+    pub base_grade: GradeParams, // clip grade before adjustment-layer properties are merged
 }
 
 fn n(value: &Value, key: &str, fallback: f64) -> f64 {
@@ -53,6 +105,25 @@ fn on(effects: &Value, key: &str) -> bool {
 }
 fn flag(value: bool) -> f32 {
     if value { 1.0 } else { 0.0 }
+}
+
+fn populate_polygon_mask(mask: &Value, mask0: &mut [f32; 4], points_out: &mut [[f32; 4]; MASK_MAX_POINTS]) {
+    *mask0 = [0.0; 4];
+    *points_out = [[0.0; 4]; MASK_MAX_POINTS];
+    if !mask["enabled"].as_bool().unwrap_or(false) { return; }
+    let Some(points) = mask["points"].as_array() else { return; };
+    let count = points.len().min(MASK_MAX_POINTS);
+    if count < 3 { return; }
+
+    for (index, point) in points.iter().take(count).enumerate() {
+        let Some(x) = point.get(0).and_then(Value::as_f64) else { return; };
+        let Some(y) = point.get(1).and_then(Value::as_f64) else { return; };
+        if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+            return;
+        }
+        points_out[index] = [x as f32, y as f32, 0.0, 0.0];
+    }
+    *mask0 = [1.0, count as f32, 0.0, 0.0];
 }
 
 fn resolve_keyframed_props(props: &Value, keyframes: &Value, time: f64) -> Value {
@@ -130,6 +201,9 @@ impl LayerUniforms {
             fx12: [0.0; 4],
             mask0: [0.0; 4],
             mask_points: [[0.0; 4]; MASK_MAX_POINTS],
+            adjustment_mask0: [0.0; 4],
+            adjustment_mask_points: [[0.0; 4]; MASK_MAX_POINTS],
+            base_grade: GradeParams::neutral(),
         }
     }
 
@@ -176,6 +250,50 @@ impl LayerUniforms {
     ) -> Self {
         let resolved = resolve_keyframed_props(props, keyframes, time);
         Self::from_props_with_transitions(&resolved, time, transition_in, transition_out)
+    }
+
+    /// Builds uniforms for a clip affected by a masked adjustment layer. The
+    /// normal clip grade is retained separately so pixels outside the adjustment
+    /// polygon keep all of the clip's own colour/effect settings.
+    pub fn from_props_with_keyframes_and_transitions_and_adjustment_mask(
+        props: &Value,
+        base_props: &Value,
+        adjustment_mask: &Value,
+        time: f64,
+        keyframes: &Value,
+        transition_in: Option<(&str, f32)>,
+        transition_out: Option<(&str, f32)>,
+    ) -> Self {
+        let resolved = resolve_keyframed_props(props, keyframes, time);
+        let mut uniforms = Self::from_props_with_transitions(&resolved, time, transition_in, transition_out);
+        populate_polygon_mask(
+            adjustment_mask,
+            &mut uniforms.adjustment_mask0,
+            &mut uniforms.adjustment_mask_points,
+        );
+        // Normal clips keep the fast path: only parse a second grade when a
+        // valid adjustment polygon actually needs a base image to blend against.
+        if uniforms.adjustment_mask0[0] > 0.5 {
+            let base_resolved = resolve_keyframed_props(base_props, keyframes, time);
+            let base_uniforms = Self::from_props_with_transitions(&base_resolved, time, transition_in, transition_out);
+            uniforms.base_grade = base_uniforms.grade_params();
+        }
+        uniforms
+    }
+
+    fn grade_params(&self) -> GradeParams {
+        GradeParams {
+            light: self.light,
+            bal_s: self.bal_s,
+            bal_m: self.bal_m,
+            bal_h: self.bal_h,
+            hsl: self.hsl,
+            fx0: self.fx0, fx1: self.fx1, fx2: self.fx2, fx3: self.fx3,
+            fx4: self.fx4, fx5: self.fx5, fx6: self.fx6, fx7: self.fx7,
+            fx8: self.fx8, fx9: self.fx9,
+            tone0: self.tone0, tone1: self.tone1,
+            fx10: self.fx10, fx11: self.fx11, fx12: self.fx12,
+        }
     }
 
     /// Maps the active incoming transition along with the clip's visual properties.
@@ -523,27 +641,7 @@ impl LayerUniforms {
         } else {
             [0.0; 4]
         };
-        let mask = &props["mask"];
-        let mask_points = mask["points"].as_array();
-        if mask["enabled"].as_bool().unwrap_or(false) {
-            if let Some(points) = mask_points {
-                let count = points.len().min(MASK_MAX_POINTS);
-                if count >= 3 {
-                    u.mask0 = [1.0, count as f32, 0.0, 0.0];
-                    for (index, point) in points.iter().take(count).enumerate() {
-                        let x = point[0].as_f64().unwrap_or(-1.0);
-                        let y = point[1].as_f64().unwrap_or(-1.0);
-                        if x.is_finite() && y.is_finite() && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
-                            u.mask_points[index] = [x as f32, y as f32, 0.0, 0.0];
-                        } else {
-                            u.mask0 = [0.0; 4];
-                            u.mask_points = [[0.0; 4]; MASK_MAX_POINTS];
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        populate_polygon_mask(&props["mask"], &mut u.mask0, &mut u.mask_points);
 
         u.fx10 = if on(effects, "grain") {
             let grain = &effects["grain"];
@@ -598,6 +696,32 @@ mod tests {
         assert_eq!(uniforms.mask0[1], 256.0);
         assert!((uniforms.mask_points[255][0] - (255.0 / 300.0)).abs() < 1e-6);
         assert_eq!(uniforms.mask_points[255][1], 0.5);
+    }
+
+    #[test]
+    fn adjustment_mask_keeps_base_grade_and_clip_mask_separate() {
+        let base = json!({
+            "colors": {"light": {"exposure": 12.0}},
+            "mask": {"enabled": false}
+        });
+        let effective = json!({
+            "colors": {"light": {"exposure": 48.0}},
+            "mask": {"enabled": false}
+        });
+        let adjustment_mask = json!({
+            "enabled": true,
+            "points": [[0.1, 0.2], [0.9, 0.2], [0.5, 0.9]]
+        });
+        let uniforms = LayerUniforms::from_props_with_keyframes_and_transitions_and_adjustment_mask(
+            &effective, &base, &adjustment_mask, 0.0, &Value::Null, None, None
+        );
+        let base_uniforms = LayerUniforms::from_props(&base, 0.0);
+
+        assert_eq!(uniforms.adjustment_mask0[0], 1.0);
+        assert_eq!(uniforms.adjustment_mask0[1], 3.0);
+        assert_eq!(uniforms.mask0[0], 0.0, "adjustment mask must not become a clip cut-out");
+        assert_eq!(uniforms.base_grade, base_uniforms.grade_params());
+        assert_ne!(uniforms.tone0, uniforms.base_grade.tone0);
     }
 
     #[test]

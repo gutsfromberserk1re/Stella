@@ -1388,6 +1388,27 @@ fn effective_props_for_clip(clip: &Clip, all_clips: &[Clip], at: f64) -> Value {
     props
 }
 
+/// Returns the active adjustment layer's polygon separately from clip masks.
+/// Adjustment masks blend grade/effects, so they must never cut transparency
+/// out of the underlying video layer. When adjustment layers are stacked, the
+/// highest active video lane owns the merged adjustment mask.
+fn adjustment_mask_for_clip(clip: &Clip, all_clips: &[Clip], at: f64) -> Value {
+    if !clip.track.is_video() || is_adjustment_layer(clip) {
+        return Value::Null;
+    }
+    all_clips.iter().filter(|adjustment| {
+        is_adjustment_layer(adjustment)
+            && adjustment.track.is_video()
+            && adjustment.track.sort_index() > clip.track.sort_index()
+            && at >= adjustment.start
+            && at < adjustment.end()
+    }).max_by_key(|adjustment| adjustment.track.sort_index())
+        .and_then(|adjustment| adjustment.extra.get("props"))
+        .and_then(|props| props.get("mask"))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
 fn composite_clip_order(a: &&Clip, b: &&Clip) -> std::cmp::Ordering {
     let is_subtitle = |clip: &Clip| clip.extra.get("props").and_then(|p| p.get("text"))
         .and_then(|t| t.get("isSubtitle")).and_then(Value::as_bool).unwrap_or(false);
@@ -1710,6 +1731,8 @@ fn render_wgpu_export_frame(
             .ok_or_else(|| format!("Video clip '{}' has no source path", clip.id))?;
         let source_offset = clip.extra.get("sourceOffset").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
         let props = effective_props_for_clip(clip, &timeline.clips, frame_at);
+        let base_props = clip.extra.get("props").unwrap_or(&Value::Null);
+        let adjustment_mask = adjustment_mask_for_clip(clip, &timeline.clips, frame_at);
         let speed = props.pointer("/transform/speed").and_then(Value::as_f64)
             .unwrap_or(1.0).clamp(0.25, 10.0);
         let source_time = if let Some(duration) = transition_source_context.get(&clip.id) {
@@ -1728,8 +1751,8 @@ fn render_wgpu_export_frame(
         let transition_out = outgoing_transitions.get(&clip.id).map(|(kind, duration)| {
             (kind.as_str(), ((frame_at - (clip.end() - duration)) / duration.max(1e-9)) as f32)
         });
-        let layer_uniforms = LayerUniforms::from_props_with_keyframes_and_transitions(
-            &props, frame_at, keyframes, transition, transition_out,
+        let layer_uniforms = LayerUniforms::from_props_with_keyframes_and_transitions_and_adjustment_mask(
+            &props, base_props, &adjustment_mask, frame_at, keyframes, transition, transition_out,
         );
         // Match preview's resolution-aware decode policy, but use the export
         // canvas dimensions instead of its smaller preview-quality dimensions.
@@ -2302,6 +2325,8 @@ impl PreviewEngine {
             }
             let source_offset = clip.extra.get("sourceOffset").and_then(Value::as_f64).unwrap_or(0.0);
             let props = effective_props_for_clip(clip, &timeline.clips, frame_at);
+            let base_props = clip.extra.get("props").unwrap_or(&Value::Null);
+            let adjustment_mask = adjustment_mask_for_clip(clip, &timeline.clips, frame_at);
             let speed = props.pointer("/transform/speed").and_then(Value::as_f64)
                 .unwrap_or(1.0).clamp(0.25, 10.0);
             let source_time = if let Some(duration) = transition_source_context.get(&clip.id) {
@@ -2321,8 +2346,8 @@ impl PreviewEngine {
             let transition_out = outgoing_transitions.get(&clip.id).map(|(kind, duration)| {
                 (kind.as_str(), ((frame_at - (clip.end() - duration)) / duration.max(1e-9)) as f32)
             });
-            let uniforms = LayerUniforms::from_props_with_keyframes_and_transitions(
-                &props, frame_at, keyframes, transition, transition_out,
+            let uniforms = LayerUniforms::from_props_with_keyframes_and_transitions_and_adjustment_mask(
+                &props, base_props, &adjustment_mask, frame_at, keyframes, transition, transition_out,
             );
             // Decode close to the layer's displayed pixel size. A 15% picture-in-picture
             // clip needs far fewer source pixels than a full-canvas background. Keep a
@@ -3391,6 +3416,33 @@ mod tests {
             linked_clip_id: None,
             extra: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn adjustment_layer_mask_is_carried_to_lower_video_clips_only_while_active() {
+        let mut base = test_clip("base");
+        base.track = TrackId::V1;
+        base.start = 0.0;
+        base.duration = 3.0;
+
+        let mut adjustment = test_clip("adjustment");
+        adjustment.track = TrackId::V2;
+        adjustment.start = 0.5;
+        adjustment.duration = 1.0;
+        adjustment.extra.insert("props".into(), json!({
+            "adjustmentLayer": {"enabled": true},
+            "mask": {"enabled": true, "points": [[0.1, 0.2], [0.9, 0.2], [0.5, 0.9]]}
+        }));
+
+        let active = adjustment_mask_for_clip(&base, &[base.clone(), adjustment.clone()], 1.0);
+        assert_eq!(active["enabled"].as_bool(), Some(true));
+        assert_eq!(active["points"].as_array().map(|points| points.len()), Some(3));
+
+        let inactive = adjustment_mask_for_clip(&base, &[base.clone(), adjustment.clone()], 2.0);
+        assert!(inactive.is_null());
+
+        let adjustment_masked_clip = adjustment_mask_for_clip(&adjustment, &[base, adjustment], 1.0);
+        assert!(adjustment_masked_clip.is_null(), "an adjustment layer must not mask itself");
     }
 
     #[test]
