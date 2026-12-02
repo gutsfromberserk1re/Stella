@@ -71,6 +71,21 @@ static float gExtraFxV[EXTRA_FX_COUNT][4];
 static float gExtraFxSent[EXTRA_FX_COUNT][4];
 static bool gExtraFxSlDrag[EXTRA_FX_COUNT][4];
 static bool gExtraFxOn[EXTRA_FX_COUNT];
+
+#ifdef _WIN32
+/* Called by the autosave guard in backend_bridge.h. Keep this check here,
+   after the inspector effect state is declared, so header include order does
+   not expose right-panel implementation details to the bridge. */
+static bool PlutoRightPanelEffectsDragging(void) {
+    for (int i = 0; i < VIDEO_FX_COUNT; i++)
+        for (int p = 0; p < 3; p++)
+            if (gFxSlDrag[i][p]) return true;
+    for (int i = 0; i < EXTRA_FX_COUNT; i++)
+        for (int p = 0; p < 4; p++)
+            if (gExtraFxSlDrag[i][p]) return true;
+    return false;
+}
+#endif
 static int gExtraFxOpen = -1;
 static float gExtraFxBodyHeight[EXTRA_FX_COUNT] = {180.f, 205.f, 205.f, 155.f, 205.f, 250.f, 260.f, 155.f, 205.f, 88.f, 205.f, 260.f, 260.f};
 static int gBlurMode; /* 0 Gaussian, 1 Motion, 2 Zoom */

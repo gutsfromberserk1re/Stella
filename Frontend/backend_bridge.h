@@ -2160,6 +2160,11 @@ static bool PlutoRequestRelinkClipFile(int clipIndex) {
 /* ------------------------------------------------------------------------- */
 /* Crash-safe project autosave and recovery                                  */
 /* ------------------------------------------------------------------------- */
+/* The inspector's effect-slider state is declared later in right_panel.h.
+   Keep autosave independent of those declarations while preserving the
+   rule that a live effect drag must not be interrupted by an autosave. */
+static bool PlutoRightPanelEffectsDragging(void);
+
 #define STELLA_AUTOSAVE_INTERVAL_SECONDS 15.0
 #define STELLA_RECOVERY_MAX_BYTES (128u * 1024u * 1024u)
 static wchar_t gStellaAutosavePath[32768];
@@ -2343,10 +2348,7 @@ static bool PlutoAutosaveBusy(void) {
     bool sliderDragging = false, wheelDragging = false, effectDragging = false;
     for (int i = 0; i < NSL; i++) sliderDragging = sliderDragging || gSlDrag[i];
     for (int i = 0; i < 3; i++) wheelDragging = wheelDragging || gWhDrag[i];
-    for (int i = 0; i < VIDEO_FX_COUNT; i++)
-        for (int p = 0; p < 3; p++) effectDragging = effectDragging || gFxSlDrag[i][p];
-    for (int i = 0; i < EXTRA_FX_COUNT; i++)
-        for (int p = 0; p < 4; p++) effectDragging = effectDragging || gExtraFxSlDrag[i][p];
+    effectDragging = PlutoRightPanelEffectsDragging();
     for (int i = 0; i < 4; i++) wheelDragging = wheelDragging || gTextWheelDrag[i];
     return gTimelinePropertyEditOpen || gValueDragging || gRotDrag || sliderDragging ||
         wheelDragging || effectDragging || gFilterIntensityDrag || gDragTextWheel >= 0 ||
