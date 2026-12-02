@@ -82,6 +82,8 @@ static float gDt;
 static float gWheelDelta;
 static bool gCtrlDown, gShiftDown;
 static bool  gHand, gCross;
+/* Pointer is over a timeline transition control: suppress the clip-edge trim cursor there. */
+static bool  gOverTransitionButton;
 static int   gLeftTab = 0, gRightTab = 0;
 static int   gPreviewRes = 720;
 static bool  gPreviewMenuOpen;

@@ -993,12 +993,20 @@ static void TimelineClipLane(int track, float height) {
                                       lane.y + 3.f,
                                       fmaxf(0.f, spanEnd - spanStart),
                                       fmaxf(0.f, lane.height - 6.f)};
-            Rectangle rect = applied && durationRect.width > 2.f
-                ? durationRect
-                : (Rectangle){joinX - 12.f, lane.y + (lane.height - 24.f) * .5f, 24.f, 24.f};
-            bool hovered = CheckCollisionPointRec(GetMousePosition(), rect);
-            if (hovered) gHand = true;
-            gTransitionButtons[gTransitionButtonCount++] = (TransitionButton){rect, durationRect, left, applied};
+            /* The badge is always a 24px circle centred on the cut. Hit-test the real
+               circle (not its bounding square) so the corners still behave as the
+               clip edge. The duration bar is a separate, clickable region. */
+            Rectangle badge = {joinX - 12.f, lane.y + (lane.height - 24.f) * .5f, 24.f, 24.f};
+            Vector2 transitionMouse = GetMousePosition();
+            float badgeDx = transitionMouse.x - (badge.x + 12.f);
+            float badgeDy = transitionMouse.y - (badge.y + 12.f);
+            bool overBadge = badgeDx * badgeDx + badgeDy * badgeDy <= 12.f * 12.f;
+            bool overBar = applied && durationRect.width > 2.f &&
+                           CheckCollisionPointRec(transitionMouse, durationRect);
+            bool hovered = overBadge || overBar;
+            if (hovered) gOverTransitionButton = true;   /* no trim/resize cursor here */
+            if (overBar && !overBadge) gHand = true;     /* badge itself keeps the normal arrow */
+            gTransitionButtons[gTransitionButtonCount++] = (TransitionButton){badge, durationRect, left, applied};
             if (hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
                 transitionPressed = true;
                 gRightTab = 2;
@@ -1288,8 +1296,9 @@ static void TimelineClipLane(int track, float height) {
             if (Clay_PointerOver(clipId) && gTimelineTool == 0 && gClipTrimIndex < 0) {
                 float leftDistance = pointer.x - bb.x;
                 float rightDistance = bb.x + bb.width - pointer.x;
-                if ((leftDistance >= -1.f && leftDistance <= 9.f) ||
-                    (rightDistance >= -1.f && rightDistance <= 9.f)) gResize = 1;
+                if (!gOverTransitionButton &&
+                    ((leftDistance >= -1.f && leftDistance <= 9.f) ||
+                     (rightDistance >= -1.f && rightDistance <= 9.f))) gResize = 1;
             }
             CLAY(clipId, {.layout = {.sizing = {CLAY_SIZING_FIXED(cardWidth), FIX(fmaxf(1.f, lane.height - 8.f))}, .padding = {8, 5, 5, 0}, .childGap = 6, .childAlignment = {.y = CLAY_ALIGN_Y_TOP}},
                           .clip = {.horizontal = true, .vertical = true},

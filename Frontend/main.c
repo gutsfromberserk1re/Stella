@@ -1413,7 +1413,7 @@ int main(void) {
         PlutoAutosaveQueueRecoveryImports();
         PlutoWhisperApplyTranscriptionResult();
         PlutoAutosaveTick();
-        gCustN = 0; gHand = false; gCross = false; gResize = 0; gScrubCursor = false;
+        gCustN = 0; gHand = false; gCross = false; gResize = 0; gScrubCursor = false; gOverTransitionButton = false;
         gMediaHoverName[0] = 0;
         Clay_RenderCommandArray cmds = BuildUI();
         if (gTimelinePropertyEditOpen && IsMouseButtonReleased(MOUSE_BUTTON_LEFT) &&

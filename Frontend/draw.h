@@ -1619,29 +1619,35 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
     }
     for (int i = 0; i < gTransitionButtonCount; i++) {
         TransitionButton *button = &gTransitionButtons[i];
-        Rectangle r = button->rect;
-        bool hover = CheckCollisionPointRec(GetMousePosition(), r);
+        Rectangle r = button->rect;                       /* 24px badge centred on the cut */
+        Vector2 mouse = GetMousePosition();
+        Vector2 centre = {r.x + r.width * .5f, r.y + r.height * .5f};
+        float radius = r.width * .5f;
+        float dx = mouse.x - centre.x, dy = mouse.y - centre.y;
+        bool overBadge = dx * dx + dy * dy <= radius * radius;
+        bool overBar = button->applied && CheckCollisionPointRec(mouse, button->durationRect);
         if (button->applied) {
             Rectangle span = button->durationRect;
             if (span.width > 1.f && span.height > 2.f) {
-                /* A solid range bar is easier to read than the old hourglass
-                   cones: its left edge is transition-in and its right edge is
-                   the edit point. Its width is the effective duration. */
-                FillRR(span, 3.f, hover ? (Color){100, 174, 235, 104} : (Color){94, 160, 220, 76});
-                StrokeRR(span, 3.f, 1.f, hover ? (Color){166, 207, 246, 190} : (Color){146, 196, 242, 132});
-                float cutX = span.x + span.width - 1.f;
-                DrawLineEx((Vector2){cutX, span.y + 1.f}, (Vector2){cutX, span.y + span.height - 1.f},
-                           1.4f, (Color){205, 225, 247, 210});
+                /* Soft range that fades in towards the cut instead of an outlined box:
+                   its width is the effective duration and it meets the badge at the edit. */
+                unsigned char hi = (overBar || overBadge) ? 120 : 92;
+                DrawRectangleGradientH((int)span.x, (int)span.y, (int)span.width, (int)span.height,
+                                       (Color){94, 160, 220, 0}, (Color){94, 160, 220, hi});
+                DrawRectangleRec((Rectangle){span.x + span.width - 1.5f, span.y, 1.5f, span.height},
+                                 (Color){205, 225, 247, 220});
             }
-        } else if (hover) {
-            DrawCircleV((Vector2){r.x + r.width * .5f, r.y + r.height * .5f}, r.width * .5f,
-                        (Color){43, 45, 51, 255});
-            DrawCircleLines((int)(r.x + r.width * .5f), (int)(r.y + r.height * .5f), r.width * .5f,
-                            (Color){92, 95, 104, 255});
-            DrawLineEx((Vector2){r.x + 6.f, r.y + 12.f}, (Vector2){r.x + 18.f, r.y + 12.f}, 1.7f,
-                       (Color){237, 238, 241, 255});
-            DrawLineEx((Vector2){r.x + 12.f, r.y + 6.f}, (Vector2){r.x + 12.f, r.y + 18.f}, 1.7f,
-                       (Color){237, 238, 241, 255});
+        }
+        if (button->applied || overBadge) {
+            /* White badge with a black transition (bow-tie) glyph. Always shown on an
+               applied transition so it visibly sits on the join of both clips. */
+            DrawCircleV(centre, radius + 1.5f, (Color){0, 0, 0, 80});
+            DrawCircleV(centre, radius, overBadge ? (Color){255, 255, 255, 255} : (Color){238, 240, 243, 255});
+            Color ink = {14, 15, 18, 255};
+            Tri((Vector2){centre.x - 5.6f, centre.y - 4.6f}, (Vector2){centre.x - 5.6f, centre.y + 4.6f},
+                (Vector2){centre.x - .8f, centre.y}, ink);
+            Tri((Vector2){centre.x + 5.6f, centre.y - 4.6f}, (Vector2){centre.x + 5.6f, centre.y + 4.6f},
+                (Vector2){centre.x + .8f, centre.y}, ink);
         }
     }
     if (gLFadeA > 2.f && gLFadeR.width > 0.f)
