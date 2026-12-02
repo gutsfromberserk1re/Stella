@@ -450,6 +450,8 @@ fn init_state() -> Result<RendererState, String> {
         // only while GPU work is still pending, so mapped frames are delivered within
         // a fraction of a millisecond of completing and an idle preview costs no CPU.
         let poll_device = Arc::clone(&device);
+        // Only the GL backend touches WGL on poll; D3D12/Vulkan keep the original cadence.
+        let skip_idle_poll = info.backend == wgpu::Backend::Gl;
         let (poll_wake, wake_rx) = mpsc::channel::<()>();
         thread::Builder::new()
             .name("stella-wgpu-readback-poller".into())
@@ -463,7 +465,7 @@ fn init_state() -> Result<RendererState, String> {
                 // context lock (wglMakeCurrent on this thread), which races the host's
                 // WGL/SwapBuffers calls and crashes AMD's driver. Only poll when a
                 // readback is actually outstanding.
-                if PENDING_READBACKS.load(Ordering::Acquire) == 0 { continue; }
+                if skip_idle_poll && PENDING_READBACKS.load(Ordering::Acquire) == 0 { continue; }
                 // Poll while mapped readbacks are outstanding; bounded so a stuck frame cannot spin forever.
                 poll_device.poll(wgpu::Maintain::Poll);
                 for _ in 0..5000 {
