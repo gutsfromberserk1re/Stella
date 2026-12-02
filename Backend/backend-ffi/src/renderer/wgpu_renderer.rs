@@ -856,6 +856,7 @@ impl GpuPreviewRenderer {
                 );
             }
         } else {
+            let idle_backdrop_group = make_composite_bind_group(&r.device, &r.composite_bind_layout, &r.sampler, &target.ping_view);
             /* Normal layers keep the original one-pass GPU alpha blend: no
                ping-pong target, backdrop sampling or extra render pass. */
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -867,6 +868,10 @@ impl GpuPreviewRenderer {
                 depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None,
             });
             pass.set_pipeline(&r.pipeline);
+            // The pipeline layout has a second (backdrop) group; wgpu requires every
+            // group in the layout to be bound even if fs_main never samples it. Bind
+            // the idle ping texture (not the attachment) to avoid a usage conflict.
+            pass.set_bind_group(1, &idle_backdrop_group, &[]);
             for (i, layer) in layers.iter().enumerate() {
                 let Some(source) = r.sources.get(layer.source_key) else { continue; };
                 pass.set_bind_group(0, &source.bind_group, &[(i * stride) as u32]);
@@ -1111,6 +1116,7 @@ impl GpuPreviewRenderer {
                 );
             }
         } else {
+            let idle_backdrop_group = make_composite_bind_group(&r.device, &r.composite_bind_layout, &r.sampler, ping_view);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Stella shared fast standard preview composite"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1120,6 +1126,7 @@ impl GpuPreviewRenderer {
                 depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None,
             });
             pass.set_pipeline(&r.pipeline);
+            pass.set_bind_group(1, &idle_backdrop_group, &[]);
             for (index, layer) in layers.iter().enumerate() {
                 let Some(source) = r.sources.get(layer.source_key) else { continue; };
                 pass.set_bind_group(0, &source.bind_group, &[(index * stride) as u32]);
