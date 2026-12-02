@@ -8,6 +8,9 @@
 #include <string.h>
 
 static bool gTimelinePropertyEditOpen;
+/* Recovery prompt state is drawn by the themed frontend, not a native Windows dialog. */
+static bool gStellaRecoveryPromptOpen;
+static char gStellaRecoveryPromptStatus[256];
 #ifdef _WIN32
 static char gPendingRelinkClipId[64];
 #endif
@@ -870,6 +873,8 @@ static bool PlutoSyncTimeline(const char *json) {
             PlutoJsonStringRange(begin, end, "unlinkedFromClipId", clip->unlinkedFromClipId, sizeof(clip->unlinkedFromClipId));
             PlutoJsonStringRange(begin, end, "kind", clip->kind, sizeof(clip->kind));
             PlutoJsonStringPath(begin, end, "props.transitionOut.type", clip->transitionType, sizeof(clip->transitionType));
+            if (!PlutoJsonStringPath(begin, end, "props.blendMode", clip->blendMode, sizeof(clip->blendMode)))
+                snprintf(clip->blendMode, sizeof(clip->blendMode), "Normal");
             PlutoJsonNumberRange(begin, end, "start", &start);
             PlutoJsonNumberRange(begin, end, "dur", &duration);
             clip->sourceOffset = PlutoReadNumber(begin, end, "sourceOffset", 0.f);
@@ -977,6 +982,7 @@ static bool PlutoTimelineCallFast(const char *request) {
 }
 
 static void PlutoTimelineSelect(int index) {
+    if (index >= 0 && index < gTimelineClipCount) gMediaSelected = -1;
     if (index < 0 || index >= gTimelineClipCount || index == gTimelineSelected) return;
     /* Flush and close a text edit before inspector hydration replaces its global state. */
     PlutoTextAutoUpdateFlush();
@@ -2546,22 +2552,38 @@ static void PlutoAutosaveOfferRecovery(void) {
     if (!PlutoAutosaveResolvePaths()) return;
     DWORD attributes = GetFileAttributesW(gStellaAutosavePath);
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) return;
-    int answer = MessageBoxW((HWND)GetWindowHandle(),
-        L"Stella found an autosaved project from your previous session.\n\nWould you like to recover it?\n\nMedia files must still be available at their original locations.",
-        L"Recover previous Stella session?", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND);
-    if (answer == IDYES) {
+    gStellaRecoveryPromptStatus[0] = 0;
+    gStellaRecoveryPromptOpen = true;
+}
+
+static bool PlutoAutosaveResolveRecovery(bool restore) {
+    if (!PlutoAutosaveResolvePaths()) {
+        snprintf(gStellaRecoveryPromptStatus, sizeof(gStellaRecoveryPromptStatus),
+                 "Stella could not access the recovery folder. Your recovery file was not changed.");
+        return false;
+    }
+    if (restore) {
         if (!PlutoAutosaveRestoreFile()) {
-            MessageBoxW((HWND)GetWindowHandle(),
-                L"Stella could not restore this recovery file. It has been kept for inspection.",
-                L"Recovery failed", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
-            return;
+            snprintf(gStellaRecoveryPromptStatus, sizeof(gStellaRecoveryPromptStatus),
+                     "Recovery failed. The autosave has been kept so you can try again.");
+            return false;
         }
         gStellaAutosaveLastHash = 0;
         gStellaAutosaveLastAttempt = GetTime();
-    } else {
-        DeleteFileW(gStellaAutosavePath);
-        gStellaAutosaveLastHash = 0;
+        gStellaRecoveryPromptStatus[0] = 0;
+        gStellaRecoveryPromptOpen = false;
+        return true;
     }
+
+    if (!DeleteFileW(gStellaAutosavePath) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+        snprintf(gStellaRecoveryPromptStatus, sizeof(gStellaRecoveryPromptStatus),
+                 "Stella could not discard the recovery file. It has been left untouched.");
+        return false;
+    }
+    gStellaAutosaveLastHash = 0;
+    gStellaRecoveryPromptStatus[0] = 0;
+    gStellaRecoveryPromptOpen = false;
+    return true;
 }
 
 #else
@@ -2569,6 +2591,7 @@ static void PlutoAutosaveOfferRecovery(void) {
    points available on other platforms until their native storage backends
    are implemented, so the cross-platform UI still compiles cleanly. */
 static void PlutoAutosaveOfferRecovery(void) {}
+static bool PlutoAutosaveResolveRecovery(bool restore) { (void)restore; return false; }
 static void PlutoAutosaveQueueRecoveryImports(void) {}
 static void PlutoAutosaveTick(void) {}
 static bool PlutoAutosaveSave(bool force) { (void)force; return false; }

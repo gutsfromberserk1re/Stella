@@ -42,7 +42,7 @@ struct Params {
     hsl:   array<vec4<f32>, 9>, // all + eight independent hue bands: hue_deg, sat(-1..1), lightness, reserved
     fx0:   vec4<f32>, // sharpen_amount, sharpen_radius_px, blur_value, blur_mode(0 off,1 gauss,2 motion,3 zoom)
     fx1:   vec4<f32>, // blur_angle_rad, vignette_amount(-1..1), vignette_mid, vignette_feather
-    fx2:   vec4<f32>, // vignette_aspect, reserved, reserved, chroma_px
+    fx2:   vec4<f32>, // vignette_aspect, blend_mode_index, reserved, chroma_px
     fx3:   vec4<f32>, // chroma_angle_rad, colour_balance_active, reserved, reserved
     fx4:   vec4<f32>, // pixelate_px(0=off), posterize_levels(0=off), posterize_blend, unused
     fx5:   vec4<f32>, // hsl_active, basic_grade_active, scan_spacing_px(0=off), scan_amount
@@ -528,8 +528,7 @@ fn apply_grade_effects(
     return col;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+fn evaluate_layer(in: VertexOut) -> vec4<f32> {
     let tgt = u.size.zw;
     let k = tgt.y / 1080.0; // target px per 1080p reference px
 
@@ -739,4 +738,67 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // geometric, crop, opacity and transition coverage.
     let alpha = output_source_alpha * coverage * crop_coverage * clamp(u.geo0.w, 0.0, 1.0) * transition_alpha;
     return vec4<f32>(col, alpha);
+}
+
+
+@group(1) @binding(0) var backdrop_texture: texture_2d<f32>;
+@group(1) @binding(1) var backdrop_sampler: sampler;
+
+fn blend_channel(base: f32, source: f32, mode: i32) -> f32 {
+    switch mode {
+        case 1: { return base * source; }                                      // Multiply
+        case 2: { return min(base, source); }                                  // Darken
+        case 3: { return max(base, source); }                                  // Lighten
+        case 4: { return 1.0 - (1.0 - base) * (1.0 - source); }                // Screen
+        case 5: {                                                              // Overlay
+            return select(2.0 * base * source,
+                          1.0 - 2.0 * (1.0 - base) * (1.0 - source), base >= 0.5);
+        }
+        case 6: {                                                              // Soft light
+            let d = select(((16.0 * base - 12.0) * base + 4.0) * base, sqrt(max(base, 0.0)), base > 0.25);
+            return select(base - (1.0 - 2.0 * source) * base * (1.0 - base),
+                          base + (2.0 * source - 1.0) * (d - base), source >= 0.5);
+        }
+        case 7: {                                                              // Hard light
+            return select(2.0 * base * source,
+                          1.0 - 2.0 * (1.0 - base) * (1.0 - source), source >= 0.5);
+        }
+        case 8: { return abs(base - source); }                                 // Difference
+        case 9: { return base + source - 2.0 * base * source; }                // Exclusion
+        case 10: { return min(1.0, base + source); }                           // Add
+        case 11: { return max(0.0, base - source); }                           // Subtract
+        case 12: { return min(1.0, base / max(1.0 - source, 0.0001)); }         // Color dodge
+        case 13: { return 1.0 - min(1.0, (1.0 - base) / max(source, 0.0001)); }// Color burn
+        case 14: { return min(1.0, base + source); }                           // Linear dodge
+        case 15: { return max(0.0, base + source - 1.0); }                      // Linear burn
+        default: { return source; }                                            // Normal
+    }
+}
+
+fn blend_rgb(base: vec3<f32>, source: vec3<f32>, mode: i32) -> vec3<f32> {
+    return vec3<f32>(
+        blend_channel(base.r, source.r, mode),
+        blend_channel(base.g, source.g, mode),
+        blend_channel(base.b, source.b, mode)
+    );
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return evaluate_layer(in);
+}
+
+@fragment
+fn fs_composite(in: VertexOut) -> @location(0) vec4<f32> {
+    let source = evaluate_layer(in);
+    let backdrop = textureSample(backdrop_texture, backdrop_sampler, in.uv);
+    if (source.a <= 0.00001) {
+        return backdrop;
+    }
+    let mode = i32(round(u.fx2.y));
+    let blend = blend_rgb(backdrop.rgb, source.rgb, mode);
+    let alpha = clamp(source.a, 0.0, 1.0);
+    let rgb = mix(backdrop.rgb, blend, alpha);
+    let out_alpha = alpha + backdrop.a * (1.0 - alpha);
+    return vec4<f32>(rgb, out_alpha);
 }

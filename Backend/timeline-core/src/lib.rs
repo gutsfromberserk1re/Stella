@@ -158,6 +158,17 @@ fn clip_is_subtitle(clip: &Clip) -> bool {
         .unwrap_or(false)
 }
 
+/// Images and generated adjustment plates are held frames, not finite media
+/// streams. Their timeline duration is user-defined, so sourceDuration must
+/// never cap a trim or a relink operation.
+fn clip_is_still_image(clip: &Clip) -> bool {
+    clip.extra.get("kind").and_then(serde_json::Value::as_str) == Some("image")
+        || clip.extra.get("props")
+            .and_then(|props| props.get("adjustmentLayer"))
+            .and_then(|layer| layer.get("enabled"))
+            .and_then(serde_json::Value::as_bool) == Some(true)
+}
+
 /// Text created by the UI is placed as an overlay in a free video lane. It is
 /// still a regular title/image clip, but its initial placement must not be
 /// magnetically pulled onto cuts from the underlying video sequence.
@@ -486,10 +497,11 @@ impl Timeline {
         if let Some(duration) = source_duration.filter(|duration| duration.is_finite() && *duration > 0.0) {
             clip.extra.insert("sourceDuration".into(), serde_json::json!(duration));
         }
-        let source_offset = clip.extra.get("sourceOffset")
-            .and_then(serde_json::Value::as_f64).unwrap_or(0.0).max(0.0);
-        let source_duration = clip.extra.get("sourceDuration")
-            .and_then(serde_json::Value::as_f64).filter(|duration| duration.is_finite() && *duration > 0.0);
+        let hold_frame = clip_is_still_image(&clip);
+        let source_offset = if hold_frame { 0.0 } else { clip.extra.get("sourceOffset")
+            .and_then(serde_json::Value::as_f64).unwrap_or(0.0).max(0.0) };
+        let source_duration = if hold_frame { None } else { clip.extra.get("sourceDuration")
+            .and_then(serde_json::Value::as_f64).filter(|duration| duration.is_finite() && *duration > 0.0) };
         let linked_id = clip.linked_clip_id.clone();
         let linked_original = linked_id.as_deref()
             .map(|linked| self.find(linked).cloned())
@@ -507,23 +519,30 @@ impl Timeline {
            independent in-point. An audio file linked to video can start at a
            different source timestamp; changing one clip must not overwrite the
            other's sourceOffset or sourceDuration. */
-        let mut minimum_start = (clip.start - source_offset).max(0.0);
-        if let (Some(linked), Some(linked_offset)) = (linked_original.as_ref(), linked_source_offset) {
-            minimum_start = minimum_start.max((linked.start - linked_offset).max(0.0));
+        let mut minimum_start = if hold_frame { 0.0 } else { (clip.start - source_offset).max(0.0) };
+        if !hold_frame {
+            if let (Some(linked), Some(linked_offset)) = (linked_original.as_ref(), linked_source_offset) {
+                minimum_start = minimum_start.max((linked.start - linked_offset).max(0.0));
+            }
         }
         let next_start = start.max(minimum_start);
-        let next_offset = (source_offset + next_start - clip.start).max(0.0);
-        let mut next_end = source_duration
-            .map(|duration| end.min(next_start + (duration - next_offset).max(0.0)))
-            .unwrap_or_else(|| end.min(clip.end()));
+        /* Holding media keeps the same source frame at either trim edge. */
+        let next_offset = if hold_frame { 0.0 } else { (source_offset + next_start - clip.start).max(0.0) };
+        let mut next_end = if hold_frame { end } else {
+            source_duration
+                .map(|duration| end.min(next_start + (duration - next_offset).max(0.0)))
+                .unwrap_or_else(|| end.min(clip.end()))
+        };
         let linked_next_offset = linked_original.as_ref().zip(linked_source_offset).map(|(linked, offset)| {
             (offset + next_start - linked.start).max(0.0)
         });
-        if let (Some(linked), Some(linked_offset)) = (linked_original.as_ref(), linked_next_offset) {
-            if let Some(duration) = linked_source_duration {
-                next_end = next_end.min(next_start + (duration - linked_offset).max(0.0));
-            } else if linked_source_duration.is_none() && source_duration.is_none() {
-                next_end = next_end.min(linked.end() + (next_start - linked.start));
+        if !hold_frame {
+            if let (Some(linked), Some(linked_offset)) = (linked_original.as_ref(), linked_next_offset) {
+                if let Some(duration) = linked_source_duration {
+                    next_end = next_end.min(next_start + (duration - linked_offset).max(0.0));
+                } else if linked_source_duration.is_none() && source_duration.is_none() {
+                    next_end = next_end.min(linked.end() + (next_start - linked.start));
+                }
             }
         }
         if next_end - next_start <= EPSILON { return Err(TimelineError::InvalidRange); }
@@ -776,15 +795,16 @@ impl Timeline {
                 self.replace(linked);
             }
         }
-        let offset = clip.extra.get("sourceOffset").and_then(serde_json::Value::as_f64).unwrap_or(0.0)
-            .clamp(0.0, (source_duration - 0.05).max(0.0));
+        let hold_frame = next_kind == "image" || clip_is_still_image(&clip);
+        let offset = if hold_frame { 0.0 } else { clip.extra.get("sourceOffset").and_then(serde_json::Value::as_f64).unwrap_or(0.0)
+            .clamp(0.0, (source_duration - 0.05).max(0.0)) };
         clip.extra.insert("path".into(), serde_json::json!(path));
         clip.extra.insert("sourceDuration".into(), serde_json::json!(source_duration));
         clip.extra.insert("sourceOffset".into(), serde_json::json!(offset));
         if !kind.trim().is_empty() { clip.extra.insert("kind".into(), serde_json::json!(kind)); }
         clip.extra.insert("hasAudio".into(), serde_json::json!(has_audio));
         if !label.trim().is_empty() { clip.label = label.to_owned(); }
-        clip.duration = clip.duration.min((source_duration - offset).max(0.05));
+        if !hold_frame { clip.duration = clip.duration.min((source_duration - offset).max(0.05)); }
         self.replace(clip.clone());
         if self.magnetic && !clip_is_subtitle(&clip) {
             self.compact_lane_kind(clip.track, &HashSet::new(), clip_is_title(&clip));
@@ -1321,6 +1341,40 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn still_images_and_adjustment_plates_can_be_extended_without_source_duration_caps() {
+        let mut timeline = Timeline::default();
+        timeline.magnetic = false;
+        let mut still = video_clip("still", 0.0, 3.0);
+        still.extra.insert("kind".into(), serde_json::json!("image"));
+        still.extra.insert("sourceDuration".into(), serde_json::json!(3.0));
+        timeline.add_clip(still).unwrap();
+        let extended = timeline.trim_clip("still", 0.0, 1800.0, Some(3.0)).unwrap();
+        assert_eq!(extended.duration, 1800.0);
+        assert_eq!(extended.extra.get("sourceOffset").and_then(serde_json::Value::as_f64), Some(0.0));
+
+        let mut adjustment = video_clip("adjustment", 1800.0, 10.0);
+        adjustment.extra.insert("kind".into(), serde_json::json!("image"));
+        adjustment.extra.insert("sourceDuration".into(), serde_json::json!(10.0));
+        adjustment.extra.insert("props".into(), serde_json::json!({"adjustmentLayer": {"enabled": true}}));
+        timeline.add_clip(adjustment).unwrap();
+        let extended_adjustment = timeline.trim_clip("adjustment", 1800.0, 3600.0, Some(10.0)).unwrap();
+        assert_eq!(extended_adjustment.duration, 1800.0);
+    }
+
+    #[test]
+    fn relinking_still_images_does_not_shrink_their_custom_timeline_duration() {
+        let mut timeline = Timeline::default();
+        timeline.magnetic = false;
+        let mut still = video_clip("still-relink", 0.0, 900.0);
+        still.extra.insert("kind".into(), serde_json::json!("image"));
+        still.extra.insert("sourceDuration".into(), serde_json::json!(3.0));
+        timeline.add_clip(still).unwrap();
+        let relinked = timeline.relink_clip("still-relink", "replacement.png", "Still", 2.0, "image", false).unwrap();
+        assert_eq!(relinked.duration, 900.0);
+        assert_eq!(relinked.extra.get("sourceOffset").and_then(serde_json::Value::as_f64), Some(0.0));
+    }
 
     #[test]
     fn timeline_starts_with_only_the_primary_video_track_visible() {

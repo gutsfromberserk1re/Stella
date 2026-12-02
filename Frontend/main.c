@@ -23,6 +23,10 @@
 #define LoadImage    Win32LoadImage
 #define PlaySound    Win32PlaySound
 #include <windows.h>
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
+#include <mmdeviceapi.h>
 #include <windowsx.h>
 #undef Rectangle
 #undef CloseWindow
@@ -45,10 +49,13 @@
    API for every file included below. The drawer itself calls the real functions by writing the name
    in parentheses, e.g. (GetMousePosition)(), which bypasses these function-like macros. */
 static bool gMouseBlocked;
+static bool gKeyboardBlocked;
 #define IsMouseButtonPressed(button)  (gMouseBlocked ? false : (IsMouseButtonPressed)(button))
 #define IsMouseButtonDown(button)     (gMouseBlocked ? false : (IsMouseButtonDown)(button))
 #define IsMouseButtonReleased(button) (gMouseBlocked ? false : (IsMouseButtonReleased)(button))
 #define GetMousePosition()            (gMouseBlocked ? (Vector2){-10000.f, -10000.f} : (GetMousePosition)())
+#define IsKeyPressed(key)             (gKeyboardBlocked ? false : (IsKeyPressed)(key))
+#define IsKeyDown(key)                (gKeyboardBlocked ? false : (IsKeyDown)(key))
 
 /* ------------------------------------------------------------------ */
 /* Compatibility helpers: legacy CLAY(id, { config }) call style       */
@@ -185,6 +192,26 @@ typedef struct {
 static StellaAudioVoice gAudioVoices[STELLA_AUDIO_VOICES];
 static bool gAudioReady;
 static float gAudioMixHeadroom = 1.f;
+static bool gAudioDeviceTransition;
+static bool gAudioRecoveryPending;
+static unsigned gAudioRecoveryAttempts;
+static double gAudioRecoveryNextAt;
+static double gAudioEndpointPollAt;
+static bool gAudioDeviceChangePending;
+static bool gAudioEndpointKnown;
+static wchar_t gAudioEndpointId[512];
+static unsigned gAudioLoadFailureCount;
+static double gAudioLoadFailureWindowAt;
+static double gAudioLoadFailureCooldownUntil;
+#if defined(_WIN32)
+static bool gAudioComAvailable;
+static bool gAudioComNeedsUninitialize;
+/* Define these locally so the UCRT64 build does not need a separate UUID import library. */
+static const CLSID STELLA_CLSID_MMDeviceEnumerator =
+    {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
+static const IID STELLA_IID_IMMDeviceEnumerator =
+    {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
+#endif
 /* Audio follows the single monotonic timeline transport clock. It never
    writes time back into gPlayhead, avoiding competing audio/video playheads. */
 
@@ -197,6 +224,103 @@ static uint64_t StellaAudioHash(const char *text) {
     }
     return hash;
 }
+
+static void AudioRequestRecovery(const char *message) {
+    const double now = GetTime();
+    if (!gAudioRecoveryPending) {
+        gAudioRecoveryPending = true;
+        gAudioRecoveryAttempts = 0;
+        gAudioRecoveryNextAt = now + .35;
+    } else if (gAudioRecoveryNextAt > now + .35) {
+        /* A newly detected endpoint arrival should shorten a long retry backoff. */
+        gAudioRecoveryNextAt = now + .35;
+    }
+    if (message && message[0])
+        snprintf(gBackendMessage, sizeof(gBackendMessage), "%s", message);
+}
+
+static void AudioNoteStreamLoadFailure(void) {
+    const double now = GetTime();
+    if (now >= gAudioLoadFailureCooldownUntil) {
+        if (now - gAudioLoadFailureWindowAt > 8.0) gAudioLoadFailureCount = 0;
+        if (gAudioLoadFailureCount == 0) gAudioLoadFailureWindowAt = now;
+        gAudioLoadFailureCount++;
+        if (gAudioLoadFailureCount >= 3) {
+            gAudioLoadFailureCount = 0;
+            gAudioLoadFailureCooldownUntil = now + 45.0;
+            AudioRequestRecovery("Repeated audio stream failures detected; restarting the audio engine...");
+        }
+    }
+}
+
+#if defined(_WIN32)
+static bool AudioGetDefaultRenderEndpointId(wchar_t *destination, size_t capacity) {
+    if (!destination || capacity < 2 || !gAudioComAvailable) return false;
+    destination[0] = L'\0';
+    IMMDeviceEnumerator *enumerator = NULL;
+    IMMDevice *device = NULL;
+    LPWSTR endpointId = NULL;
+    HRESULT result = CoCreateInstance(&STELLA_CLSID_MMDeviceEnumerator, NULL, CLSCTX_INPROC_SERVER,
+                                      &STELLA_IID_IMMDeviceEnumerator, (void **)&enumerator);
+    if (SUCCEEDED(result) && enumerator)
+        result = IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &device);
+    if (SUCCEEDED(result) && device) result = IMMDevice_GetId(device, &endpointId);
+    bool okay = SUCCEEDED(result) && endpointId && endpointId[0];
+    if (okay) {
+        wcsncpy(destination, endpointId, capacity - 1);
+        destination[capacity - 1] = L'\0';
+    }
+    if (endpointId) CoTaskMemFree(endpointId);
+    if (device) IMMDevice_Release(device);
+    if (enumerator) IMMDeviceEnumerator_Release(enumerator);
+    return okay;
+}
+
+static void AudioCaptureInitialEndpoint(void) {
+    if (!gAudioComAvailable) return;
+    wchar_t endpoint[512] = {0};
+    if (AudioGetDefaultRenderEndpointId(endpoint, sizeof(endpoint) / sizeof(endpoint[0]))) {
+        wcsncpy(gAudioEndpointId, endpoint, (sizeof(gAudioEndpointId) / sizeof(gAudioEndpointId[0])) - 1);
+        gAudioEndpointId[(sizeof(gAudioEndpointId) / sizeof(gAudioEndpointId[0])) - 1] = L'\0';
+    } else gAudioEndpointId[0] = L'\0';
+    gAudioEndpointKnown = true;
+    gAudioEndpointPollAt = GetTime() + .8;
+}
+
+static void AudioPollDefaultEndpoint(void) {
+    if (!gAudioComAvailable) {
+        if (gAudioDeviceChangePending) {
+            gAudioDeviceChangePending = false;
+            AudioRequestRecovery("Windows audio devices changed; restarting the audio engine...");
+        }
+        return;
+    }
+    const double now = GetTime();
+    if (!gAudioDeviceChangePending && now < gAudioEndpointPollAt) return;
+    gAudioDeviceChangePending = false;
+    gAudioEndpointPollAt = now + .8;
+
+    wchar_t endpoint[512] = {0};
+    bool found = AudioGetDefaultRenderEndpointId(endpoint, sizeof(endpoint) / sizeof(endpoint[0]));
+    if (!gAudioEndpointKnown) {
+        if (found) wcsncpy(gAudioEndpointId, endpoint, (sizeof(gAudioEndpointId) / sizeof(gAudioEndpointId[0])) - 1);
+        else gAudioEndpointId[0] = L'\0';
+        gAudioEndpointKnown = true;
+        return;
+    }
+
+    if (found) {
+        if (!gAudioEndpointId[0] || wcscmp(gAudioEndpointId, endpoint) != 0) {
+            wcsncpy(gAudioEndpointId, endpoint, (sizeof(gAudioEndpointId) / sizeof(gAudioEndpointId[0])) - 1);
+            gAudioEndpointId[(sizeof(gAudioEndpointId) / sizeof(gAudioEndpointId[0])) - 1] = L'\0';
+            AudioRequestRecovery("Audio output changed or reconnected; restarting the audio engine...");
+        }
+    } else if (gAudioEndpointId[0]) {
+        gAudioEndpointId[0] = L'\0';
+        AudioRequestRecovery("Audio output disconnected; waiting for an output device...");
+    }
+}
+#endif
 
 #if defined(_WIN32)
 #define STELLA_AUDIO_LOAD_QUEUE_CAPACITY 64
@@ -333,6 +457,7 @@ static void AudioCollectLoadResultsLocked(void) {
                     voice->failed = true;
                     voice->wasActive = true;
                     snprintf(gBackendMessage, sizeof(gBackendMessage), "Audio stream could not be opened: %.160s", voice->path);
+                    AudioNoteStreamLoadFailure();
                 }
             } else if (results->success) {
                 /* The clip was removed/replaced while loading. Dispose of the
@@ -371,7 +496,7 @@ static bool AudioPlaybackStartWorkers(void) {
 static void AudioVoiceRelease(StellaAudioVoice *voice) {
     if (!voice) return;
     if (voice->loaded) {
-        if (IsMusicStreamPlaying(voice->music)) StopMusicStream(voice->music);
+        if (!gAudioDeviceTransition && IsMusicStreamPlaying(voice->music)) StopMusicStream(voice->music);
         UnloadMusicStream(voice->music);
     }
     memset(voice, 0, sizeof(*voice));
@@ -448,6 +573,7 @@ static StellaAudioVoice *AudioVoiceForClip(const TimelineClipUi *clip) {
         freeVoice->failed = true;
         freeVoice->wasActive = true;
         snprintf(gBackendMessage, sizeof(gBackendMessage), "Audio stream could not be opened: %.160s", path);
+        AudioNoteStreamLoadFailure();
         return NULL;
     }
     freeVoice->loaded = true;
@@ -466,6 +592,10 @@ static void AudioPlaybackTick(bool playing) {
         if (!TryEnterCriticalSection(&gAudioStateLock)) return;
         audioLockHeld = true;
         AudioCollectLoadResultsLocked();
+    }
+    if (gAudioRecoveryPending) {
+        if (audioLockHeld) LeaveCriticalSection(&gAudioStateLock);
+        return;
     }
 #endif
     if (!gAudioReady || !IsAudioDeviceReady()) {
@@ -565,17 +695,25 @@ static void AudioPlaybackTick(bool playing) {
 #endif
 }
 
-static void AudioPlaybackShutdown(void) {
+static bool AudioPlaybackShutdown(unsigned int workerWaitMs) {
 #if defined(_WIN32)
     if (gAudioWorkersReady) {
         InterlockedExchange(&gAudioWorkersStop, 1);
         WakeAllConditionVariable(&gAudioLoadCondition);
-        if (gAudioLoaderThread) { WaitForSingleObject(gAudioLoaderThread, INFINITE); CloseHandle(gAudioLoaderThread); gAudioLoaderThread = NULL; }
-        if (gAudioPumpThread) { WaitForSingleObject(gAudioPumpThread, INFINITE); CloseHandle(gAudioPumpThread); gAudioPumpThread = NULL; }
+        HANDLE workers[2] = {gAudioLoaderThread, gAudioPumpThread};
+        if (!workers[0] || !workers[1] ||
+            WaitForMultipleObjects(2, workers, TRUE, workerWaitMs) != WAIT_OBJECT_0) {
+            /* Keep handles, locks, streams and the device alive while a worker
+               may still be inside raylib/miniaudio. The UI retries teardown on
+               a later frame rather than freezing the window indefinitely. */
+            return false;
+        }
+        if (gAudioLoaderThread) { CloseHandle(gAudioLoaderThread); gAudioLoaderThread = NULL; }
+        if (gAudioPumpThread) { CloseHandle(gAudioPumpThread); gAudioPumpThread = NULL; }
         EnterCriticalSection(&gAudioStateLock);
         AudioCollectLoadResultsLocked();
         for (int i = 0; i < STELLA_AUDIO_VOICES; i++) AudioVoiceRelease(&gAudioVoices[i]);
-        if (gAudioReady && IsAudioDeviceReady()) CloseAudioDevice();
+        if (gAudioReady) CloseAudioDevice();
         LeaveCriticalSection(&gAudioStateLock);
         gAudioWorkersReady = false;
         DeleteCriticalSection(&gAudioLoadLock);
@@ -584,9 +722,67 @@ static void AudioPlaybackShutdown(void) {
 #endif
     {
         for (int i = 0; i < STELLA_AUDIO_VOICES; i++) AudioVoiceRelease(&gAudioVoices[i]);
-        if (gAudioReady && IsAudioDeviceReady()) CloseAudioDevice();
+        if (gAudioReady) CloseAudioDevice();
     }
     gAudioReady = false;
+    return true;
+}
+
+static bool AudioPlaybackRecoverNow(void) {
+    /* Audio device teardown/re-init is serialized on the UI thread. The
+       stream workers are stopped and joined before any Music objects or the
+       miniaudio device are destroyed. Timeline/video transport is untouched. */
+    gAudioDeviceTransition = true;
+    if (!AudioPlaybackShutdown(25)) {
+        gAudioRecoveryNextAt = GetTime() + .20;
+        snprintf(gBackendMessage, sizeof(gBackendMessage),
+                 "Waiting for audio streams to release before restarting...");
+        gAudioRecoveryPending = true;
+        return false;
+    }
+    gAudioDeviceTransition = false;
+
+    InitAudioDevice();
+    gAudioReady = IsAudioDeviceReady();
+    if (gAudioReady) {
+        gAudioMixHeadroom = 1.f;
+        SetMasterVolume(.92f);
+#if defined(_WIN32)
+        if (!AudioPlaybackStartWorkers())
+            snprintf(gBackendMessage, sizeof(gBackendMessage),
+                     "Audio output restored; using the synchronous stream fallback");
+        else
+            snprintf(gBackendMessage, sizeof(gBackendMessage), "Audio output restored; playback resumed");
+#else
+        snprintf(gBackendMessage, sizeof(gBackendMessage), "Audio output restored; playback resumed");
+#endif
+        gAudioRecoveryPending = false;
+        gAudioRecoveryAttempts = 0;
+        gAudioLoadFailureCount = 0;
+        return true;
+    }
+
+    gAudioRecoveryAttempts++;
+    unsigned shift = gAudioRecoveryAttempts > 4 ? 3 : (gAudioRecoveryAttempts - 1);
+    double delay = 1.0 * (double)(1u << shift);
+    if (delay > 8.0) delay = 8.0;
+    gAudioRecoveryNextAt = GetTime() + delay;
+    snprintf(gBackendMessage, sizeof(gBackendMessage),
+             "Audio output unavailable; retrying automatically (%us)...", (unsigned)delay);
+    gAudioRecoveryPending = true;
+    return false;
+}
+
+static void AudioPlaybackMonitor(void) {
+#if defined(_WIN32)
+    AudioPollDefaultEndpoint();
+#endif
+    if (gAudioReady && !IsAudioDeviceReady())
+        AudioRequestRecovery("Audio device stopped; restarting the audio engine...");
+    if (!gAudioReady && !gAudioRecoveryPending)
+        AudioRequestRecovery("Audio output unavailable; retrying automatically...");
+    if (gAudioRecoveryPending && GetTime() >= gAudioRecoveryNextAt)
+        (void)AudioPlaybackRecoverNow();
 }
 
 
@@ -647,6 +843,75 @@ static void TopBar(void) {
 #include "right_panel.h"
 #include "timeline.h"
 #include "export_panel.h"
+
+static void DrawRecoveryPrompt(void) {
+    if (!gStellaRecoveryPromptOpen) return;
+
+    const float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight();
+    float scale = fminf(1.f, fminf((sw - 36.f) / 520.f, (sh - 36.f) / 286.f));
+    scale = fmaxf(.72f, scale);
+    const float width = fminf(520.f * scale, sw - 24.f);
+    const float height = fminf(286.f * scale, sh - 24.f);
+    Rectangle card = {(sw - width) * .5f, (sh - height) * .5f, width, height};
+    const float pad = 24.f * scale;
+    Vector2 mouse = (GetMousePosition)();
+
+    FillRR((Rectangle){0, 0, sw, sh}, 0.f, (Color){5, 6, 8, 184});
+    FillRR((Rectangle){card.x + 2.f * scale, card.y + 6.f * scale, card.width, card.height},
+           18.f * scale, (Color){0, 0, 0, 105});
+    FillRR(card, 18.f * scale, RC(C_PANEL));
+    StrokeRR(card, 18.f * scale, 1.f * scale, RC(C_PBORDER));
+    FillRR((Rectangle){card.x + 1.f * scale, card.y + 1.f * scale, card.width - 2.f * scale, 3.f * scale},
+           1.5f * scale, RC(C_ACCENT));
+
+    Rectangle iconTile = {card.x + pad, card.y + 23.f * scale, 42.f * scale, 42.f * scale};
+    FillRR(iconTile, 12.f * scale, RC(C_CARD));
+    StrokeRR(iconTile, 12.f * scale, 1.f * scale, RC(C_CARDB));
+    DrawIcon(I_UNDO, (Rectangle){iconTile.x + 10.f * scale, iconTile.y + 10.f * scale,
+                                22.f * scale, 22.f * scale}, RC(C_TEXT), 1.f);
+
+    TxtAt(0, "Restore previous session?", iconTile.x + 54.f * scale,
+          card.y + 26.f * scale, 19.f * scale, RC(C_TEXT));
+    TxtAt(0, "Stella found an autosaved project from your previous session.",
+          card.x + pad, card.y + 91.f * scale, 13.f * scale, RC(C_DIM));
+    TxtAt(0, "Media files must still be available at their original locations.",
+          card.x + pad, card.y + 114.f * scale, 12.f * scale, RC(C_MUTED));
+
+    if (gStellaRecoveryPromptStatus[0]) {
+        char statusLine[192];
+        PlutoWhisperFitLabel(statusLine, sizeof(statusLine), gStellaRecoveryPromptStatus,
+                             card.width - 2.f * pad, 11.f * scale);
+        TxtAt(0, statusLine, card.x + pad, card.y + 148.f * scale,
+              11.f * scale, (Color){224, 157, 137, 255});
+    }
+
+    const float buttonY = card.y + height - pad - 43.f * scale;
+    Rectangle discard = {card.x + width - pad - 270.f * scale, buttonY,
+                         120.f * scale, 42.f * scale};
+    Rectangle restore = {card.x + width - pad - 138.f * scale, buttonY,
+                         138.f * scale, 42.f * scale};
+    bool discardHover = CheckCollisionPointRec(mouse, discard);
+    bool restoreHover = CheckCollisionPointRec(mouse, restore);
+
+    FillRR(discard, 11.f * scale, discardHover ? RC(C_SEL) : RC(C_CARD));
+    StrokeRR(discard, 11.f * scale, 1.f * scale, RC(C_CARDB));
+    FillRR(restore, 11.f * scale, restoreHover ? (Color){78, 132, 244, 255} : RC(C_ACCENT));
+    StrokeRR(restore, 11.f * scale, 1.f * scale, (Color){89, 139, 249, 255});
+
+    const char *discardText = "Discard";
+    const char *restoreText = "Restore session";
+    float discardWidth = TxtW(0, discardText, 13.f * scale);
+    float restoreWidth = TxtW(0, restoreText, 13.f * scale);
+    TxtAt(0, discardText, discard.x + (discard.width - discardWidth) * .5f,
+          discard.y + 13.f * scale, 13.f * scale, RC(C_DIM));
+    TxtAt(0, restoreText, restore.x + (restore.width - restoreWidth) * .5f,
+          restore.y + 13.f * scale, 13.f * scale, WHITE);
+
+    if ((IsMouseButtonPressed)(MOUSE_BUTTON_LEFT)) {
+        if (restoreHover) (void)PlutoAutosaveResolveRecovery(true);
+        else if (discardHover) (void)PlutoAutosaveResolveRecovery(false);
+    }
+}
 
 /* ------------------------------------------------------------------ */
 /* frame                                                               */
@@ -718,6 +983,10 @@ static bool FindFont(const char **paths, int n, int slot) {
 
 #ifdef _WIN32
 static LRESULT CALLBACK PlutoWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_DEVICECHANGE) {
+        gAudioDeviceChangePending = true;
+        gAudioEndpointPollAt = 0.0;
+    }
     if (msg == WM_NCHITTEST && gPreviousWndProc) {
         LRESULT base = CallWindowProc(gPreviousWndProc, hwnd, msg, wParam, lParam);
         if (base != HTCLIENT) return base;
@@ -805,6 +1074,11 @@ int main(void) {
     SetConfigFlags(windowFlags);
     InitWindow(1600, 967, "Stella");   /* borderless custom title bar; 967 px tall => Transform fits */
     SetExitKey(KEY_NULL);              /* Escape closes drawers, not the app */
+#if defined(_WIN32)
+    HRESULT audioComResult = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    gAudioComAvailable = SUCCEEDED(audioComResult) || audioComResult == RPC_E_CHANGED_MODE;
+    gAudioComNeedsUninitialize = SUCCEEDED(audioComResult);
+#endif
     InitAudioDevice();
     gAudioReady = IsAudioDeviceReady();
     if (gAudioReady) {
@@ -813,7 +1087,13 @@ int main(void) {
         if (!AudioPlaybackStartWorkers())
             snprintf(gBackendMessage, sizeof(gBackendMessage), "Audio background workers unavailable; using synchronous audio fallback");
 #endif
-    } else snprintf(gBackendMessage, sizeof(gBackendMessage), "Audio device unavailable; check Windows output device");
+    } else {
+        snprintf(gBackendMessage, sizeof(gBackendMessage), "Audio output unavailable; retrying automatically...");
+        AudioRequestRecovery("Audio output unavailable; retrying automatically...");
+    }
+#if defined(_WIN32)
+    AudioCaptureInitialEndpoint();
+#endif
     Vector2 dpiScale = GetWindowScaleDPI();
     gDpiScale = fmaxf(1.f, fminf(3.f, fmaxf(dpiScale.x, dpiScale.y)));
     LoadUiIcons();
@@ -949,13 +1229,14 @@ int main(void) {
         /* Block until the drawer has fully faded out, so the click that closes it can't land underneath. */
         {
             static bool exportHoldGuard;
-            bool panelBlocking = gExportPanelOpen || gExportPanelT > .02f;
+            bool panelBlocking = gExportPanelOpen || gExportPanelT > .02f || gStellaRecoveryPromptOpen;
             bool realDown = (IsMouseButtonDown)(MOUSE_BUTTON_LEFT);
             /* A button still held from a click inside the drawer must not become a drag/press behind it
                once the drawer finishes fading out; keep blocking until that button is released. */
             if (panelBlocking && realDown) exportHoldGuard = true;
             else if (!realDown) exportHoldGuard = false;
             gMouseBlocked = panelBlocking || exportHoldGuard;
+            gKeyboardBlocked = gStellaRecoveryPromptOpen;
         }
         UpdateExportPanel();
         if (gPreviewRes != observedPreviewRes) {
@@ -1009,22 +1290,36 @@ int main(void) {
             else TimelineCutSelectedAtPlayhead();
             StellaSetTimelineTool(0);
         }
-        if (gEditValueId == 0 && !textEntryOwnsKeyboard && !gTimelinePlaying && IsKeyPressed(KEY_DELETE) &&
-            gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
-            /* A focused/selected keyframe takes priority over clip deletion.
-               Clicking a diamond selects it; placing the playhead over one is
-               also enough to target it, matching the toolbar's add/remove toggle. */
-            int keyIndex = TimelineSelectedKeyframeIndex(gTimelineSelected);
-            if (keyIndex < 0) keyIndex = TimelineKeyframeAtPlayhead(gTimelineSelected);
-            if (keyIndex >= 0) {
-                float keyTime = gTimelineClips[gTimelineSelected].keyframes[keyIndex].time;
-                PlutoTimelineDeleteKeyframe(gTimelineSelected, keyTime);
-            } else {
-                PlutoTimelineDelete(gTimelineSelected);
-                memset(gTimelineMultiSelect, 0, sizeof(gTimelineMultiSelect));
-                gTimelineSelected = -1;
-                gSelectedKeyframeClip = -1;
-                gSelectedKeyframeTime = -1.f;
+        bool deletePressed = IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE);
+        if (gEditValueId == 0 && !textEntryOwnsKeyboard && deletePressed) {
+            /* Library removal is allowed while the transport runs: it only
+               detaches the selected browser entry and never deletes source media.
+               Timeline structure edits remain paused during playback. */
+            if (gLeftTab == 0 && gMediaSelected >= 0 && gMediaSelected < gImportedCount) {
+                MediaDeleteSelected();
+            } else if (!gTimelinePlaying && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
+                /* A focused/selected keyframe takes priority over clip deletion.
+                   Clicking a diamond selects it; placing the playhead over one is
+                   also enough to target it, matching the toolbar's add/remove toggle. */
+                int keyIndex = TimelineSelectedKeyframeIndex(gTimelineSelected);
+                if (keyIndex < 0) keyIndex = TimelineKeyframeAtPlayhead(gTimelineSelected);
+                if (keyIndex >= 0) {
+                    float keyTime = gTimelineClips[gTimelineSelected].keyframes[keyIndex].time;
+                    PlutoTimelineDeleteKeyframe(gTimelineSelected, keyTime);
+                } else {
+                    int multiCount = 0;
+                    for (int i = 0; i < gTimelineClipCount; i++) if (gTimelineMultiSelect[i]) multiCount++;
+                    if (multiCount > 1) {
+                        for (int i = gTimelineClipCount - 1; i >= 0; i--)
+                            if (gTimelineMultiSelect[i]) PlutoTimelineDelete(i);
+                    } else {
+                        PlutoTimelineDelete(gTimelineSelected);
+                    }
+                    memset(gTimelineMultiSelect, 0, sizeof(gTimelineMultiSelect));
+                    gTimelineSelected = -1;
+                    gSelectedKeyframeClip = -1;
+                    gSelectedKeyframeTime = -1.f;
+                }
             }
         }
         bool navLeft = IsKeyDown(KEY_LEFT), navRight = IsKeyDown(KEY_RIGHT);
@@ -1081,7 +1376,8 @@ int main(void) {
             const int64_t wantedFrame = (int64_t)floor((double)gPlayhead * previewFps + 1e-4);
             if (wantedFrame != gPreviewLastSubmittedFrame) gPreviewDirty = true;
         }
-        AudioPlaybackTick(gTimelinePlaying);
+        AudioPlaybackMonitor();
+        if (!gAudioRecoveryPending) AudioPlaybackTick(gTimelinePlaying);
         gExportWheelDelta = GetMouseWheelMove();
         gWheelDelta = gMouseBlocked ? 0.f : gExportWheelDelta;
         gCtrlDown = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
@@ -1092,7 +1388,8 @@ int main(void) {
         Clay_SetLayoutDimensions((Clay_Dimensions){(float)GetScreenWidth(), (float)GetScreenHeight()});
         Vector2 m = GetMousePosition();
         /* Modal subtitle transcription owns pointer input; do not click-through to Clay. */
-        Clay_SetPointerState((Clay_Vector2){m.x, m.y}, !gSubtitleTranscribePopupOpen && !gExportPanelOpen && gExportPanelT < .02f && IsMouseButtonDown(MOUSE_BUTTON_LEFT));
+        Clay_SetPointerState((Clay_Vector2){m.x, m.y}, !gSubtitleTranscribePopupOpen && !gExportPanelOpen &&
+                             !gStellaRecoveryPromptOpen && gExportPanelT < .02f && IsMouseButtonDown(MOUSE_BUTTON_LEFT));
         Clay_BoundingBox timeBodyForWheel = Clay_GetElementData(CLAY_ID("TimeBody")).boundingBox;
         bool shiftTimelineWheel = gShiftDown && !gCtrlDown && timeBodyForWheel.width > 0.f &&
             CheckCollisionPointRec(m, (Rectangle){timeBodyForWheel.x, timeBodyForWheel.y,
@@ -1139,10 +1436,12 @@ int main(void) {
         DrawPreviewQualityDropdown();
         DrawPreviewFpsDropdown();
         DrawTimelineContextMenu();
+        DrawTimelineBlendModeMenu();
         DrawMediaContextMenu();
         DrawSubtitleTranscribePopup();
         DrawPerfOverlay();
         DrawExportPanel();
+        DrawRecoveryPrompt();
         EndDrawing();
         PlutoAfterDraw();
         SetMouseCursor(gResize == 1 ? MOUSE_CURSOR_RESIZE_EW : gResize == 2 ? MOUSE_CURSOR_RESIZE_NS :
@@ -1152,7 +1451,11 @@ int main(void) {
     PlutoTextAutoUpdateFlush();
     PlutoTimelineEndPropertyEdit();
     (void)PlutoAutosaveSave(true);
-    AudioPlaybackShutdown();
+    gAudioDeviceTransition = true;
+    (void)AudioPlaybackShutdown(1000);
+#if defined(_WIN32)
+    if (gAudioComNeedsUninitialize) CoUninitialize();
+#endif
     PlutoReleasePreviewPbos();
     PlutoUnloadMedia();
     UnloadUiIcons();

@@ -14,3 +14,6 @@ At the next launch, Stella offers to restore the previous snapshot. Choosing **N
 
 
 The export drawer typography is scaled up by 25% across headings, labels, values, and action text. Text-width calculations use the same scale, so truncation and alignment remain consistent; control hitboxes and panel geometry are unchanged.
+
+
+The recovery choice is shown in Stella's dark in-app modal so it follows the editor theme. Audio output recovery is separate from project recovery: on Windows, the frontend watches the default render endpoint and device-change notifications. When the selected output disappears/changes, the app stops its audio stream workers, releases cached streams, recreates the Raylib/miniaudio device, and resumes audio from the current timeline playhead. Failed device initialization is retried with a capped backoff; video/timeline transport is not reset.

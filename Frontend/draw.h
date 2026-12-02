@@ -148,12 +148,19 @@ static Vector2 IconPoint(float x, float y, float w, float h, float nx, float ny,
 
 /* User-supplied monochrome tool icons; tint at draw time to match the UI theme. */
 static Texture2D gToolIcons[10];
+static Texture2D gFilmRollIcon;
 static const char *gToolIconFiles[10] = {"color-palette.ico", "link.ico", "palm.ico", "selection.ico", "magnet.ico", "library.ico", "Scissors.ico", "Trim.ico", "distort.ico", "pen.ico"};
 static Texture2D gKnobTexture, gAppLogo, gAppLogoShine;
 
+static float StellaKnobClamp(float value, float minimum, float maximum) {
+    return value < minimum ? minimum : value > maximum ? maximum : value;
+}
+
 static void LoadKnobTexture(void) {
-    /* Oversample the 72pt control for cleaner edges on high-DPI displays. */
-    const int size = 512;
+    /* Oversample the 64pt control and compute sub-pixel ring coverage instead
+       of assigning hard edges at the radius thresholds. This keeps the bezel
+       smooth even when the UI is drawn at fractional DPI coordinates. */
+    const int size = 1024;
     Image image = GenImageColor(size, size, (Color){0, 0, 0, 0});
     if (!image.data) return;
     Color *pixels = (Color *)image.data;
@@ -162,21 +169,34 @@ static void LoadKnobTexture(void) {
     for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
         float dx = (x - center) / unit, dy = (y - center) / unit;
         float radius = sqrtf(dx * dx + dy * dy);
+        float base = StellaKnobClamp((.91f - radius) * unit + .5f, 0.f, 1.f);
+        float innerDisk = StellaKnobClamp((.945f - radius) * unit + .5f, 0.f, 1.f);
+        float rimDisk = StellaKnobClamp((1.0f - radius) * unit + .5f, 0.f, 1.f);
+        float shadowDisk = StellaKnobClamp((1.08f - radius) * unit + .5f, 0.f, 1.f);
+        float innerRing = fmaxf(0.f, innerDisk - base);
+        float rimRing = fmaxf(0.f, rimDisk - innerDisk);
+        float shadowRing = fmaxf(0.f, shadowDisk - rimDisk) * .14f;
+        float alpha = base + innerRing + rimRing + shadowRing;
         Color color = {0, 0, 0, 0};
-        if (radius <= .91f) {
+        if (alpha > .0001f) {
             float t = (float)y / (float)(size - 1);
-            color = (Color){(unsigned char)(48.f - 25.f * t), (unsigned char)(49.f - 25.f * t), (unsigned char)(55.f - 27.f * t), 255};
-        } else if (radius <= .945f) color = (Color){7, 8, 10, 248};
-        else if (radius <= 1.f) color = (Color){88, 90, 98, 255};
-        else if (radius <= 1.08f) {
-            float alpha = (1.08f - radius) / .08f;
-            color = (Color){0, 0, 0, (unsigned char)(36.f * alpha)};
+            float baseR = 48.f - 25.f * t, baseG = 49.f - 25.f * t, baseB = 55.f - 27.f * t;
+            float red = baseR * base + 7.f * innerRing + 88.f * rimRing;
+            float green = baseG * base + 8.f * innerRing + 90.f * rimRing;
+            float blue = baseB * base + 10.f * innerRing + 98.f * rimRing;
+            color = (Color){
+                (unsigned char)StellaKnobClamp(red / alpha, 0.f, 255.f),
+                (unsigned char)StellaKnobClamp(green / alpha, 0.f, 255.f),
+                (unsigned char)StellaKnobClamp(blue / alpha, 0.f, 255.f),
+                (unsigned char)StellaKnobClamp(alpha * 255.f, 0.f, 255.f)
+            };
         }
         pixels[y * size + x] = color;
     }
+    ImageMipmaps(&image);
     gKnobTexture = LoadTextureFromImage(image);
     UnloadImage(image);
-    if (gKnobTexture.id) SetTextureFilter(gKnobTexture, TEXTURE_FILTER_BILINEAR);
+    if (gKnobTexture.id) SetTextureFilter(gKnobTexture, TEXTURE_FILTER_TRILINEAR);
 }
 
 /* ------------------------------------------------------------------ */
@@ -480,6 +500,12 @@ static void LoadUiIcons(void) {
             }
         }
     }
+    const char *filmPath = TextFormat("%sIcons/Tools/film-roll.ico", appDir);
+    if (!FileExists(filmPath)) filmPath = "Icons/Tools/film-roll.ico";
+    if (FileExists(filmPath)) {
+        gFilmRollIcon = LoadToolIconIco(filmPath);
+        if (gFilmRollIcon.id) SetTextureFilter(gFilmRollIcon, TEXTURE_FILTER_BILINEAR);
+    }
     const char *logoPath = TextFormat("%sIcons/Logo/Stella.ico", appDir);
     if (!FileExists(logoPath)) logoPath = "Icons/Logo/Stella.ico";
     if (FileExists(logoPath)) {
@@ -491,6 +517,7 @@ static void LoadUiIcons(void) {
 
 static void UnloadUiIcons(void) {
     for (int i = 0; i < 10; i++) if (gToolIcons[i].id) UnloadTexture(gToolIcons[i]);
+    if (gFilmRollIcon.id) UnloadTexture(gFilmRollIcon);
     if (gKnobTexture.id) UnloadTexture(gKnobTexture);
     if (gWheelTex.id) UnloadTexture(gWheelTex);
     if (gPuckTex.id) UnloadTexture(gPuckTex);
@@ -500,6 +527,11 @@ static void UnloadUiIcons(void) {
 }
 
 static void DrawIcon(int k, Rectangle r, Color c, float v) {
+    if (k == I_FILM && gFilmRollIcon.id) {
+        DrawTexturePro(gFilmRollIcon, (Rectangle){0, 0, (float)gFilmRollIcon.width, (float)gFilmRollIcon.height},
+                       r, (Vector2){0, 0}, 0.f, c);
+        return;
+    }
     /* Keep direct-drawn controls (notably the export aspect-ratio lock) on the
        exact same source artwork as the toolbar. Fall back to vectors if an ICO
        is unavailable, so non-Windows development builds remain usable. */
@@ -583,10 +615,10 @@ static void DrawIcon(int k, Rectangle r, Color c, float v) {
                     LN(.25, .25, .3, .88); LN(.3, .88, .7, .88); LN(.7, .88, .75, .25); LN(.43, .4, .43, .75); LN(.57, .4, .57, .75); break;
     case I_KF_PREV: LN(.62, .2, .34, .5); LN(.34, .5, .62, .8); break;
     case I_KF_NEXT: LN(.38, .2, .66, .5); LN(.66, .5, .38, .8); break;
-    case I_KF_DIAMOND: LN(.5, .1, .88, .5); LN(.88, .5, .5, .9); LN(.5, .9, .12, .5); LN(.12, .5, .5, .1);
-                    LN(.5, .32, .68, .5); LN(.68, .5, .5, .68); LN(.5, .68, .32, .5); LN(.32, .5, .5, .32); break;
-    case I_KF_DIAMOND_MINUS: LN(.5, .1, .88, .5); LN(.88, .5, .5, .9); LN(.5, .9, .12, .5); LN(.12, .5, .5, .1);
-        LN(.29, .5, .71, .5); break;
+    case I_KF_DIAMOND:
+    case I_KF_DIAMOND_MINUS:
+                    LN(.5, .1, .88, .5); LN(.88, .5, .5, .9);
+                    LN(.5, .9, .12, .5); LN(.12, .5, .5, .1); break;
     case I_ZOOM_OUT:Ring(P(.44, .44), .3f * w, t, c); LN(.66, .66, .9, .9); LN(.3, .44, .58, .44); break;
     case I_ZOOM_IN: Ring(P(.44, .44), .3f * w, t, c); LN(.66, .66, .9, .9); LN(.3, .44, .58, .44); LN(.44, .3, .44, .58); break;
     case I_MAGNET:  {
@@ -688,6 +720,40 @@ static void DrawToolbarIconArtwork(int icon, Rectangle bounds, Color tint) {
     if (!DrawAssetIcon(icon, bounds, tint)) DrawIcon(icon, bounds, tint, 1.f);
 }
 
+static void DrawClipCornerMask(Rectangle r, float radius, Color background) {
+    if (r.width <= 0.f || r.height <= 0.f || radius <= 0.f) return;
+    float rad = fminf(radius, fminf(r.width, r.height) * .5f);
+    const int segments = 24;
+    /* Paint only the four outside-corner wedges. The source thumbnail and
+       waveform remain untouched, but now terminate on the same rounded edge
+       as the clip body and selection border. */
+    for (int corner = 0; corner < 4; corner++) {
+        Vector2 center;
+        Vector2 outside;
+        float a0, a1;
+        if (corner == 0) { center = (Vector2){r.x + rad, r.y + rad}; outside = (Vector2){r.x, r.y}; a0 = PI; a1 = 1.5f * PI; }
+        else if (corner == 1) { center = (Vector2){r.x + r.width - rad, r.y + rad}; outside = (Vector2){r.x + r.width, r.y}; a0 = -0.5f * PI; a1 = 0.f; }
+        else if (corner == 2) { center = (Vector2){r.x + r.width - rad, r.y + r.height - rad}; outside = (Vector2){r.x + r.width, r.y + r.height}; a0 = 0.f; a1 = 0.5f * PI; }
+        else { center = (Vector2){r.x + rad, r.y + r.height - rad}; outside = (Vector2){r.x, r.y + r.height}; a0 = 0.5f * PI; a1 = PI; }
+        Vector2 previous = {center.x + cosf(a0) * rad, center.y + sinf(a0) * rad};
+        for (int segment = 1; segment <= segments; segment++) {
+            float angle = a0 + (a1 - a0) * ((float)segment / (float)segments);
+            Vector2 next = {center.x + cosf(angle) * rad, center.y + sinf(angle) * rad};
+            DrawTriangle(outside, previous, next, background);
+            previous = next;
+        }
+    }
+}
+
+static Color TimelineClipLaneBackground(int track) {
+    static const Color videoBands[3] = {{26, 27, 30, 255}, {25, 26, 29, 255}, {30, 30, 32, 255}};
+    static const Color audioBands[2] = {{23, 24, 27, 255}, {26, 27, 30, 255}};
+    if (track == TIMELINE_SUBTITLE_TRACK) return (Color){32, 30, 35, 255};
+    if (track >= 0 && track < TIMELINE_MAX_VIDEO_TRACKS) return videoBands[track % 3];
+    if (track >= TIMELINE_MAX_VIDEO_TRACKS) return audioBands[(track - TIMELINE_MAX_VIDEO_TRACKS) % 2];
+    return (Color){26, 27, 30, 255};
+}
+
 static void DrawCustom(Cust *cu, Rectangle r) {
     if (cu->kind == K_APP_LOGO) {
         if (gAppLogo.id) {
@@ -724,73 +790,40 @@ static void DrawCustom(Cust *cu, Rectangle r) {
     }
     switch (cu->kind) {
     case K_TOOL_ICON: {
-        /* The base icon is rendered at native logical size. While hovered, a
-           narrow white highlight sweeps across its strokes from left to right.
-           Each slice redraws the icon through a scissor, so the shine follows
-           the icon silhouette instead of painting a bright rectangle. */
+        /* Only K_APP_LOGO carries the animated sweep; ordinary icons remain
+           crisp and steady on hover. */
         DrawToolbarIconArtwork(cu->i, r, RC(cu->a));
-        if (cu->v >= 0.f && cu->v <= 1.f && r.width > 1.f && r.height > 1.f) {
-            const int slices = 9;
-            float bandWidth = fmaxf(3.f, r.width * .34f);
-            float step = bandWidth / (float)slices;
-            float bandStart = r.x - bandWidth + cu->v * (r.width + bandWidth);
-            for (int i = 0; i < slices; i++) {
-                float left = bandStart + step * (float)i;
-                float alpha = 118.f * sinf(((float)i + .5f) / (float)slices * PI);
-                int sx = (int)floorf(left);
-                int sw = (int)ceilf(step + 1.f);
-                BeginScissorMode(sx, (int)floorf(r.y), sw, (int)ceilf(r.height));
-                DrawToolbarIconArtwork(cu->i, r, (Color){255, 255, 255, U8(alpha)});
-                EndScissorMode();
-                ApplyScissor();
-            }
-        }
     } break;
 
     case K_MEDIA_FOLDER: {
         int binIndex = cu->i;
         if (binIndex < 0 || binIndex >= gMediaBinCount) break;
-        Color accent = binIndex < gMediaBinCount ? gMediaBins[binIndex].accent : (Color){218, 126, 174, 255};
-        Color light = LerpC(accent, (Color){255, 255, 255, 255}, .22f);
-        Color dark = LerpC(accent, (Color){18, 20, 27, 255}, .38f);
-        Rectangle back = {r.x + 4.f, r.y + 13.f, r.width - 8.f, r.height - 17.f};
-        Rectangle tab = {r.x + 9.f, r.y + 5.f, r.width * .43f, 17.f};
-        FillRR(back, 8.f, dark);
-        FillRR(tab, 6.f, light);
-
-        /* A small strip of the first few clips peeks out above the folder face. */
-        int previews[3] = {-1, -1, -1}, previewCount = 0, itemCount = 0;
-        for (int i = 0; i < gImportedCount; i++) {
-            if (gMediaBinAssignment[i] != binIndex) continue;
-            itemCount++;
-            if (previewCount < 3) previews[previewCount++] = i;
+        /* Library bins use a single neutral document glyph. Do not expose
+           individual imported thumbnails from inside the folder tile. */
+        float iconW = fminf(31.f, r.width * .34f);
+        float iconH = fminf(39.f, r.height - 10.f);
+        Rectangle page = {r.x + (r.width - iconW) * .5f,
+                          r.y + (r.height - iconH) * .5f,
+                          iconW, iconH};
+        Color pageFill = (Color){35, 37, 43, 255};
+        Color pageEdge = (Color){117, 121, 132, U8(205 + 30 * cu->f)};
+        FillRR(page, 4.f, pageFill);
+        StrokeRR(page, 4.f, 1.25f, pageEdge);
+        /* Folded upper-right corner, kept inside the page silhouette. */
+        Vector2 foldA = {page.x + page.width - 9.f, page.y + 1.f};
+        Vector2 foldB = {page.x + page.width - 1.2f, page.y + 9.f};
+        Vector2 foldC = {page.x + page.width - 9.f, page.y + 9.f};
+        DrawTriangle(foldA, foldB, foldC, (Color){62, 65, 73, 255});
+        DrawLineEx(foldA, foldB, 1.1f, pageEdge);
+        DrawLineEx(foldB, foldC, 1.1f, pageEdge);
+        for (int line = 0; line < 3; line++) {
+            float yy = page.y + 16.f + line * 6.f;
+            float right = page.x + page.width - (line == 2 ? 10.f : 5.f);
+            if (right > page.x + 5.f)
+                DrawLineEx((Vector2){page.x + 5.f, yy}, (Vector2){right, yy},
+                           1.15f, (Color){125, 129, 140, 175});
         }
-        const float gap = 3.f;
-        float previewW = (r.width - 26.f - gap * 2.f) / 3.f;
-        for (int i = 0; i < previewCount; i++) {
-            Rectangle thumbRect = {r.x + 11.f + i * (previewW + gap), r.y + 8.f, previewW, r.height * .43f};
-            Texture2D thumb = gImported[previews[i]].thumbnail;
-            if (thumb.id) {
-                DrawTexturePro(thumb, (Rectangle){0, 0, (float)thumb.width, (float)thumb.height},
-                    thumbRect, (Vector2){0, 0}, 0.f, (Color){255, 255, 255, 238});
-            } else {
-                FillRR(thumbRect, 3.f, (Color){25, 28, 36, 255});
-            }
-            StrokeRR(thumbRect, 3.f, 1.f, (Color){255, 255, 255, 90});
-        }
-
-        Rectangle face = {r.x + 4.f, r.y + r.height * .39f, r.width - 8.f, r.height * .56f};
-        GradRR(face, 8.f, light, dark);
-        StrokeRR(face, 8.f, 1.15f, (Color){255, 255, 255, 95});
-        /* Folder lip and a subtle count pill keep it reading as a bin, not a card. */
-        DrawLineEx((Vector2){face.x + 6.f, face.y + 1.5f},
-                   (Vector2){face.x + face.width - 6.f, face.y + 1.5f}, 1.2f,
-                   (Color){255, 255, 255, 72});
-        Rectangle countBadge = {r.x + r.width - 30.f, r.y + r.height - 18.f, 20.f, 12.f};
-        FillRR(countBadge, 5.f, (Color){18, 20, 27, 150});
-        TxtAt(0, TextFormat("%d", itemCount), countBadge.x + 5.f, countBadge.y + 1.f, 9.f,
-              (Color){246, 240, 248, 245});
-        if (cu->f > .03f) StrokeRR(r, 9.f, 1.5f, (Color){255, 255, 255, U8(80 + 80 * cu->f)});
+        if (cu->f > .03f) StrokeRR(page, 4.f, 1.5f, (Color){232, 235, 242, U8(95 * cu->f)});
     } break;
 
     case K_THUMB: {
@@ -822,7 +855,9 @@ static void DrawCustom(Cust *cu, Rectangle r) {
             DrawLineEx((Vector2){pb.x + 7, pb.y + 12}, (Vector2){pb.x + 17, pb.y + 12}, 2.f, d);
             DrawLineEx((Vector2){pb.x + 12, pb.y + 7}, (Vector2){pb.x + 12, pb.y + 17}, 2.f, d);
         }
-        /* Draw selection on the same rounded contour as the thumbnail itself. */
+        /* Texture pixels are rectangular; paint the four corner wedges back to
+           the exact panel colour before drawing the rounded selection contour. */
+        DrawClipCornerMask(r, 10.f, (Color){23, 24, 28, 255});
         if (selected) StrokeRR(r, 10.f, 2.25f, (Color){246, 246, 250, 235});
     } break;
 
@@ -854,8 +889,6 @@ static void DrawCustom(Cust *cu, Rectangle r) {
                                    (Color){accent.r, accent.g, accent.b, 0}, (Color){accent.r, accent.g, accent.b, 70});
             DrawRectangle((int)(r.x + fw - 1.f), (int)r.y, 2, (int)r.height, (Color){accent.r, accent.g, accent.b, 200});
         }
-        StrokeRR(r, 10, 1, failed ? (Color){190, 96, 96, 200} : (Color){255, 255, 255, 38});
-
         /* Centre: percentage (or failure) with the current stage underneath. */
         char line[96];
         if (failed) snprintf(line, sizeof(line), "Import failed");
@@ -892,6 +925,10 @@ static void DrawCustom(Cust *cu, Rectangle r) {
             FillRR(badge, 5, (Color){0, 0, 0, 150});
             TxtAt(1, dur, badge.x + 5.f, badge.y + 2.f, 12.5f, (Color){235, 237, 242, 255});
         }
+        /* Clip the in-progress preview itself, not just its border, so its
+           white/bright pixels cannot leave square corners during import. */
+        DrawClipCornerMask(r, 10.f, (Color){23, 24, 28, 255});
+        StrokeRR(r, 10.f, 1.f, failed ? (Color){190, 96, 96, 200} : (Color){255, 255, 255, 38});
     } break;
 
     case K_TRANSITION: {
@@ -959,7 +996,8 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         float rad = (fminf(r.width, r.height) / 2 - 1) * scale;
         float hv = cu->f;
         float drawSize = fminf(r.width, r.height) * scale;
-        Rectangle dst = {c.x - drawSize * .5f, c.y - drawSize * .5f, drawSize, drawSize};
+        Rectangle dst = {roundf(c.x - drawSize * .5f), roundf(c.y - drawSize * .5f),
+                          roundf(drawSize), roundf(drawSize)};
         if (gKnobTexture.id)
             DrawTexturePro(gKnobTexture, (Rectangle){0, 0, (float)gKnobTexture.width, (float)gKnobTexture.height}, dst,
                            (Vector2){0, 0}, 0.f, WHITE);
@@ -971,8 +1009,11 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         Vector2 d = {sinf(ang), -cosf(ang)};
         Vector2 p0 = {c.x + d.x * rad * .66f, c.y + d.y * rad * .66f};
         Vector2 p1 = {c.x + d.x * rad * .84f, c.y + d.y * rad * .84f};
-        DrawLineEx((Vector2){p0.x + 1.f, p0.y + 1.f}, (Vector2){p1.x + 1.f, p1.y + 1.f}, 2.6f, (Color){0, 0, 0, 125});
-        DrawLineEx(p0, p1, 1.7f, (Color){235, 237, 242, 255});
+        DrawLineEx((Vector2){p0.x + .8f, p0.y + .9f}, (Vector2){p1.x + .8f, p1.y + .9f}, 3.4f, (Color){0, 0, 0, 86});
+        DrawLineEx(p0, p1, 3.2f, (Color){235, 237, 242, 72});
+        DrawLineEx(p0, p1, 1.8f, (Color){245, 246, 249, 255});
+        DrawCircleV(p0, 1.35f, (Color){245, 246, 249, 255});
+        DrawCircleV(p1, 1.35f, (Color){245, 246, 249, 255});
     } break;
 
     case K_WHEEL: {
@@ -1157,11 +1198,20 @@ static void DrawCustom(Cust *cu, Rectangle r) {
                 if (gTextSnapGuideY >= 0.f) DrawLineEx((Vector2){r.x, gTextSnapGuideY}, (Vector2){r.x + r.width, gTextSnapGuideY}, 1.f, guide);
             }
         }
-        bool maskPathInProgress = gTimelineTool == 4 && !gPenPathClosed;
-        bool showAppliedMaskOutline = gPenMaskEnabled && gPenPathClosed && gPenMaskOutlineVisible;
+        bool maskOwnerSelected = false;
+        if (gPenClipId[0] && gMediaSelected < 0 && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
+            const TimelineClipUi *maskOwner = &gTimelineClips[gTimelineSelected];
+            const float playheadEpsilon = 0.5f / (float)fmaxf(1, gPreviewFps);
+            bool playheadInsideOwner = gPlayhead >= maskOwner->start - playheadEpsilon &&
+                gPlayhead <= maskOwner->start + maskOwner->duration + playheadEpsilon;
+            maskOwnerSelected = maskOwner->track < TIMELINE_MAX_VIDEO_TRACKS && playheadInsideOwner &&
+                strcmp(gPenClipId, maskOwner->id) == 0;
+        }
+        bool maskPathInProgress = maskOwnerSelected && gTimelineTool == 4 && !gPenPathClosed;
+        bool showAppliedMaskOutline = maskOwnerSelected && gPenMaskEnabled && gPenPathClosed && gPenMaskOutlineVisible;
         if ((maskPathInProgress || showAppliedMaskOutline) && gPenPointCount > 0) {
             Color pen = (Color){255, 116, 170, 245};
-            bool showNodes = gTimelineTool == 4 && (maskPathInProgress || gPenMaskOutlineVisible);
+            bool showNodes = maskOwnerSelected && gTimelineTool == 4 && (maskPathInProgress || gPenMaskOutlineVisible);
             bool nodeTool = showNodes && gCtrlDown;
             for (int i = 0; i < gPenPointCount; i++) {
                 Vector2 point = {r.x + gPenPoints[i].x * r.width, r.y + gPenPoints[i].y * r.height};
@@ -1293,6 +1343,8 @@ static void DrawCustom(Cust *cu, Rectangle r) {
             }
         }
 
+        if (clip) DrawClipCornerMask(r, 6.f, TimelineClipLaneBackground(clip->track));
+
         if (mediaMissing) {
             /* A restrained desaturated veil marks offline source media while
                retaining clip boundaries, timing, and selection affordances. */
@@ -1310,20 +1362,41 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         bool clipSelected = (cu->i & 1) != 0;
         if (clipSelected) StrokeRR(r, 6.f, 2.5f, (Color){245, 245, 250, 215});
         if (clip && clip->hasMask && !audioOnly && r.width >= 34.f && r.height >= 24.f) {
-            Rectangle ribbon = {r.x + r.width - 22.f, r.y + 3.f, 17.f, 16.f};
+            /* Bookmark ribbon: a narrow vertical tag with a notched tail,
+               rather than the old square badge with a downward pointer. */
+            Rectangle ribbon = {r.x + r.width - 19.f, r.y + 3.f, 12.f, 18.f};
             bool outlineVisible = TimelineMaskOutlineVisible(clip->id);
-            Color ribbonColor = outlineVisible ? (Color){247, 195, 66, 255} : (Color){142, 111, 49, 255};
-            FillRR(ribbon, 3.f, ribbonColor);
-            DrawTriangle((Vector2){ribbon.x + 2.f, ribbon.y + ribbon.height - 1.f},
-                         (Vector2){ribbon.x + ribbon.width - 2.f, ribbon.y + ribbon.height - 1.f},
-                         (Vector2){ribbon.x + ribbon.width * .5f, ribbon.y + ribbon.height + 4.f}, ribbonColor);
-            StrokeRR(ribbon, 3.f, 0.8f, (Color){255, 239, 181, 210});
-            TxtAt(0, "1", ribbon.x + 5.5f, ribbon.y + 2.f, 10.f, (Color){35, 29, 19, 255});
+            Color ribbonColor = outlineVisible ? (Color){223, 157, 192, 255} : (Color){111, 91, 108, 255};
+            Vector2 a = {ribbon.x, ribbon.y};
+            Vector2 b = {ribbon.x + ribbon.width, ribbon.y};
+            Vector2 c = {ribbon.x + ribbon.width, ribbon.y + ribbon.height};
+            Vector2 d = {ribbon.x + ribbon.width * .5f, ribbon.y + ribbon.height - 4.f};
+            Vector2 e = {ribbon.x, ribbon.y + ribbon.height};
+            DrawTriangle(a, b, d, ribbonColor);
+            DrawTriangle(a, d, e, ribbonColor);
+            DrawTriangle(b, c, d, ribbonColor);
+            Color edge = outlineVisible ? (Color){255, 225, 241, 235} : (Color){167, 148, 164, 210};
+            DrawLineEx(a, b, 1.f, edge);
+            DrawLineEx(b, c, 1.f, edge);
+            DrawLineEx(c, d, 1.f, edge);
+            DrawLineEx(d, e, 1.f, edge);
+            DrawLineEx(e, a, 1.f, edge);
         }
-        if (clip && !audioOnly && r.width >= 18.f) {
-            Color grip = (Color){210, 207, 222, 205};
-            DrawLineEx((Vector2){r.x + 3.5f, r.y + 8.f}, (Vector2){r.x + 3.5f, r.y + r.height - 8.f}, 1.6f, grip);
-            DrawLineEx((Vector2){r.x + r.width - 3.5f, r.y + 8.f}, (Vector2){r.x + r.width - 3.5f, r.y + r.height - 8.f}, 1.6f, grip);
+        if (clip && !audioOnly && r.width >= 26.f && (clipSelected || cu->f > .12f)) {
+            /* Premiere-style trim affordances: softly rounded handles sit just
+               inside the edge, keeping the hit target readable without making
+               the clip border look like a square white frame. */
+            float gripH = fminf(25.f, fmaxf(14.f, r.height - 12.f));
+            float gripY = r.y + (r.height - gripH) * .5f;
+            float alpha = 112.f + 72.f * fmaxf(cu->f, clipSelected ? .55f : 0.f);
+            Rectangle leftGrip = {r.x + 2.f, gripY, 5.f, gripH};
+            Rectangle rightGrip = {r.x + r.width - 7.f, gripY, 5.f, gripH};
+            Color gripFill = (Color){238, 239, 244, U8(alpha)};
+            Color gripEdge = (Color){24, 25, 29, U8(115.f + 70.f * cu->f)};
+            FillRR(leftGrip, 2.5f, gripFill);
+            FillRR(rightGrip, 2.5f, gripFill);
+            StrokeRR(leftGrip, 2.5f, .8f, gripEdge);
+            StrokeRR(rightGrip, 2.5f, .8f, gripEdge);
         }
         if (clipIndex >= 0 && clipIndex < gTimelineClipCount) {
             TimelineClipUi *clip = &gTimelineClips[clipIndex];

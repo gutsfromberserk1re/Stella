@@ -76,6 +76,8 @@ struct TargetResources {
     padded_row: u32,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    ping_texture: wgpu::Texture,
+    ping_view: wgpu::TextureView,
     // Three staging buffers let independent preview requests be in flight at
     // once. Mapping completion is driven by the dedicated non-blocking poller.
     readbacks: Vec<ReadbackSlot>,
@@ -89,6 +91,8 @@ struct SharedGlTargetSlot {
     height: u32,
     texture: Option<wgpu::Texture>,
     view: Option<wgpu::TextureView>,
+    ping_texture: Option<wgpu::Texture>,
+    ping_view: Option<wgpu::TextureView>,
     gl_name: u32,
     token: u64,
     in_use: bool,
@@ -99,8 +103,12 @@ struct SharedGlTargetSlot {
 struct RendererState {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
+    /// Fast standard alpha-composite path used whenever every layer is Normal.
     pipeline: wgpu::RenderPipeline,
+    /// Explicit backdrop-sampling shader used only for non-Normal blend modes.
+    blend_pipeline: wgpu::RenderPipeline,
     bind_layout: wgpu::BindGroupLayout,
+    composite_bind_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     // Source pixels are cached independently from clip/layer uniforms. Multiple
     // layers can therefore share one texture upload while retaining separate
@@ -159,6 +167,22 @@ fn make_bind_group(
                     size: NonZeroU64::new(size_of::<LayerUniforms>() as u64),
                 }),
             },
+        ],
+    })
+}
+
+fn make_composite_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Stella blend-mode backdrop bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
         ],
     })
 }
@@ -427,13 +451,34 @@ fn init_state() -> Result<RendererState, String> {
                 },
             ],
         });
+        let composite_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Stella accumulated-frame sampler layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Stella preview pipeline layout"),
-            bind_group_layouts: &[&bind_layout],
+            label: Some("Stella blend-mode composite pipeline layout"),
+            bind_group_layouts: &[&bind_layout, &composite_bind_layout],
             push_constant_ranges: &[],
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Stella GPU preview compositor"),
+            label: Some("Stella standard alpha compositor"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: "vs_main", buffers: &[] },
             fragment: Some(wgpu::FragmentState {
@@ -442,6 +487,24 @@ fn init_state() -> Result<RendererState, String> {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: FORMAT,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
+        let blend_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Stella explicit GPU blend-mode compositor"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState { module: &shader, entry_point: "vs_main", buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: "fs_composite",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: FORMAT,
+                    blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -470,7 +533,9 @@ fn init_state() -> Result<RendererState, String> {
             device,
             queue,
             pipeline,
+            blend_pipeline,
             bind_layout,
+            composite_bind_layout,
             sampler,
             sources: HashMap::new(),
             texture_pool: Vec::new(),
@@ -478,7 +543,8 @@ fn init_state() -> Result<RendererState, String> {
             shared_gl_context,
             poll_wake,
             shared_gl_targets: (0..3).map(|_| SharedGlTargetSlot {
-                width: 0, height: 0, texture: None, view: None, gl_name: 0,
+                width: 0, height: 0, texture: None, view: None,
+                ping_texture: None, ping_view: None, gl_name: 0,
                 token: 0, in_use: false, ready_fence: 0,
             }).collect(),
             next_shared_gl_token: 1,
@@ -581,10 +647,23 @@ impl GpuPreviewRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             let view = texture.create_view(&Default::default());
+            let ping_texture = r.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Stella persistent preview blend ping-pong target"),
+                size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let ping_view = ping_texture.create_view(&Default::default());
             let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
             let padded_row = (tw * 4 + align - 1) & !(align - 1);
             // Four slots (instead of three) absorb a late frame without "all slots busy" drops.
@@ -597,7 +676,8 @@ impl GpuPreviewRenderer {
                 })),
                 busy: Arc::new(AtomicBool::new(false)),
             }).collect();
-            r.target = Some(TargetResources { width: tw, height: th, padded_row, texture, view, readbacks });
+            r.target = Some(TargetResources { width: tw, height: th, padded_row, texture, view,
+                                               ping_texture, ping_view, readbacks });
         }
 
         // Upload layer uniforms: one write for the whole frame.
@@ -671,24 +751,66 @@ impl GpuPreviewRenderer {
         let slot_busy = Arc::clone(&target.readbacks[slot_index].busy);
         let padded_row = target.padded_row;
         let mut encoder = r.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Stella asynchronous preview encoder") });
-        {
+        let use_custom_blend = layers.iter().any(|layer| layer.uniforms.fx2[1].round() as i32 != 0);
+        if use_custom_blend {
+            /* Non-Normal modes need the already-composited backdrop, so use
+               explicit ping-pong sampling only for those frames. */
+            {
+                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Stella initialize blend backdrop"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target.view, resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None,
+                });
+            }
+            let mut previous_is_output = true;
+            for (i, layer) in layers.iter().enumerate() {
+                let Some(source) = r.sources.get(layer.source_key) else { continue; };
+                let (destination_view, backdrop_view) = if previous_is_output {
+                    (&target.ping_view, &target.view)
+                } else {
+                    (&target.view, &target.ping_view)
+                };
+                let backdrop_group = make_composite_bind_group(&r.device, &r.composite_bind_layout, &r.sampler, backdrop_view);
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Stella GPU blend-mode layer pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: destination_view, resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None,
+                });
+                pass.set_pipeline(&r.blend_pipeline);
+                pass.set_bind_group(0, &source.bind_group, &[(i * stride) as u32]);
+                pass.set_bind_group(1, &backdrop_group, &[]);
+                pass.draw(0..3, 0..1);
+                drop(pass);
+                previous_is_output = !previous_is_output;
+            }
+            if !previous_is_output {
+                encoder.copy_texture_to_texture(
+                    wgpu::ImageCopyTexture { texture: &target.ping_texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::ImageCopyTexture { texture: &target.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                );
+            }
+        } else {
+            /* Normal layers keep the original one-pass GPU alpha blend: no
+               ping-pong target, backdrop sampling or extra render pass. */
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Stella GPU composite pass"),
+                label: Some("Stella fast standard preview composite"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.view,
-                    resolve_target: None,
+                    view: &target.view, resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
+                depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None,
             });
             pass.set_pipeline(&r.pipeline);
             for (i, layer) in layers.iter().enumerate() {
-                if let Some(source) = r.sources.get(layer.source_key) {
-                    pass.set_bind_group(0, &source.bind_group, &[(i * stride) as u32]);
-                    pass.draw(0..3, 0..1);
-                }
+                let Some(source) = r.sources.get(layer.source_key) else { continue; };
+                pass.set_bind_group(0, &source.bind_group, &[(i * stride) as u32]);
+                pass.draw(0..3, 0..1);
             }
         }
         encoder.copy_texture_to_buffer(
@@ -838,9 +960,22 @@ impl GpuPreviewRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
+            let ping_texture = r.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Stella shared WGPU/OpenGL blend ping-pong target"),
+                size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let ping_view = ping_texture.create_view(&Default::default());
             let mut gl_name = None;
             unsafe {
                 texture.as_hal::<wgpu::hal::api::Gles, _>(|hal_texture| {
@@ -860,34 +995,75 @@ impl GpuPreviewRenderer {
             slot.height = th;
             slot.texture = Some(texture);
             slot.view = Some(view);
+            slot.ping_texture = Some(ping_texture);
+            slot.ping_view = Some(ping_view);
             slot.gl_name = gl_name;
         }
 
-        let texture_view = r.shared_gl_targets[slot_index].view.as_ref().expect("shared target view initialized");
+        let output_texture = r.shared_gl_targets[slot_index].texture.as_ref().expect("shared target texture initialized");
+        let output_view = r.shared_gl_targets[slot_index].view.as_ref().expect("shared target view initialized");
+        let ping_texture = r.shared_gl_targets[slot_index].ping_texture.as_ref().expect("shared ping texture initialized");
+        let ping_view = r.shared_gl_targets[slot_index].ping_view.as_ref().expect("shared ping view initialized");
         let mut encoder = r.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Stella shared WGPU/OpenGL preview encoder"),
         });
-        {
+        let use_custom_blend = layers.iter().any(|layer| layer.uniforms.fx2[1].round() as i32 != 0);
+        if use_custom_blend {
+            {
+                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Stella initialize shared blend backdrop"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: output_view, resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None,
+                });
+            }
+            let mut previous_is_output = true;
+            for (index, layer) in layers.iter().enumerate() {
+                let Some(source) = r.sources.get(layer.source_key) else { continue; };
+                let (destination_view, backdrop_view) = if previous_is_output {
+                    (ping_view, output_view)
+                } else {
+                    (output_view, ping_view)
+                };
+                let backdrop_group = make_composite_bind_group(&r.device, &r.composite_bind_layout, &r.sampler, backdrop_view);
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Stella shared blend-mode layer pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: destination_view, resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None,
+                });
+                pass.set_pipeline(&r.blend_pipeline);
+                pass.set_bind_group(0, &source.bind_group, &[(index * stride) as u32]);
+                pass.set_bind_group(1, &backdrop_group, &[]);
+                pass.draw(0..3, 0..1);
+                drop(pass);
+                previous_is_output = !previous_is_output;
+            }
+            if !previous_is_output {
+                encoder.copy_texture_to_texture(
+                    wgpu::ImageCopyTexture { texture: ping_texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::ImageCopyTexture { texture: output_texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                );
+            }
+        } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Stella shared GPU composite pass"),
+                label: Some("Stella shared fast standard preview composite"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: texture_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    view: output_view, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
+                depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None,
             });
             pass.set_pipeline(&r.pipeline);
             for (index, layer) in layers.iter().enumerate() {
-                if let Some(source) = r.sources.get(layer.source_key) {
-                    pass.set_bind_group(0, &source.bind_group, &[(index * stride) as u32]);
-                    pass.draw(0..3, 0..1);
-                }
+                let Some(source) = r.sources.get(layer.source_key) else { continue; };
+                pass.set_bind_group(0, &source.bind_group, &[(index * stride) as u32]);
+                pass.draw(0..3, 0..1);
             }
         }
         r.queue.submit(Some(encoder.finish()));

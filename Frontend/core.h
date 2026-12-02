@@ -573,7 +573,7 @@ enum { KF_X = 1u << 0, KF_Y = 1u << 1, KF_SCALE_W = 1u << 2,
 
 typedef struct {
     char id[64], label[260], path[1024], audioPath[1024], groupId[64], linkedId[64], detachedFromVideoId[64], unlinkedFromClipId[64], kind[16], subtitleSourceId[64], subtitleText[STELLA_TEXT_MAX];
-    char transitionType[16];
+    char transitionType[16], blendMode[24];
     int track, mediaIndex; /* 0..5 = video V1..V6, 6..11 = audio A1..A6 */
     float start, duration, sourceOffset, sourceDuration, transitionDuration, speed;
     float audioVolume, audioPan, audioFadeInDuration, audioFadeOutDuration;

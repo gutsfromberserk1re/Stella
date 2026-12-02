@@ -9,6 +9,20 @@ static int gTextFitCacheSize;
 /* ------------------------------------------------------------------ */
 /* Clay_SID expects a Clay_String, not a raw C string. Build a short-lived
    non-owning key for runtime helper arguments such as TextApply/TextBold. */
+/* Inspector-local typography scale: +2% without changing card geometry. */
+static void RightPanelTx(const char *text, float size, Clay_Color color, int font) {
+    Tx(text, size * 1.02f, color, font);
+}
+static void RightPanelTxWrap(const char *text, float size, Clay_Color color, int font) {
+    TxWrap(text, size * 1.02f, color, font);
+}
+static void RightPanelTxtAt(int font, const char *text, float x, float y, float size, Color color) {
+    TxtAt(font, text, x, y, size * 1.02f, color);
+}
+static float RightPanelTxtW(int font, const char *text, float size) {
+    return TxtW(font, text, size * 1.02f);
+}
+
 static Clay_ElementId TextDynamicElementId(const char *name) {
     if (!name) name = "";
     Clay_String key = {
@@ -42,6 +56,8 @@ static const char *gFxToggle[VIDEO_FX_COUNT] = {
 };
 static bool gFxOn[VIDEO_FX_COUNT];
 static bool gFxSlDrag[VIDEO_FX_COUNT][3];
+static float gFxResetFrom[VIDEO_FX_COUNT][3], gFxResetTo[VIDEO_FX_COUNT][3], gFxResetElapsed[VIDEO_FX_COUNT];
+static bool gFxResetActive[VIDEO_FX_COUNT], gFxResetDisableAtEnd[VIDEO_FX_COUNT];
 static int gFxOpen = -1;
 static bool gVfxOpen = false, gFiltOpen = false;
 /* Accordion expansion is view state, not clip-property state. Remember the
@@ -69,6 +85,8 @@ static const ExtraFxParamDef gExtraFxParams[EXTRA_FX_COUNT][4] = {
 static const int gExtraFxParamCount[EXTRA_FX_COUNT] = {1, 3, 3, 2, 3, 4, 4, 2, 3, 0, 3, 4, 4};
 static float gExtraFxV[EXTRA_FX_COUNT][4];
 static float gExtraFxSent[EXTRA_FX_COUNT][4];
+static float gExtraFxResetFrom[EXTRA_FX_COUNT][4], gExtraFxResetTo[EXTRA_FX_COUNT][4], gExtraFxResetElapsed[EXTRA_FX_COUNT];
+static bool gExtraFxResetActive[EXTRA_FX_COUNT], gExtraFxResetDisableAtEnd[EXTRA_FX_COUNT];
 static bool gExtraFxSlDrag[EXTRA_FX_COUNT][4];
 static bool gExtraFxOn[EXTRA_FX_COUNT];
 
@@ -90,6 +108,14 @@ static int gExtraFxOpen = -1;
 static float gExtraFxBodyHeight[EXTRA_FX_COUNT] = {180.f, 205.f, 205.f, 155.f, 205.f, 250.f, 260.f, 155.f, 205.f, 88.f, 205.f, 260.f, 260.f};
 static int gBlurMode; /* 0 Gaussian, 1 Motion, 2 Zoom */
 static int gFilter;
+/* Color controls animate their stored targets (not only their visual thumbs),
+   allowing the preview and number readouts to ease back together on reset. */
+static float gColorResetFrom[NSL], gColorResetTo[NSL], gColorResetElapsed[NSL];
+static bool gColorResetActive[NSL];
+static Vector2 gWheelResetFrom[3];
+static float gWheelResetElapsed[3];
+static bool gWheelResetActive[3];
+static bool gHslResetFinishPending;
 
 static int PlutoTextColorChannel(float value) {
     return (int)fmaxf(0.f, fminf(255.f, roundf(value)));
@@ -443,53 +469,141 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
 #endif
 }
 
+static double FxParamStoredValue(int i, int p, float value);
+static double ColorSliderBackendValue(int idx, int s, float normalized);
+static void ColorSliderProperty(int idx, int s, char *path, size_t cap);
+
 static void ResetAcc(int idx) {
-    char updates[2048] = "[";
-    size_t used = 1;
-    bool first = true;
-#define ADD_ZERO_PROPERTY(path) do { \
-    int written = snprintf(updates + used, sizeof(updates) - used, "%s{\"path\":\"%s\",\"value\":0}", first ? "" : ",", (path)); \
-    if (written > 0 && (size_t)written < sizeof(updates) - used) { used += (size_t)written; first = false; } \
-} while (0)
     if (idx == 0) {
-        static const char *channels[] = {"shadows", "tint", "highlights"};
         for (int i = 0; i < 3; i++) {
-            gWhT[i] = (Vector2){0, 0};
-            char path[112];
-            snprintf(path, sizeof(path), "props.colors.grading.%s.hue", channels[i]); ADD_ZERO_PROPERTY(path);
-            snprintf(path, sizeof(path), "props.colors.grading.%s.amount", channels[i]); ADD_ZERO_PROPERTY(path);
+            gWheelResetFrom[i] = gWhT[i];
+            gWheelResetElapsed[i] = 0.f;
+            gWheelResetActive[i] = true;
+            gWhResetPending[i] = false;
         }
-    } else {
-        for (int s = 0; s < 8; s++) gSlT[idx * 8 + s] = SlDefault(idx * 8 + s);
-        if (idx == 1) {
-            gHsl = 0;
-            int written = snprintf(updates + used, sizeof(updates) - used,
-                                   "{\"path\":\"props.colors.hsl\",\"value\":{}},{\"path\":\"props.colors.hsl.selected\",\"value\":0}");
-            if (written > 0 && (size_t)written < sizeof(updates) - used) used += (size_t)written;
-        } else {
-            static const char *names[5][8] = {
-                {0}, {0},
-                {"exposure", "brightness", "contrast", "highlights", "shadows", "whites", "blacks"},
-                {"temperature", "vibrance", "saturation"},
-                {"sharpness", "clarity", "vignette"}
-            };
-            const char *group = idx == 2 ? "light" : idx == 3 ? "color" : "detail";
-            for (int field = 0; field < 8 && names[idx][field]; field++) {
-                char path[112];
-                snprintf(path, sizeof(path), "props.colors.%s.%s", group, names[idx][field]);
-                ADD_ZERO_PROPERTY(path);
-            }
-        }
+        return;
     }
-    if (used + 2 < sizeof(updates)) { updates[used++] = ']'; updates[used] = 0; PlutoTimelineSetPropertiesJson(updates); }
-#undef ADD_ZERO_PROPERTY
+
+    if (idx == 1) {
+        /* Animate the selected HSL band to neutral, then clear the full saved
+           HSL map so every band is reset just as before. */
+        for (int s = 0; s < 3; s++) {
+            int gi = 8 + s;
+            gColorResetFrom[gi] = gSlT[gi];
+            gColorResetTo[gi] = SlDefault(gi);
+            gColorResetElapsed[gi] = 0.f;
+            gColorResetActive[gi] = true;
+        }
+        gHslResetFinishPending = true;
+        return;
+    }
+
+    static const int counts[5] = {0, 3, 7, 3, 3};
+    for (int s = 0; s < counts[idx]; s++) {
+        int gi = idx * 8 + s;
+        gColorResetFrom[gi] = gSlT[gi];
+        gColorResetTo[gi] = SlDefault(gi);
+        gColorResetElapsed[gi] = 0.f;
+        gColorResetActive[gi] = true;
+    }
 }
 static void TickState(void) {
     float k = 1.f - expf(-18.f * gDt);
     for (int i = 0; i < NSL; i++) {
+        if (gColorResetActive[i]) {
+            gColorResetElapsed[i] += fmaxf(0.f, gDt);
+            float t = fminf(1.f, gColorResetElapsed[i] / .30f);
+            float eased = t * t * (3.f - 2.f * t);
+            gSlT[i] = gColorResetFrom[i] + (gColorResetTo[i] - gColorResetFrom[i]) * eased;
+            int group = i / 8, slot = i % 8;
+            if (group >= 1 && group <= 4 && slot < 8) {
+                char path[128];
+                ColorSliderProperty(group, slot, path, sizeof(path));
+                double value = ColorSliderBackendValue(group, slot, gSlT[i]);
+                if (t >= 1.f) PlutoTimelineSetProperty(path, value);
+                else PlutoTimelineSetPropertyLive(path, value);
+            }
+            if (t >= 1.f) {
+                gSlT[i] = gColorResetTo[i];
+                gColorResetActive[i] = false;
+            }
+        }
         if (gSlDrag[i]) continue;
         gSl[i] += (gSlT[i] - gSl[i]) * k;
         if (fabsf(gSlT[i] - gSl[i]) < 0.0006f) gSl[i] = gSlT[i];
+    }
+    for (int i = 0; i < 3; i++) {
+        if (!gWheelResetActive[i]) continue;
+        gWheelResetElapsed[i] += fmaxf(0.f, gDt);
+        float t = fminf(1.f, gWheelResetElapsed[i] / .30f);
+        float eased = t * t * (3.f - 2.f * t);
+        gWhT[i].x = gWheelResetFrom[i].x * (1.f - eased);
+        gWhT[i].y = gWheelResetFrom[i].y * (1.f - eased);
+        static const char *wheelChannels[3] = {"shadows", "tint", "highlights"};
+        float hue, amount; WheelInfo(gWhT[i], &hue, &amount);
+        char updates[256];
+        snprintf(updates, sizeof(updates), "[{\"path\":\"props.colors.grading.%s.hue\",\"value\":%.4f},{\"path\":\"props.colors.grading.%s.amount\",\"value\":%.4f}]",
+                 wheelChannels[i], hue, wheelChannels[i], amount * 100.f);
+        if (t >= 1.f) {
+            gWhT[i] = (Vector2){0.f, 0.f};
+            PlutoTimelineSetPropertiesJson(updates);
+            gWheelResetActive[i] = false;
+        } else {
+            PlutoTimelineSetPropertiesLiveJson(updates);
+        }
+    }
+    if (gHslResetFinishPending && !gColorResetActive[8] && !gColorResetActive[9] && !gColorResetActive[10]) {
+        PlutoTimelineSetPropertiesJson("[{\"path\":\"props.colors.hsl\",\"value\":{}},{\"path\":\"props.colors.hsl.selected\",\"value\":0}]");
+        gHsl = 0;
+        gHslResetFinishPending = false;
+    }
+    /* Effect resets use a short ease-in/ease-out tween for both the slider
+       thumb and its numeric readout; values are committed to the renderer as
+       the number rolls back, instead of snapping the preview at click time. */
+    for (int i = 0; i < VIDEO_FX_COUNT; i++) {
+        if (!gFxResetActive[i]) continue;
+        gFxResetElapsed[i] += fmaxf(0.f, gDt);
+        float t = fminf(1.f, gFxResetElapsed[i] / .28f);
+        float eased = t * t * (3.f - 2.f * t);
+        for (int p = 0; p < gFxParamCount[i]; p++) {
+            gFxV[i][p] = gFxResetFrom[i][p] + (gFxResetTo[i][p] - gFxResetFrom[i][p]) * eased;
+            double value = FxParamStoredValue(i, p, gFxV[i][p]);
+            if (t >= 1.f) PlutoTimelineSetProperty(gFxProp[i][p], value);
+            else PlutoTimelineSetPropertyLive(gFxProp[i][p], value);
+            gFxSent[i][p] = gFxV[i][p];
+        }
+        if (t >= 1.f) {
+            gFxResetActive[i] = false;
+            if (gFxResetDisableAtEnd[i]) {
+                gFxOn[i] = false;
+                PlutoTimelineSetBoolProperty(gFxToggle[i], false);
+                gFxResetDisableAtEnd[i] = false;
+            }
+        }
+    }
+    for (int i = 0; i < EXTRA_FX_COUNT; i++) {
+        if (!gExtraFxResetActive[i]) continue;
+        gExtraFxResetElapsed[i] += fmaxf(0.f, gDt);
+        float t = fminf(1.f, gExtraFxResetElapsed[i] / .28f);
+        float eased = t * t * (3.f - 2.f * t);
+        for (int p = 0; p < gExtraFxParamCount[i]; p++) {
+            const ExtraFxParamDef *def = &gExtraFxParams[i][p];
+            gExtraFxV[i][p] = gExtraFxResetFrom[i][p] + (gExtraFxResetTo[i][p] - gExtraFxResetFrom[i][p]) * eased;
+            double value = def->min + gExtraFxV[i][p] * (def->max - def->min);
+            char path[160]; snprintf(path, sizeof(path), "props.effects.%s.%s", gExtraFxKeys[i], def->field);
+            if (t >= 1.f) PlutoTimelineSetProperty(path, value);
+            else PlutoTimelineSetPropertyLive(path, value);
+            gExtraFxSent[i][p] = gExtraFxV[i][p];
+        }
+        if (t >= 1.f) {
+            gExtraFxResetActive[i] = false;
+            if (gExtraFxResetDisableAtEnd[i]) {
+                gExtraFxOn[i] = false;
+                char enabledPath[96]; snprintf(enabledPath, sizeof(enabledPath), "props.effects.%s.enabled", gExtraFxKeys[i]);
+                PlutoTimelineSetBoolProperty(enabledPath, false);
+                gExtraFxResetDisableAtEnd[i] = false;
+            }
+        }
     }
     if (!gRotDrag) {
         gRot += (gRotT - gRot) * k;
@@ -542,8 +656,10 @@ static void WheelLogic(int i, Clay_ElementId id) {
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             double now = GetTime();
             if (lastClickTime[i] > 0.0 && now - lastClickTime[i] < 0.38 && !pressMoved[i]) {
-                gWhT[i] = (Vector2){0.f, 0.f};
-                gWhResetPending[i] = true;
+                gWheelResetFrom[i] = gWhT[i];
+                gWheelResetElapsed[i] = 0.f;
+                gWheelResetActive[i] = true;
+                gWhResetPending[i] = false;
                 lastClickTime[i] = 0.0;
                 gDragWheel = -1;
             } else {
@@ -675,7 +791,7 @@ static bool ValueFieldLogic(Clay_ElementId id, float *v, float dragSensitivity) 
 
 /* Edit-mode text: the typed digits followed by a blinking caret bar. */
 static void EditCaretText(float size, Clay_Color color) {
-    if (gEditValueLen > 0) Tx(gEditValueText, size, color, 0);
+    if (gEditValueLen > 0) RightPanelTx(gEditValueText, size, color, 0);
     bool on = fmod(GetTime() - gCaretT, 1.0) < .55;
     CLAY_AUTO_ID({.layout = {.sizing = {FIX(2), FIX(roundf(size * 1.15f))}},
                   .backgroundColor = on ? color : (Clay_Color){0, 0, 0, 0},
@@ -683,9 +799,10 @@ static void EditCaretText(float size, Clay_Color color) {
 }
 
 /* Value pills share one visual component; callers choose whether mouse scrubbing is enabled. */
-static bool ValBoxInternal(Clay_ElementId id, float *value, const char *unit,
-                           float w, float h, float fs, float ufs, float pad,
-                           float minimum, float maximum, int decimals, float dragSensitivity) {
+static bool ValBoxInternalScaled(Clay_ElementId id, float *value, const char *unit,
+                                 float w, float h, float fs, float ufs, float pad,
+                                 float minimum, float maximum, int decimals,
+                                 float textScale, float dragSensitivity) {
     bool changed = ValueFieldLogic(id, value, dragSensitivity);
     *value = fmaxf(minimum, fminf(maximum, *value));
     bool over = Clay_PointerOver(id);
@@ -695,11 +812,19 @@ static bool ValBoxInternal(Clay_ElementId id, float *value, const char *unit,
               .cornerRadius = CLAY_CORNER_RADIUS(12),
               .border = {.color = Mix(C_VALBOX, RGB(65, 67, 75), over ? .45f : 0.f),
                          .width = CLAY_BORDER_OUTSIDE(over ? 1 : 0)}}) {
-        if (gEditValueId == id.id) EditCaretText(fs + 2.f, C_TEXT);
-        else Tx(decimals > 0 ? Fmt("%.*f", decimals, *value) : Fmt("%.0f", *value), fs + 2.f, C_TEXT, 0);
-        if (unit) Tx(unit, ufs + 1.f, C_ICON, 0);
+        if (gEditValueId == id.id) EditCaretText((fs + 2.f) * textScale, C_TEXT);
+        else Tx(decimals > 0 ? Fmt("%.*f", decimals, *value) : Fmt("%.0f", *value),
+                (fs + 2.f) * textScale, C_TEXT, 0);
+        if (unit) Tx(unit, (ufs + 1.f) * textScale, C_ICON, 0);
     }
     return changed;
+}
+
+static bool ValBoxInternal(Clay_ElementId id, float *value, const char *unit,
+                           float w, float h, float fs, float ufs, float pad,
+                           float minimum, float maximum, int decimals, float dragSensitivity) {
+    return ValBoxInternalScaled(id, value, unit, w, h, fs, ufs, pad, minimum, maximum,
+                                decimals, 1.02f, dragSensitivity);
 }
 
 static bool ValBoxEditable(Clay_ElementId id, float *value, const char *unit,
@@ -714,6 +839,22 @@ static bool ValBoxTyped(Clay_ElementId id, float *value, const char *unit,
                         float minimum, float maximum, int decimals) {
     return ValBoxInternal(id, value, unit, w, h, fs, ufs, pad, minimum, maximum, decimals, -1.f);
 }
+/* The left library reuses the numeric-field widget but has its own +3%
+   typography scale rather than inheriting the inspector's +2% scale. */
+static bool LeftPanelValBoxTyped(Clay_ElementId id, float *value, const char *unit,
+                                 float w, float h, float fs, float ufs, float pad,
+                                 float minimum, float maximum, int decimals) {
+    return ValBoxInternalScaled(id, value, unit, w, h, fs, ufs, pad, minimum, maximum,
+                                decimals, 1.03f, -1.f);
+}
+
+static bool LeftPanelValBoxEditable(Clay_ElementId id, float *value, const char *unit,
+                                    float w, float h, float fs, float ufs, float pad,
+                                    float minimum, float maximum, int decimals) {
+    float dragSensitivity = fminf(.2f, fmaxf(.003f, (maximum - minimum) * .2f / 100.f));
+    return ValBoxInternalScaled(id, value, unit, w, h, fs, ufs, pad, minimum, maximum,
+                                decimals, 1.03f, dragSensitivity);
+}
 
 /* number field (GROW x 39): value + unit + up/down steppers */
 static const char *kNumPropertyPaths[4] = {"props.transform.position.x", "props.transform.position.y", "props.transform.scale.w", "props.transform.scale.h"};
@@ -723,6 +864,8 @@ static float gNumStepperStart;
    held arrow is in progress. Linked scale is always derived from this pair, so
    the ratio cannot drift however fast or far the pointer moves. */
 static float gNumBaseSelf[4], gNumBaseOther[4];
+static float gNumResetFrom[4], gNumResetTo[4], gNumResetElapsed[4];
+static bool gNumResetActive[4];
 
 static void NumFieldResolve(int n) {
     const int other = n ^ 1;
@@ -771,11 +914,28 @@ static void CommitNumField(int n) {
     NumFieldSend(n, false);
 }
 
+static void NumFieldResetAnimate(int n) {
+    if (n < 0 || n >= 4 || !gNumResetActive[n]) return;
+    gNumResetElapsed[n] += fmaxf(0.f, gDt);
+    float t = fminf(1.f, gNumResetElapsed[n] / .26f);
+    /* Cubic smoothstep gives a quick but non-abrupt numerical roll-back. */
+    float eased = t * t * (3.f - 2.f * t);
+    gNum[n] = gNumResetFrom[n] + (gNumResetTo[n] - gNumResetFrom[n]) * eased;
+    NumFieldSend(n, t >= 1.f ? false : true);
+    if (t >= 1.f) {
+        gNum[n] = gNumResetTo[n];
+        gNumResetActive[n] = false;
+        CommitNumField(n);
+    }
+    gPreviewDirty = true;
+}
+
 static void NumField(int n, float *v, const char *unit) {
     Clay_ElementId id = CLAY_IDI("NumF", n);
     Clay_ElementId scrubId = CLAY_IDI("NumScrub", n);
     Bs b = Interact(id);
-    bool busy = gValueDragId == scrubId.id || gEditValueId == scrubId.id ||
+    if (gNumResetActive[n]) NumFieldResetAnimate(n);
+    bool busy = gNumResetActive[n] || gValueDragId == scrubId.id || gEditValueId == scrubId.id ||
                 (gNumStepperField >= 0 && gNumStepperField / 2 == n);
     if (!busy) {
         gNumBaseSelf[n] = *v;
@@ -790,8 +950,8 @@ static void NumField(int n, float *v, const char *unit) {
         CLAY(scrubId, {.layout = {.sizing = {GROW, GROW}, .childGap = 4, .childAlignment = AL_Y}}) {
             HSPACE
             if (gEditValueId == scrubId.id) EditCaretText(22, C_TEXT);
-            else Tx(Fmt("%d", (int)roundf(*v)), 22, C_TEXT, 0);
-            Tx(unit, 17, C_ICON, 0);
+            else RightPanelTx(Fmt("%d", (int)roundf(*v)), 22, C_TEXT, 0);
+            RightPanelTx(unit, 17, C_ICON, 0);
         }
         GAPX(3)
         CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}}}) {
@@ -869,12 +1029,12 @@ static void MiniField(int n, const char *lab) {
     CLAY(id, {.layout = {.sizing = {FIX(104), FIX(32)}, .padding = {8, 5, 0, 0}, .childGap = 4, .childAlignment = AL_Y},
               .backgroundColor = Mix(C_RFIELD, RGB(46, 47, 54), b.hover * 0.45f), .cornerRadius = CLAY_CORNER_RADIUS(10),
               .border = {.color = Mix(C_RFIELD, RGB(76, 79, 88), b.hover), .width = CLAY_BORDER_OUTSIDE(1)}}) {
-        Tx(lab, 12, RGB(112, 124, 156), 1);
+        RightPanelTx(lab, 12, RGB(112, 124, 156), 1);
         CLAY(scrubId, {.layout = {.sizing = {GROW, GROW}, .childGap = 4, .childAlignment = AL_Y}}) {
             HSPACE
             if (gEditValueId == scrubId.id) EditCaretText(18, C_TEXT);
-            else Tx(n < 4 ? Fmt("%.1f", gMini[n]) : Fmt("%.0f", gMini[n]), 18, C_TEXT, 0);
-            Tx(n < 4 ? "%" : "px", 13, C_ICON, 0);
+            else RightPanelTx(n < 4 ? Fmt("%.1f", gMini[n]) : Fmt("%.0f", gMini[n]), 18, C_TEXT, 0);
+            RightPanelTx(n < 4 ? "%" : "px", 13, C_ICON, 0);
         }
         CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .padding = {2, 0, 0, 0}}}) {
             Icon(I_CHEV_UP, 10, C_ICON);
@@ -889,25 +1049,23 @@ static void FieldCard(int n, const char *title, int icon, const char *l1, const 
     CLAY(CLAY_IDI("FCard", n), {.layout = {COLM, .sizing = {GROW, FIX(169)}, .padding = {13, 13, 12, 0}}, RCARD}) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(24)}, .padding = {3, 0, 0, 0}, .childGap = 10, .childAlignment = AL_Y}}) {
             Icon(icon, 20, C_ICON);
-            Tx(title, 19, C_TEXT, 1);
+            RightPanelTx(title, 19, C_TEXT, 1);
             HSPACE
             if (IconBtn(CLAY_IDI("Reset", n), I_RESET, 24, 13, RGB(104, 105, 112), false, 6)) {
-                *a = def; *b = def;
-                char updates[512];
-                if (n == 0) {
-                    snprintf(updates, sizeof(updates), "[{\"path\":\"%s\",\"value\":%.4f},{\"path\":\"%s\",\"value\":%.4f}]",
-                             kNumPropertyPaths[0], *a, kNumPropertyPaths[1], *b);
-                } else {
-                    snprintf(updates, sizeof(updates), "[{\"path\":\"%s\",\"value\":%.4f},{\"path\":\"%s\",\"value\":%.4f},{\"path\":\"props.transform.scale.linked\",\"value\":%s}]",
-                             kNumPropertyPaths[2], *a, kNumPropertyPaths[3], *b, gLink[link] ? "true" : "false");
+                int first = n * 2;
+                float current[2] = {*a, *b};
+                for (int field = 0; field < 2; field++) {
+                    int index = first + field;
+                    gNumResetFrom[index] = current[field];
+                    gNumResetTo[index] = def;
+                    gNumResetElapsed[index] = 0.f;
+                    gNumResetActive[index] = true;
                 }
-                PlutoTimelineSetPropertiesJson(updates);
-                gPreviewDirty = true;
             }
         }
         GAPY(6)
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(39)}, .childGap = 7, .childAlignment = AL_Y}}) {
-            CLAY_AUTO_ID({.layout = {.sizing = {FIX(22), FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) { Tx(l1, 19, C_ICON, 0); }
+            CLAY_AUTO_ID({.layout = {.sizing = {FIX(22), FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) { RightPanelTx(l1, 19, C_ICON, 0); }
             NumField(n * 2, a, unit);
         }
         CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIX(34)}, .padding = {29, 0, 0, 0}, .childAlignment = AL_C}}) {
@@ -919,7 +1077,7 @@ static void FieldCard(int n, const char *title, int icon, const char *l1, const 
             HSPACE
         }
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(39)}, .childGap = 7, .childAlignment = AL_Y}}) {
-            CLAY_AUTO_ID({.layout = {.sizing = {FIX(22), FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) { Tx(l2, 19, C_ICON, 0); }
+            CLAY_AUTO_ID({.layout = {.sizing = {FIX(22), FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) { RightPanelTx(l2, 19, C_ICON, 0); }
             NumField(n * 2 + 1, b, unit);
         }
     }
@@ -935,7 +1093,7 @@ static bool NavButton(int n, int icon, const char *label, float open) {
               .backgroundColor = BtnBg(base, hov, b), .cornerRadius = CLAY_CORNER_RADIUS(20),
               .border = {.color = Mix(C_RCARDB, RGB(80, 83, 92), fmaxf(b.hover * 0.72f, open * 0.8f)), .width = CLAY_BORDER_OUTSIDE(1)}}) {
         Icon(icon, 22, Mix(C_ICON, C_TEXT, open));
-        Tx(label, 16, C_TEXT, 0);
+        RightPanelTx(label, 16, C_TEXT, 0);
         HSPACE
         Icon(open > 0.5f ? I_CHEV_DN : I_CHEV_R, 16, Mix(C_ICON, C_TEXT, open));
     }
@@ -1031,7 +1189,7 @@ static void TransformView(void) {
         CLAY(CLAY_ID("RotCard"), {.layout = {COLM, .sizing = {GROW, FIX(160)}, .padding = {13, 13, 13, 0}, .childGap = 6}, RCARD}) {
             CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(35)}, .childGap = 8, .childAlignment = AL_Y}}) {
                 if (IconBtn(CLAY_ID("RotReset"), I_ROT, 34, 24, C_TEXT, false, 17)) { gRotT = 0.f; PlutoTimelineSetProperty("props.transform.rotation", 0.0); sentRotation = 0.f; }
-                Tx("Rotation", 19, C_TEXT, 0);
+                RightPanelTx("Rotation", 19, C_TEXT, 0);
                 HSPACE
                 float rotationValue = gRot;
                 Clay_ElementId rotationValueId = CLAY_ID("RotationValue");
@@ -1075,7 +1233,7 @@ static void TransformView(void) {
         GAPY(10)
         CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}}}) {
             CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(27)}, .childAlignment = AL_Y}}) {
-                Tx("Opacity", 18, C_TEXT, 0);
+                RightPanelTx("Opacity", 18, C_TEXT, 0);
                 HSPACE
                 float opacityValue = gSl[0] * 100.f;
                 Clay_ElementId opacityValueId = CLAY_ID("OpacityValue");
@@ -1104,7 +1262,7 @@ static void TransformView(void) {
         /* Playback speed sits directly below Opacity; Crop/Distort remain lower. */
         CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 7}}) {
             CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(28)}, .childAlignment = AL_Y}}) {
-                Tx("Speed", 18, C_TEXT, 0);
+                RightPanelTx("Speed", 18, C_TEXT, 0);
                 HSPACE
                 float speedValue = gSpeed;
                 Clay_ElementId speedValueId = CLAY_ID("SpeedValue");
@@ -1142,14 +1300,14 @@ static void WheelItem(int i, const char *label) {
             previousSelected = gTimelineSelected;
         }
         bool resetPuck = gWhResetPending[i];
-        if ((gWhDrag[i] || wasDragging[i] || resetPuck) &&
+        if (!gWheelResetActive[i] && (gWhDrag[i] || wasDragging[i] || resetPuck) &&
             (resetPuck || fabsf(gWhT[i].x - sent[i].x) + fabsf(gWhT[i].y - sent[i].y) > .0015f)) {
             static const char *grade[3] = {"shadows", "tint", "highlights"};
             float hue, amount; WheelInfo(gWhT[i], &hue, &amount);
             char updates[256];
             snprintf(updates, sizeof(updates), "[{\"path\":\"props.colors.grading.%s.hue\",\"value\":%.4f},{\"path\":\"props.colors.grading.%s.amount\",\"value\":%.4f}]",
                      grade[i], hue, grade[i], amount * 100.f);
-            if (gWhDrag[i]) PlutoTimelineSetPropertiesLiveJson(updates);
+            if (gWhDrag[i] || resetAnimating) PlutoTimelineSetPropertiesLiveJson(updates);
             else PlutoTimelineSetPropertiesJson(updates);
             sent[i] = gWhT[i];
             gWhResetPending[i] = false;
@@ -1161,9 +1319,9 @@ static void WheelItem(int i, const char *label) {
         CLAY(wid, {.layout = {.sizing = {FIX(100), FIX(100)}},
                    .custom = {.customData = NC(K_WHEEL, C_CARD, (Clay_Color){gWh[i].x, gWh[i].y, 0, 0}, (Clay_Color){dc.r, dc.g, dc.b, 255},
                                                col ? 1.f : 0.f, fmaxf(b.hover * .6f, gWhDrag[i] ? 1.f : 0.f), 0)}}) {}
-        Tx(label, 16, C_TEXT, 1);
-        if (col) Tx(Fmt("%d\xC2\xB0 \xC2\xB7 %d", (int)roundf(hue) % 360, (int)roundf(fminf(1.f, len) * 100.f)), 13, RGB(140, 142, 150), 0);
-        else     Tx("Neutral", 13, RGB(140, 142, 150), 0);
+        RightPanelTx(label, 16, C_TEXT, 1);
+        if (col) RightPanelTx(Fmt("%d\xC2\xB0 \xC2\xB7 %d", (int)roundf(hue) % 360, (int)roundf(fminf(1.f, len) * 100.f)), 13, RGB(140, 142, 150), 0);
+        else     RightPanelTx("Neutral", 13, RGB(140, 142, 150), 0);
     }
 }
 
@@ -1189,7 +1347,7 @@ static void AccHeader(int idx, const char *title, int icon, float openAnim, bool
                   .border = {.color = Mix(Mix(C_RCARDB, RGB(62, 64, 72), openAnim), RGB(84, 87, 96), b.hover * 0.7f),
                              .width = CLAY_BORDER_OUTSIDE(1)}}) {
             Icon(icon, 22, C_ICON);
-            Tx(title, 18, C_TEXT, 0);
+            RightPanelTx(title, 18, C_TEXT, 0);
             HSPACE
             if (modified) {
                 CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}}, .backgroundColor = C_TEXT, .cornerRadius = CLAY_CORNER_RADIUS(3)}) {}
@@ -1272,7 +1430,7 @@ static void SliderRow(int idx, int s) {
               idx == 1 && s == 0 ? (int)roundf((gSl[gi] - .5f) * 360.f) : (int)roundf((gSl[gi] - .5f) * 200.f);
     CLAY(CLAY_IDI("SRow", gi), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 5}}) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childAlignment = AL_Y}}) {
-            Tx(kSliderNames[idx][s], 16.5f, C_DIM, 0);
+            RightPanelTx(kSliderNames[idx][s], 16.5f, C_DIM, 0);
             HSPACE
             float editValue = (float)val;
             if (ValBoxEditable(CLAY_IDI("ColorValue", gi), &editValue, NULL, 72, 26, 15, 0, 11,
@@ -1288,11 +1446,11 @@ static void SliderRow(int idx, int s) {
         Clay_ElementId sid = CLAY_IDI("Slid", gi);
         Bs bs = Interact(sid);
         SliderLogic(sid, gi, 8.5f);
-        if (fabsf(gSlT[gi] - sent[gi]) > .0015f && idx > 0 && idx < 5) {
+        if (!gColorResetActive[gi] && fabsf(gSlT[gi] - sent[gi]) > .0015f && idx > 0 && idx < 5) {
             char path[128];
             ColorSliderProperty(idx, s, path, sizeof(path));
             double value = ColorSliderBackendValue(idx, s, gSlT[gi]);
-            if (gSlDrag[gi]) PlutoTimelineSetPropertyLive(path, value);
+            if (gSlDrag[gi] || gColorResetActive[gi]) PlutoTimelineSetPropertyLive(path, value);
             else PlutoTimelineSetProperty(path, value);
             sent[gi] = gSlT[gi];
         }
@@ -1307,7 +1465,7 @@ static void Chip(int i) {
     Clay_ElementId id = CLAY_IDI("Chip", i);
     Bs b = Interact(id);
     float sel = Anim(id.id + 3u, gHsl == i ? 1.f : 0.f, 30.f);
-    if (b.clicked && gHsl != i) {
+    if (b.clicked && !gHslResetFinishPending && gHsl != i) {
         /* A chip click may land on the same mouse-up frame as the previous
            slider drag. Commit that edit first: SetProperty otherwise inherits
            the live-edit flag and skips the full timeline sync/inspector hydrate,
@@ -1346,7 +1504,7 @@ static void Accordion(int idx, const char *title, int icon) {
                         Clay_Color rc = Mix(RGB(140, 142, 150), C_TEXT, b.hover);
                         CLAY(rid, {.layout = {.sizing = {FIT, FIT}, .childGap = 5, .childAlignment = AL_Y}}) {
                             ResetIcon(rid, I_RESET, 14, rc, b.clicked);
-                            Tx("Reset", 13, rc, 0);
+                            RightPanelTx("Reset", 13, rc, 0);
                         }
                         if (b.clicked) ResetAcc(idx);
                     }
@@ -1404,7 +1562,7 @@ static void FilterThumb(int i) {
     CLAY(id, {.layout = {COLM, .sizing = {GROW, FIX(78)}, .padding = {7, 7, 6, 6}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}},
               .custom = {.customData = NC(K_FILTER, kFilters[i].a, kFilters[i].b, kFilters[i].sun, 0, b.hover, gFilter == i)}}) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, GROW}}}) {}
-        Tx(kFilterNames[i], 13, C_TEXT, 1);
+        RightPanelTx(kFilterNames[i], 13, C_TEXT, 1);
     }
 }
 
@@ -1443,7 +1601,7 @@ static void FxParam(int i, int p, const char *label) {
     float maximum = (isAngle || isOffset) ? (isAngle ? 180.f : 30.f) : 100.f;
     CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 6}}) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(22)}, .childAlignment = AL_Y}}) {
-            Tx(label, 13.5f, C_MUTED, 0);
+            RightPanelTx(label, 13.5f, C_MUTED, 0);
             HSPACE
             float displayValue = minimum + *v * (maximum - minimum);
             if (ValBoxTyped(CLAY_IDI("FxValue", i * 3 + p), &displayValue,
@@ -1493,7 +1651,7 @@ static void FxBody(int i) {
             CLAY(swid, {.layout = {.sizing = {FIT, FIT}, .childGap = 10, .childAlignment = AL_Y}}) {
                 CLAY_AUTO_ID({.layout = {.sizing = {FIX(38), FIX(22)}},
                               .custom = {.customData = NC(K_SWITCH, C_CARD, C_CARD, C_CARD, on, sb.hover * 1.f - sb.press * 1.5f, 0)}}) {}
-                Tx("Enabled", 13.5f, Mix(C_MUTED, C_DIM, sb.hover), 0);
+                RightPanelTx("Enabled", 13.5f, Mix(C_MUTED, C_DIM, sb.hover), 0);
             }
             HSPACE
             Clay_ElementId rid = CLAY_IDI("FxReset", i);
@@ -1501,22 +1659,18 @@ static void FxBody(int i) {
             Clay_Color rc = Mix(RGB(140, 142, 150), C_TEXT, rb.hover);
             CLAY(rid, {.layout = {.sizing = {FIT, FIT}, .childGap = 5, .childAlignment = AL_Y}}) {
                 ResetIcon(rid, I_RESET, 14, rc, rb.clicked);
-                Tx("Reset", 14, rc, 0);
+                RightPanelTx("Reset", 14, rc, 0);
             }
             if (rb.clicked) {
-                gFxOn[i] = false;
+                gFxResetDisableAtEnd[i] = true;
+                gFxResetElapsed[i] = 0.f;
+                gFxResetActive[i] = true;
                 for (int p = 0; p < gFxParamCount[i]; p++) {
-                    gFxV[i][p] = gFxSent[i][p] = (i == 0 && p == 1) ? .5f :
-                                                     (i == 0 && p == 2) ? .5f : .3f;
+                    float target = (i == 0 && (p == 1 || p == 2)) ? .5f : .3f;
+                    if (i == 1 && p == 1) target = .5f;
+                    gFxResetFrom[i][p] = gFxV[i][p];
+                    gFxResetTo[i][p] = target;
                 }
-                if (i == 1) gFxV[i][1] = gFxSent[i][1] = .5f;
-                char updates[512]; size_t used = 0;
-                used += (size_t)snprintf(updates + used, sizeof(updates) - used, "[{\"path\":\"%s\",\"value\":false}", gFxToggle[i]);
-                for (int p = 0; p < gFxParamCount[i]; p++)
-                    used += (size_t)snprintf(updates + used, sizeof(updates) - used,
-                                             ",{\"path\":\"%s\",\"value\":%.4f}",
-                                             gFxProp[i][p], FxParamStoredValue(i, p, gFxV[i][p]));
-                if (used + 2 < sizeof(updates)) { updates[used++] = ']'; updates[used] = 0; PlutoTimelineSetPropertiesJson(updates); }
             }
         }
         for (int p = 0; p < gFxParamCount[i]; p++) {
@@ -1564,7 +1718,7 @@ static void ExtraFxParam(int i, int p) {
     float actual = def->min + *value * (def->max - def->min);
     CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 6}}) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(22)}, .childAlignment = AL_Y}}) {
-            Tx(def->label, 13.5f, C_MUTED, 0);
+            RightPanelTx(def->label, 13.5f, C_MUTED, 0);
             HSPACE
             float displayValue = actual;
             if (ValBoxTyped(CLAY_IDI("FxExtraValue", i * 4 + p), &displayValue,
@@ -1608,7 +1762,7 @@ static void ExtraFxBody(int i) {
                 CLAY_AUTO_ID({.layout = {.sizing = {FIX(38), FIX(22)}},
                               .custom = {.customData = NC(K_SWITCH, C_CARD, C_CARD, C_CARD, enabledAnim,
                                                           sb.hover - sb.press * 1.5f, 0)}}) {}
-                Tx("Enabled", 13.5f, Mix(C_MUTED, C_DIM, sb.hover), 0);
+                RightPanelTx("Enabled", 13.5f, Mix(C_MUTED, C_DIM, sb.hover), 0);
             }
             HSPACE
         }
@@ -1628,13 +1782,13 @@ static void ExtraFxBody(int i) {
                     CLAY(modeId, {.layout = {.sizing = {GROW, GROW}, .childAlignment = AL_C},
                                   .backgroundColor = gBlurMode == mode ? RGB(37, 38, 43) : RGB(19, 20, 23),
                                   .cornerRadius = CLAY_CORNER_RADIUS(8)}) {
-                        Tx(modes[mode], 12.5f, gBlurMode == mode ? C_TEXT : C_MUTED, 0);
+                        RightPanelTx(modes[mode], 12.5f, gBlurMode == mode ? C_TEXT : C_MUTED, 0);
                     }
                 }
             }
         }
         if (gExtraFxParamCount[i] == 0) {
-            Tx("Flips the clip horizontally.", 13.5f, C_MUTED, 0);
+            RightPanelTx("Flips the clip horizontally.", 13.5f, C_MUTED, 0);
         } else {
             for (int p = 0; p < gExtraFxParamCount[i]; p++) ExtraFxParam(i, p);
         }
@@ -1645,12 +1799,17 @@ static void ExtraFxBody(int i) {
             Clay_Color rc = Mix(RGB(140, 142, 150), C_TEXT, rb.hover);
             CLAY(rid, {.layout = {.sizing = {FIT, FIT}, .childGap = 5, .childAlignment = AL_Y}}) {
                 ResetIcon(rid, I_RESET, 14, rc, rb.clicked);
-                Tx("Reset", 13.5f, rc, 0);
+                RightPanelTx("Reset", 13.5f, rc, 0);
             }
             if (rb.clicked) {
-                ExtraFxSetDefaults(i);
-                gExtraFxOn[i] = false;
-                ExtraFxCommit(i, true);
+                gExtraFxResetDisableAtEnd[i] = true;
+                gExtraFxResetElapsed[i] = 0.f;
+                gExtraFxResetActive[i] = true;
+                for (int p = 0; p < gExtraFxParamCount[i]; p++) {
+                    const ExtraFxParamDef *def = &gExtraFxParams[i][p];
+                    gExtraFxResetFrom[i][p] = gExtraFxV[i][p];
+                    gExtraFxResetTo[i][p] = fmaxf(0.f, fminf(1.f, (def->initial - def->min) / fmaxf(.0001f, def->max - def->min)));
+                }
             }
         }
     }
@@ -1711,7 +1870,7 @@ static bool EffectsSectionHeader(Clay_ElementId id, const char *title, int icon,
                                   Mix(C_RCARDB, RGB(62, 64, 72), b.hover * 0.48f),
                              .width = CLAY_BORDER_OUTSIDE(connected ? 0 : 1)}}) {
             Icon(icon, 22, C_ICON);
-            Tx(title, 18, C_TEXT, 0);
+            RightPanelTx(title, 18, C_TEXT, 0);
             HSPACE
             if (modified) {
                 CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}}, .backgroundColor = C_TEXT,
@@ -1767,7 +1926,7 @@ static void CommitTransition(void) {
 static void FilterIntensityControl(void) {
     CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 6}}) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(22)}, .childAlignment = AL_Y}}) {
-            Tx("Intensity", 13, C_MUTED, 0);
+            RightPanelTx("Intensity", 13, C_MUTED, 0);
             HSPACE
             float value = roundf(gFilterIntensity * 100.f);
             if (ValBoxEditable(CLAY_ID("FilterIntensityValue"), &value, "%", 66, 22, 13, 11, 10, 0.f, 100.f, 0)) {
@@ -1844,14 +2003,14 @@ static void EffectsView(void) {
                         CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 2}}) {
                             /* Keep the hint deliberately short and split into lines so its
                                intrinsic text width cannot expand the entire Effects column. */
-                            Tx("Add a second video clip.", 14, C_MUTED, 0);
-                            Tx("Place it after this clip.", 14, C_MUTED, 0);
-                            Tx("Use the plus at their join.", 14, C_MUTED, 0);
+                            RightPanelTx("Add a second video clip.", 14, C_MUTED, 0);
+                            RightPanelTx("Place it after this clip.", 14, C_MUTED, 0);
+                            RightPanelTx("Use the plus at their join.", 14, C_MUTED, 0);
                         }
                     } else {
                         CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 1}}) {
-                            TxWrap(Fmt("%.26s", gTimelineClips[from].label), 13, C_TEXT, 0);
-                            TxWrap(Fmt("to %.26s", gTimelineClips[next].label), 13, C_MUTED, 0);
+                            RightPanelTxWrap(Fmt("%.26s", gTimelineClips[from].label), 13, C_TEXT, 0);
+                            RightPanelTxWrap(Fmt("to %.26s", gTimelineClips[next].label), 13, C_MUTED, 0);
                         }
                         const char *names[10] = {"None", "Cross dissolve", "Dip to black", "Wipe", "Iris", "Slide", "Zoom", "Spin", "Blur", "Checkerboard"};
                         const char *keys[10] = {"none", "crossfade", "dip", "wipe", "iris", "slide", "zoom", "spin", "blur", "checker"};
@@ -1875,7 +2034,7 @@ static void EffectsView(void) {
                                         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(35)}},
                                                       .custom = {.customData = NC(K_TRANSITION, C_RFIELD, RGB(245, 245, 248), RGB(20, 21, 25), previewTime, selT, i)}}) {}
                                         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(19)}, .childAlignment = AL_C}}) {
-                                            TxWrap(names[i], 12.5f, Mix(C_DIM, C_TEXT, selT), 0);
+                                            RightPanelTxWrap(names[i], 12.5f, Mix(C_DIM, C_TEXT, selT), 0);
                                         }
                                     }
                                 }
@@ -1885,7 +2044,7 @@ static void EffectsView(void) {
                         bool directionalTransition = strcmp(gTransitionType, "wipe") == 0 || strcmp(gTransitionType, "slide") == 0;
                         if (directionalTransition) {
                             CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(27)}, .childAlignment = AL_Y}}) {
-                                Tx("Angle", 16, C_TEXT, 0); HSPACE;
+                                RightPanelTx("Angle", 16, C_TEXT, 0); HSPACE;
                                 float angleValue = gTransitionAngle;
                                 if (ValBoxEditable(CLAY_ID("TransitionAngleValue"), &angleValue, "°", 72, 27, 16, 13, 8, -180.f, 180.f, 1)) {
                                     gTransitionAngle = angleValue;
@@ -1914,7 +2073,7 @@ static void EffectsView(void) {
                         float transitionMin = fminf(.05f, transitionMax);
                         gTransitionDuration = Clampf(gTransitionDuration, transitionMin, transitionMax);
                         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(27)}, .childAlignment = AL_Y}}) {
-                            Tx("Duration", 16, C_TEXT, 0); HSPACE;
+                            RightPanelTx("Duration", 16, C_TEXT, 0); HSPACE;
                             float durationValue = gTransitionDuration;
                             if (ValBoxEditable(CLAY_ID("TransitionDurationValue"), &durationValue,
                                                "s", 72, 27, 16, 13, 8, transitionMin, transitionMax, 2)) {
@@ -1962,14 +2121,14 @@ static void EffectsView(void) {
                 CLAY(CLAY_ID("FiltBody"), {.layout = {COLM, .sizing = {GROW, FIT},
                                                  .padding = {12, 12, 10, 10}, .childGap = 10}, RCARD}) {
                     CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(22)}, .childAlignment = AL_Y}}) {
-                        Tx("Looks", 14, C_TEXT, 0);
+                        RightPanelTx("Looks", 14, C_TEXT, 0);
                         HSPACE
                         Clay_ElementId rid = CLAY_ID("FiltersReset");
                         Bs rb = Interact(rid);
                         Clay_Color rc = Mix(RGB(140, 142, 150), C_TEXT, rb.hover);
                         CLAY(rid, {.layout = {.sizing = {FIT, FIT}, .childGap = 5, .childAlignment = AL_Y}}) {
                             ResetIcon(rid, I_RESET, 14, rc, rb.clicked);
-                            Tx("Reset", 13, rc, 0);
+                            RightPanelTx("Reset", 13, rc, 0);
                         }
                         if (rb.clicked) {
                             gFilter = 0;
@@ -3251,7 +3410,7 @@ static void TextColorHexEditor(int index) {
                          1.f, fmaxf(wb.hover * .6f, gTextWheelDrag[index] ? 1.f : 0.f), 1)}}) {}
 
         CLAY(CLAY_IDI("TextColorEditorHexColumn", index), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 6}}) {
-            Tx("Hex color", 13, C_MUTED, 0);
+            RightPanelTx("Hex color", 13, C_MUTED, 0);
             CLAY(CLAY_IDI("TextColorEditorHexRow", index), {.layout = {.sizing = {GROW, FIX(34)}, .childGap = 7, .childAlignment = AL_Y}}) {
                 CLAY(field, {.layout = {.sizing = {GROW, FIX(34)}, .padding = {9, 5, 0, 0}, .childAlignment = AL_Y},
                              .backgroundColor = C_RFIELD,
@@ -3259,7 +3418,7 @@ static void TextColorHexEditor(int index) {
                              .border = {.color = gTextColorHexInvalid ? RGB(190, 78, 83) :
                                         Mix(C_RCARDB, RGB(100, 104, 114), (fb.hover + (gTextColorHexFocused ? .7f : 0.f)) * .4f),
                                         .width = CLAY_BORDER_OUTSIDE(1)}}) {
-                    Tx(gTextColorHex[0] ? gTextColorHex : "#RRGGBB", 14,
+                    RightPanelTx(gTextColorHex[0] ? gTextColorHex : "#RRGGBB", 14,
                        gTextColorHexInvalid ? RGB(238, 126, 130) : C_TEXT, 0);
                 }
                 Clay_ElementId applyId = CLAY_IDI("TextColorHexApply", index);
@@ -3267,11 +3426,11 @@ static void TextColorHexEditor(int index) {
                 CLAY(applyId, {.layout = {.sizing = {FIX(58), FIX(34)}, .childAlignment = AL_C},
                                .backgroundColor = BtnBg(C_CARD, RGB(48, 50, 57), ab),
                                .cornerRadius = CLAY_CORNER_RADIUS(9)}) {
-                    Tx("Apply", 13, C_TEXT, 0);
+                    RightPanelTx("Apply", 13, C_TEXT, 0);
                 }
                 if (ab.clicked) TextColorHexApply(index);
             }
-            Tx(gTextColorHexInvalid ? "Use #RRGGBB or #RRGGBBAA" : "Drag the wheel or enter a hex code",
+            RightPanelTx(gTextColorHexInvalid ? "Use #RRGGBB or #RRGGBBAA" : "Drag the wheel or enter a hex code",
                11.5f, gTextColorHexInvalid ? RGB(210, 118, 122) : C_MUTED, 0);
         }
         }
@@ -3283,7 +3442,7 @@ static double gTextColorLastClickAt[4];
 static void TextColorRow(int index, const char *label, float editorT) {
     Clay_ElementId row = CLAY_IDI("TextColorLabel", index);
     CLAY(row, {.layout = {.sizing = {GROW, FIX(34)}, .childAlignment = AL_Y}}) {
-        Tx(label, 15, C_DIM, 0);
+        RightPanelTx(label, 15, C_DIM, 0);
         HSPACE
         Clay_ElementId swatch = CLAY_IDI("TextColorSwatch", index);
         Bs b = Interact(swatch);
@@ -3345,7 +3504,7 @@ static bool TextChoiceButton(Clay_ElementId id, const char *label, bool on, bool
             CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}},
                           .backgroundColor = on ? C_TEXT : RGB(74, 77, 85),
                           .cornerRadius = CLAY_CORNER_RADIUS(3)}) {}
-        Tx(label, 14, on ? C_TEXT : C_DIM, 0);
+        RightPanelTx(label, 14, on ? C_TEXT : C_DIM, 0);
     }
     return b.clicked;
 }
@@ -3357,7 +3516,7 @@ static void TextStyleToggle(const char *idName, const char *label, bool *value) 
     if (b.clicked) *value = !*value;
     float on = Anim(id.id + 0x5a31u, *value ? 1.f : 0.f, 22.f);
     CLAY(id, {.layout = {.sizing = {GROW, FIX(34)}, .childAlignment = AL_Y}}) {
-        Tx(label, 15, *value ? C_TEXT : C_DIM, 0);
+        RightPanelTx(label, 15, *value ? C_TEXT : C_DIM, 0);
         HSPACE
         CLAY_AUTO_ID({.layout = {.sizing = {FIX(42), FIX(24)}},
                       .custom = {.customData = NC(K_SWITCH, C_CARD, C_CARD, C_CARD, on,
@@ -3386,15 +3545,15 @@ static void TextPosField(int n, const char *lab, float *norm, float lo, float hi
     pct = fmaxf(lo * 100.f, fminf(hi * 100.f, pct));
     *norm = pct / 100.f;
     CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(39)}, .childGap = 7, .childAlignment = AL_Y}}) {
-        CLAY_AUTO_ID({.layout = {.sizing = {FIX(18), FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) { Tx(lab, 19, C_ICON, 0); }
+        CLAY_AUTO_ID({.layout = {.sizing = {FIX(18), FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) { RightPanelTx(lab, 19, C_ICON, 0); }
         CLAY(id, {.layout = {.sizing = {GROW, FIX(39)}, .padding = {10, 5, 0, 0}, .childGap = 6, .childAlignment = AL_Y},
                   .backgroundColor = Mix(C_RFIELD, RGB(46, 47, 54), b.hover * 0.45f), .cornerRadius = CLAY_CORNER_RADIUS(11),
                   .border = {.color = Mix(C_RFIELD, RGB(76, 79, 88), b.hover), .width = CLAY_BORDER_OUTSIDE(1)}}) {
             CLAY(scrubId, {.layout = {.sizing = {GROW, GROW}, .childGap = 4, .childAlignment = AL_Y}}) {
                 HSPACE
                 if (gEditValueId == scrubId.id) EditCaretText(22, C_TEXT);
-                else Tx(Fmt("%d", (int)roundf(pct)), 22, C_TEXT, 0);
-                Tx("%", 17, C_ICON, 0);
+                else RightPanelTx(Fmt("%d", (int)roundf(pct)), 22, C_TEXT, 0);
+                RightPanelTx("%", 17, C_ICON, 0);
             }
             GAPX(3)
             CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}}}) {
@@ -3457,9 +3616,9 @@ static void DrawTextFontMenuOverlay(void) {
         if (hover || isSelected)
             FillRR(row, 7.f, isSelected ? (Color){51, 54, 62, 255} : (Color){39, 41, 47, 255});
         const char *name = rowIndex == 0 ? "System default" : gSystemFonts[rowIndex - 1].name;
-        TxtAt(0, name, row.x + 11.f, row.y + 7.f, 13.f,
+        RightPanelTxtAt(0, name, row.x + 11.f, row.y + 7.f, 13.f,
               isSelected ? (Color){242, 243, 246, 255} : (Color){184, 187, 195, 255});
-        if (isSelected) TxtAt(0, "✓", row.x + row.width - 22.f, row.y + 7.f, 13.f, (Color){228, 230, 235, 255});
+        if (isSelected) RightPanelTxtAt(0, "✓", row.x + row.width - 22.f, row.y + 7.f, 13.f, (Color){228, 230, 235, 255});
     }
     EndScissorMode();
 }
@@ -3468,7 +3627,7 @@ static void PlutoWhisperFitLabel(char *out, size_t capacity, const char *source,
                                  float maxWidth, float fontSize) {
     if (!out || capacity == 0) return;
     snprintf(out, capacity, "%s", source && source[0] ? source : "—");
-    if (TxtW(0, out, fontSize) <= maxWidth) return;
+    if (RightPanelTxtW(0, out, fontSize) <= maxWidth) return;
 
     char original[512];
     snprintf(original, sizeof(original), "%s", out);
@@ -3479,7 +3638,7 @@ static void PlutoWhisperFitLabel(char *out, size_t capacity, const char *source,
         while (length > 0 && (((unsigned char)original[length] & 0xC0u) == 0x80u))
             length--;
         snprintf(out, capacity, "%.*s...", (int)length, original);
-        if (TxtW(0, out, fontSize) <= maxWidth) return;
+        if (RightPanelTxtW(0, out, fontSize) <= maxWidth) return;
     }
     snprintf(out, capacity, "...");
 }
@@ -3528,9 +3687,9 @@ static void DrawSubtitleTranscribePopup(void) {
     DrawLineEx((Vector2){iconTile.x + 12.f * s, iconTile.y + 27.f * s},
                (Vector2){iconTile.x + 23.f * s, iconTile.y + 27.f * s}, 2.f * s, (Color){236, 236, 240, 255});
 
-    TxtAt(0, "Generate subtitles", iconTile.x + 52.f * s, card.y + 23.f * s,
+    RightPanelTxtAt(0, "Generate subtitles", iconTile.x + 52.f * s, card.y + 23.f * s,
           20.f * fontScale, (Color){242, 242, 244, 255});
-    TxtAt(0, "Choose a transcription quality · up to 30 minutes per clip",
+    RightPanelTxtAt(0, "Choose a transcription quality · up to 30 minutes per clip",
           iconTile.x + 52.f * s, card.y + 49.f * s, 11.5f * fontScale,
           (Color){154, 156, 165, 255});
 
@@ -3539,7 +3698,7 @@ static void DrawSubtitleTranscribePopup(void) {
     bool closeHover = CheckCollisionPointRec(mouse, closeRect);
     FillRR(closeRect, 10.f * s, closeHover ? (Color){38, 39, 45, 255} : (Color){30, 31, 37, 255});
     StrokeRR(closeRect, 10.f * s, 1.f * s, (Color){38, 39, 45, 255});
-    TxtAt(0, "×", closeRect.x + 10.f * s, closeRect.y + 5.f * s,
+    RightPanelTxtAt(0, "×", closeRect.x + 10.f * s, closeRect.y + 5.f * s,
           18.f * fontScale, (Color){201, 202, 208, 255});
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && closeHover) {
         gSubtitleTranscribePopupOpen = false;
@@ -3563,11 +3722,11 @@ static void DrawSubtitleTranscribePopup(void) {
         } else if (hover) {
             FillRR(segment, 11.f * s, (Color){27, 28, 33, 255});
         }
-        TxtAt(0, tierNames[i], segment.x + 10.f * s, segment.y + 11.f * s,
+        RightPanelTxtAt(0, tierNames[i], segment.x + 10.f * s, segment.y + 11.f * s,
               12.5f * fontScale, active ? (Color){242, 242, 244, 255} :
               (Color){190, 192, 200, 255});
         const char *tag = active ? "SELECTED" : tierTags[i];
-        TxtAt(0, tag, segment.x + 10.f * s, segment.y + 34.f * s,
+        RightPanelTxtAt(0, tag, segment.x + 10.f * s, segment.y + 34.f * s,
               8.5f * fontScale, active ? (Color){190, 202, 221, 255} :
               (Color){133, 136, 145, 255});
         if (!transcribing && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && hover)
@@ -3597,10 +3756,10 @@ static void DrawSubtitleTranscribePopup(void) {
             DrawLineEx((Vector2){info.x + 1.f * s, rowY},
                        (Vector2){info.x + info.width - 1.f * s, rowY},
                        1.f * s, (Color){35, 36, 42, 255});
-        TxtAt(0, labels[row], info.x + 14.f * s, rowY + 13.f * s,
+        RightPanelTxtAt(0, labels[row], info.x + 14.f * s, rowY + 13.f * s,
               12.f * fontScale, (Color){154, 156, 165, 255});
-        float valueWidth = TxtW(0, values[row], 12.5f * fontScale);
-        TxtAt(0, values[row], info.x + info.width - 14.f * s - valueWidth,
+        float valueWidth = RightPanelTxtW(0, values[row], 12.5f * fontScale);
+        RightPanelTxtAt(0, values[row], info.x + info.width - 14.f * s - valueWidth,
               rowY + 12.5f * s, 12.5f * fontScale,
               (Color){236, 236, 240, 255});
     }
@@ -3640,7 +3799,7 @@ static void DrawSubtitleTranscribePopup(void) {
     char fittedStatus[320];
     PlutoWhisperFitLabel(fittedStatus, sizeof(fittedStatus), status,
                          innerW - 26.f * s, 11.f * fontScale);
-    TxtAt(0, fittedStatus, card.x + pad + 18.f * s, statusY + 1.f * s,
+    RightPanelTxtAt(0, fittedStatus, card.x + pad + 18.f * s, statusY + 1.f * s,
           11.f * fontScale, statusColor);
 
     if (busy) {
@@ -3660,8 +3819,8 @@ static void DrawSubtitleTranscribePopup(void) {
            cancelHover ? (Color){27, 28, 33, 255} : (Color){22, 23, 27, 255});
     StrokeRR(cancelRect, 11.f * s, 1.f * s, (Color){42, 43, 50, 255});
     const char *cancelLabel = "Cancel";
-    float cancelTextW = TxtW(0, cancelLabel, 13.f * fontScale);
-    TxtAt(0, cancelLabel,
+    float cancelTextW = RightPanelTxtW(0, cancelLabel, 13.f * fontScale);
+    RightPanelTxtAt(0, cancelLabel,
           cancelRect.x + (cancelRect.width - cancelTextW) * .5f,
           cancelRect.y + 14.f * s, 13.f * fontScale,
           (Color){201, 202, 208, 255});
@@ -3690,8 +3849,8 @@ static void DrawSubtitleTranscribePopup(void) {
         snprintf(actionText, sizeof(actionText), "Download %s model · %s", tierNames[tier], modelSizes[tier]);
 
     float actionTextSize = 13.f * fontScale;
-    float actionTextW = TxtW(0, actionText, actionTextSize);
-    TxtAt(0, actionText, action.x + (action.width - actionTextW) * .5f,
+    float actionTextW = RightPanelTxtW(0, actionText, actionTextSize);
+    RightPanelTxtAt(0, actionText, action.x + (action.width - actionTextW) * .5f,
           action.y + 14.f * s, actionTextSize,
           actionEnabled ? (Color){242, 242, 244, 255} : (Color){133, 136, 145, 255});
 
@@ -3727,7 +3886,7 @@ static void DrawSubtitleTranscribePopup(void) {
     CLAY(CLAY_ID(idName), {.layout = {COLM, .sizing = {GROW, FIT}, .padding = {13, 13, 12, 14}, .childGap = 9}, RCARD}) { \
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(26)}, .padding = {3, 0, 0, 0}, .childGap = 10, .childAlignment = AL_Y}}) { \
             Icon(ico, 20, C_ICON); \
-            Tx(ttl, 19, C_TEXT, 1); \
+            RightPanelTx(ttl, 19, C_TEXT, 1); \
             HSPACE \
             rightSide \
         }
@@ -3763,8 +3922,8 @@ static void TextView(void) {
                                                   .backgroundColor = C_RCARD,
                                                   .cornerRadius = {0.f, 0.f, 16.f, 16.f}}) {
                 CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 4}}) {
-                    Tx(subtitleCount ? Fmt("%d subtitle cues", subtitleCount) : "No subtitles yet", 13.5f, C_TEXT, 0);
-                    Tx(subtitleCount ? "Existing captions on the timeline" : "Select audio and press + to generate subtitles", 11.5f, C_MUTED, 0);
+                    RightPanelTx(subtitleCount ? Fmt("%d subtitle cues", subtitleCount) : "No subtitles yet", 13.5f, C_TEXT, 0);
+                    RightPanelTx(subtitleCount ? "Existing captions on the timeline" : "Select audio and press + to generate subtitles", 11.5f, C_MUTED, 0);
                 }
                 HSPACE
                 Clay_ElementId addSubtitle = CLAY_ID("SubtitleGenerateButton");
@@ -3810,9 +3969,9 @@ static void TextView(void) {
                                       .border = {.color = Mix(C_RCARDB, RGB(74, 77, 85), cueHover.hover * .4f),
                                                  .width = CLAY_BORDER_OUTSIDE(1)}}) {
                             CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}}}) {
-                                Tx(Fmt("%.31s", cue->subtitleText[0] ? cue->subtitleText : "(empty subtitle)"), 12.5f, C_TEXT, 0);
+                                RightPanelTx(Fmt("%.31s", cue->subtitleText[0] ? cue->subtitleText : "(empty subtitle)"), 12.5f, C_TEXT, 0);
                             }
-                            Tx(Fmt("%s–%s", Timecode(cue->start), Timecode(cue->start + cue->duration)), 10.5f, C_MUTED, 0);
+                            RightPanelTx(Fmt("%s–%s", Timecode(cue->start), Timecode(cue->start + cue->duration)), 10.5f, C_MUTED, 0);
                         }
                     }
                 }
@@ -3821,7 +3980,7 @@ static void TextView(void) {
     }
     GAPY(10)
     TEXT_CARD_BEGIN("TextContentCard", "Content", I_TEXT,
-                    if (gTextTitleSelected) Tx("Editing title", 13, C_MUTED, 0);) 
+                    if (gTextTitleSelected) RightPanelTx("Editing title", 13, C_MUTED, 0);) 
         Clay_ElementId field = CLAY_ID("TextContentField");
         bool over = Clay_PointerOver(field);
         Bs fb = Interact(field);
@@ -3879,7 +4038,7 @@ static void TextView(void) {
                 .wrapMode = CLAY_TEXT_WRAP_WORDS}));
         }
         if (!gTextTitleSelected)
-            TxWrap("Choose the Text tool, then drag on the preview to create a text box.", 12.5f, C_MUTED, 0);
+            RightPanelTxWrap("Choose the Text tool, then drag on the preview to create a text box.", 12.5f, C_MUTED, 0);
     }
 
     GAPY(10)
@@ -3901,7 +4060,7 @@ static void TextView(void) {
     GAPY(10)
     TEXT_CARD_BEGIN("TextFontCard", "Typography", I_ALIGN_LEFT, ) 
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(27)}, .childAlignment = AL_Y}}) {
-            Tx("Font size", 15, C_DIM, 0);
+            RightPanelTx("Font size", 15, C_DIM, 0);
             HSPACE
             float sizeValue = (float)gTextFontSize;
             if (ValBoxEditable(CLAY_ID("TextFontSize"), &sizeValue, "px", 82, 27, 16, 13, 8, 8.f, 180.f, 0)) {
@@ -3926,7 +4085,7 @@ static void TextView(void) {
                                                    (sb.hover + (sizeDrag ? 1.f : 0.f)) * 1.5f, 1)}}) {}
         }
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(34)}, .childAlignment = AL_Y}}) {
-            Tx("Font", 15, C_DIM, 0);
+            RightPanelTx("Font", 15, C_DIM, 0);
             HSPACE
             Clay_ElementId fontButton = CLAY_ID("TextFontPicker");
             Bs fontHover = Interact(fontButton);
@@ -3936,7 +4095,7 @@ static void TextView(void) {
                               .cornerRadius = CLAY_CORNER_RADIUS(9),
                               .border = {.color = Mix(C_RCARDB, RGB(91, 95, 105), fontHover.hover * .55f),
                                          .width = CLAY_BORDER_OUTSIDE(1)}}) {
-                Tx(Fmt("%.18s", gTextFontName[0] ? gTextFontName : "System"), 13, C_TEXT, 0);
+                RightPanelTx(Fmt("%.18s", gTextFontName[0] ? gTextFontName : "System"), 13, C_TEXT, 0);
                 HSPACE
                 Icon(I_CHEV_DN, 11, C_MUTED);
             }
@@ -4003,7 +4162,7 @@ static void TextView(void) {
 /* Tab switch: the new page slides in horizontally from the side it sits on in the tab bar
    (+1 = from the right, -1 = from the left) and decelerates into place. No fade. */
 #define TAB_SLIDE_SECS 0.20f   /* total duration: quick, not sluggish */
-#define TAB_SLIDE_PX   0.f     /* starting horizontal offset */
+#define TAB_SLIDE_PX   16.f    /* subtle horizontal travel for smooth tab changes */
 static int gTabDir = 1;
 
 /* scrolling for the inspector body (wheel + smooth follow + scrollbar thumb) */
@@ -4076,7 +4235,7 @@ static void RightPanel(void) {
                                       .cornerRadius = CLAY_CORNER_RADIUS(14),
                                       .custom = {.customData = NC(K_PILL, C_CARD, C_CARD, C_CARD, pill, 0, 0)}}) {
                 for (int i = 0; i < 4; i++)
-                    if (TabBtn(CLAY_IDI("InspTab", i), tabs[i], gRightTab == i, 15.f, 11, true)) {
+                    if (TabBtn(CLAY_IDI("InspTab", i), tabs[i], gRightTab == i, 15.3f, 11, true)) {
                         if (gRightTab != i) {
                             PlutoTextAutoUpdateFlush();
                             PlutoTimelineEndPropertyEdit();
@@ -4098,15 +4257,15 @@ static void RightPanel(void) {
                     CLAY(CLAY_ID("NoClip"), {.layout = {.sizing = {GROW, GROW}, .childAlignment = AL_C}}) {
                         CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 12, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
                             Icon(I_FILM, 28, C_MUTED);
-                            Tx("Nothing to adjust", 17, C_TEXT, 1);
-                            TxWrap("Select a clip on the timeline to edit its properties.", 14, C_MUTED, 0);
+                            RightPanelTx("Nothing to adjust", 17, C_TEXT, 1);
+                            RightPanelTxWrap("Select a clip on the timeline to edit its properties.", 14, C_MUTED, 0);
                         }
                     }
                 } else {
                 if (gRightTab != 2) {
                     CLAY(CLAY_ID("InspTitle"), {.layout = {.sizing = {GROW, FIT}, .padding = {5, 0, 0, 5}, .childGap = 12, .childAlignment = AL_Y}}) {
                         Icon(icons[gRightTab], 26, C_ICON);
-                        Tx(tabs[gRightTab], 23, C_TEXT, 1);
+                        RightPanelTx(tabs[gRightTab], 23, C_TEXT, 1);
                     }
                 }
                 if (gRightTab == 0) TransformView();

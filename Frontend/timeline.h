@@ -641,9 +641,12 @@ static void TimelineUpdateTrimDrag(void) {
     float delta = (mouse.x - gClipTrimMouseX) / fmaxf(1.f, gClipTrimPixelsPerSecond);
     float nextStart = gClipTrimOrigStart;
     float nextEnd = gClipTrimOrigEnd;
+    /* A still image (including generated black/white/adjustment media) has no
+       finite source tail. Its source frame is held for the full timeline span. */
+    bool holdFrame = clip->isAdjustment || strcmp(clip->kind, "image") == 0;
 
     if (gClipTrimEdge < 0) {
-        float minimumStart = fmaxf(0.f, gClipTrimOrigStart - gClipTrimOrigOffset);
+        float minimumStart = holdFrame ? 0.f : fmaxf(0.f, gClipTrimOrigStart - gClipTrimOrigOffset);
         /* Expanding the left edge restores source frames, but never overlaps
            the previous clip on this lane. */
         for (int j = 0; j < gTimelineClipCount; j++) {
@@ -657,9 +660,9 @@ static void TimelineUpdateTrimDrag(void) {
         nextStart = fmaxf(minimumStart,
                           fminf(gClipTrimOrigEnd - 0.05f, gClipTrimOrigStart + delta));
     } else {
-        float maximumEnd = gClipTrimSourceDuration > 0.f
+        float maximumEnd = holdFrame ? 1.0e9f : (gClipTrimSourceDuration > 0.f
             ? gClipTrimOrigStart + fmaxf(0.f, gClipTrimSourceDuration - gClipTrimOrigOffset)
-            : gClipTrimOrigEnd + 3600.f;
+            : gClipTrimOrigEnd + 3600.f);
         /* Expanding the right edge restores source frames, but never overlaps
            the next clip on this lane. */
         for (int j = 0; j < gTimelineClipCount; j++) {
@@ -678,7 +681,7 @@ static void TimelineUpdateTrimDrag(void) {
     TimelineShiftUiKeyframes(clip, nextStart - previousStart);
     clip->start = nextStart;
     clip->duration = fmaxf(0.05f, nextEnd - nextStart);
-    clip->sourceOffset = fmaxf(0.f, gClipTrimOrigOffset + nextStart - gClipTrimOrigStart);
+    clip->sourceOffset = holdFrame ? 0.f : fmaxf(0.f, gClipTrimOrigOffset + nextStart - gClipTrimOrigStart);
 
     /* The Rust timeline trims linked picture/audio clips as one operation.
        Mirror that relationship during the local drag preview as well. */
@@ -753,37 +756,107 @@ static bool TimelineKeyframeToolbarButton(Clay_ElementId id, int icon, float siz
     return b.clicked;
 }
 
-static float gTimelineToolShinePhase[9] = {-1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f};
-static bool gTimelineToolShineWasHovered[9];
-
+/* Toolbar icons use a restrained hover tint only. The animated left-to-right
+   sheen is deliberately reserved for the Stella application logo. */
 static bool TimelineToolIconButton(Clay_ElementId id, int icon, float box, float iconSize,
                                    Clay_Color base, bool selected, float radius, int shineSlot) {
+    (void)shineSlot;
     Bs b = Interact(id);
-    bool over = Clay_PointerOver(id);
-    if (shineSlot >= 0 && shineSlot < 9) {
-        if (!over) {
-            gTimelineToolShineWasHovered[shineSlot] = false;
-            gTimelineToolShinePhase[shineSlot] = -1.f;
-        } else {
-            if (!gTimelineToolShineWasHovered[shineSlot]) gTimelineToolShinePhase[shineSlot] = 0.f;
-            if (gTimelineToolShinePhase[shineSlot] >= 0.f) {
-                gTimelineToolShinePhase[shineSlot] += fmaxf(0.f, gDt) * 1.9f;
-                if (gTimelineToolShinePhase[shineSlot] >= 1.f) gTimelineToolShinePhase[shineSlot] = -1.f;
-            }
-            gTimelineToolShineWasHovered[shineSlot] = true;
-        }
-    }
     Clay_Color iconColor = Mix(base, C_TEXT, b.hover);
     Clay_Color background = selected
         ? Mix(C_SEL, RGB(90, 95, 106), b.press * .6f)
         : RGBA(255, 255, 255, 14 * b.hover + 56 * b.press);
-    float shine = (shineSlot >= 0 && shineSlot < 9) ? gTimelineToolShinePhase[shineSlot] : -1.f;
     CLAY(id, {.layout = {.sizing = {FIX(box), FIX(box)}, .childAlignment = AL_C},
               .backgroundColor = background, .cornerRadius = CLAY_CORNER_RADIUS(radius)}) {
         CLAY_AUTO_ID({.layout = {.sizing = {FIX(iconSize), FIX(iconSize)}},
-                      .custom = {.customData = NC(K_TOOL_ICON, iconColor, iconColor, iconColor, shine, 0, icon)}}) {}
+                      .custom = {.customData = NC(K_TOOL_ICON, iconColor, iconColor, iconColor, -1.f, 0, icon)}}) {}
     }
     return b.clicked;
+}
+
+static const char *gBlendModeNames[] = {
+    "Normal", "Multiply", "Darken", "Lighten", "Screen", "Overlay", "Soft Light",
+    "Hard Light", "Difference", "Exclusion", "Add", "Subtract", "Color Dodge",
+    "Color Burn", "Linear Dodge", "Linear Burn"
+};
+static const char *gBlendModeValues[] = {
+    "normal", "multiply", "darken", "lighten", "screen", "overlay", "softLight",
+    "hardLight", "difference", "exclusion", "add", "subtract", "colorDodge",
+    "colorBurn", "linearDodge", "linearBurn"
+};
+#define STELLA_BLEND_MODE_COUNT 16
+static bool gBlendModeMenuOpen;
+static Rectangle gBlendModePickerBounds;
+static int gBlendModeSelected;
+
+static int TimelineBlendModeIndex(const char *value) {
+    if (!value || !value[0]) return 0;
+    for (int i = 0; i < STELLA_BLEND_MODE_COUNT; i++) {
+        if (strcmp(value, gBlendModeValues[i]) == 0 || strcmp(value, gBlendModeNames[i]) == 0)
+            return i;
+    }
+    return 0;
+}
+
+static Rectangle TimelineBlendModeMenuBounds(void) {
+    float width = 166.f;
+    float height = 8.f + STELLA_BLEND_MODE_COUNT * 25.f;
+    float x = gBlendModePickerBounds.x;
+    float y = gBlendModePickerBounds.y + gBlendModePickerBounds.height + 4.f;
+    if (y + height > GetScreenHeight() - 8.f)
+        y = gBlendModePickerBounds.y - height - 4.f;
+    x = fmaxf(8.f, fminf(x, GetScreenWidth() - width - 8.f));
+    y = fmaxf(8.f, fminf(y, GetScreenHeight() - height - 8.f));
+    return (Rectangle){x, y, width, height};
+}
+
+static void TimelineBlendModeLogic(void) {
+    if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) {
+        gBlendModeMenuOpen = false;
+        gBlendModeSelected = 0;
+        return;
+    }
+    gBlendModeSelected = TimelineBlendModeIndex(gTimelineClips[gTimelineSelected].blendMode);
+    if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return;
+    Vector2 mouse = GetMousePosition();
+    Rectangle menu = TimelineBlendModeMenuBounds();
+    if (gBlendModeMenuOpen && CheckCollisionPointRec(mouse, menu)) {
+        int row = (int)((mouse.y - menu.y - 4.f) / 25.f);
+        if (row >= 0 && row < STELLA_BLEND_MODE_COUNT) {
+            gBlendModeSelected = row;
+            snprintf(gTimelineClips[gTimelineSelected].blendMode,
+                     sizeof(gTimelineClips[gTimelineSelected].blendMode), "%s", gBlendModeValues[row]);
+            PlutoTimelineSetStringProperty("props.blendMode", gBlendModeValues[row]);
+            gPreviewDirty = true;
+            gPreviewDebounce = 0.f;
+        }
+        gBlendModeMenuOpen = false;
+        return;
+    }
+    if (CheckCollisionPointRec(mouse, gBlendModePickerBounds)) {
+        gBlendModeMenuOpen = !gBlendModeMenuOpen;
+        return;
+    }
+    gBlendModeMenuOpen = false;
+}
+
+static void DrawTimelineBlendModeMenu(void) {
+    if (!gBlendModeMenuOpen || gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return;
+    Rectangle menu = TimelineBlendModeMenuBounds();
+    Vector2 mouse = GetMousePosition();
+    FillRR((Rectangle){menu.x + 1.f, menu.y + 3.f, menu.width, menu.height}, 9.f, (Color){0, 0, 0, 100});
+    FillRR(menu, 9.f, (Color){24, 25, 29, 252});
+    StrokeRR(menu, 9.f, 1.f, (Color){54, 57, 65, 255});
+    for (int i = 0; i < STELLA_BLEND_MODE_COUNT; i++) {
+        Rectangle row = {menu.x + 4.f, menu.y + 4.f + i * 25.f, menu.width - 8.f, 25.f};
+        bool over = CheckCollisionPointRec(mouse, row);
+        if (over || i == gBlendModeSelected)
+            FillRR(row, 5.f, i == gBlendModeSelected ? (Color){49, 53, 63, 255} : (Color){39, 41, 48, 255});
+        TxtAt(0, gBlendModeNames[i], row.x + 9.f, row.y + 5.f, 12.5f,
+              i == gBlendModeSelected ? (Color){242, 243, 247, 255} : (Color){190, 193, 201, 255});
+        if (i == gBlendModeSelected)
+            TxtAt(0, "✓", row.x + row.width - 18.f, row.y + 4.f, 13.f, (Color){222, 225, 233, 255});
+    }
 }
 
 static bool TimelineKeyframeAtPointer(Vector2 mouse) {
@@ -983,7 +1056,7 @@ static void TimelineClipLane(int track, float height) {
             Vector2 pointer = GetMousePosition();
             bool maskRibbonPressed = false;
             if (gTimelineClips[i].hasMask && bb.width >= 34.f && bb.height >= 24.f) {
-                Rectangle maskRibbon = {bb.x + bb.width - 22.f, bb.y + 3.f, 17.f, 16.f};
+                Rectangle maskRibbon = {bb.x + bb.width - 19.f, bb.y + 3.f, 12.f, 18.f};
                 bool overMaskRibbon = CheckCollisionPointRec(pointer, maskRibbon);
                 if (overMaskRibbon) gHand = true;
                 if (overMaskRibbon && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -1476,6 +1549,7 @@ static void Timeline(void) {
     gTransitionButtonCount = 0;
     TimelinePrepareSnapCache();
     TimelineContextLogic();
+    TimelineBlendModeLogic();
     TimelineUpdateTrimDrag();
     gMediaDropPreviewVisible = false;
     gMediaDropPreviewClip = -1;
@@ -1648,6 +1722,21 @@ static void Timeline(void) {
             if (TimelineToolIconButton(CLAY_ID("Undo"), I_UNDO, 34, 16.8f, RGB(143, 146, 155), false, 8, 7)) TimelineHistoryAction(false);
             if (TimelineToolIconButton(CLAY_ID("Redo"), I_REDO, 34, 16.8f, RGB(143, 146, 155), false, 8, 8)) TimelineHistoryAction(true);
             HSPACE
+            Clay_ElementId blendPickerId = CLAY_ID("BlendModePicker");
+            Bs blendPickerState = Interact(blendPickerId);
+            CLAY(blendPickerId, {.layout = {.sizing = {FIX(118), FIX(32)}, .padding = {8, 8, 0, 0}, .childGap = 6, .childAlignment = AL_Y},
+                                 .backgroundColor = Mix(RGB(24, 25, 29), RGB(39, 41, 47), blendPickerState.hover),
+                                 .cornerRadius = CLAY_CORNER_RADIUS(8),
+                                 .border = {.color = RGB(52, 54, 61), .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                Tx(gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount ? gBlendModeNames[gBlendModeSelected] : "Blend mode", 12.5f,
+                   gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount ? C_TEXT : C_MUTED, 0);
+                HSPACE
+                Icon(I_CHEV_DN, 12, C_MUTED);
+            }
+            Clay_BoundingBox blendPickerBox = Clay_GetElementData(blendPickerId).boundingBox;
+            gBlendModePickerBounds = (Rectangle){blendPickerBox.x, blendPickerBox.y, blendPickerBox.width, blendPickerBox.height};
+            if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) gBlendModeMenuOpen = false;
+            GAPX(6)
             int keyframeOnPlayhead = TimelineKeyframeAtPlayhead(gTimelineSelected);
             CLAY(CLAY_ID("KfGroup"), {.layout = {.sizing = {FIT, FIX(32)}, .childGap = 8, .childAlignment = AL_Y}}) {
                 if (TimelineKeyframeToolbarButton(CLAY_ID("KfPrev"), I_KF_PREV, 30) &&

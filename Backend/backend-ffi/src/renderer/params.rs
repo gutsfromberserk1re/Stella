@@ -77,7 +77,7 @@ pub struct LayerUniforms {
     pub hsl: [[f32; 4]; 9], // all + eight independent hue bands: hue_deg, sat, lightness, reserved
     pub fx0: [f32; 4],   // sharpen_amount, sharpen_radius_px, blur_value, blur_mode
     pub fx1: [f32; 4],   // blur_angle, vignette_amount, vignette_mid, vignette_feather
-    pub fx2: [f32; 4],   // vignette_aspect, reserved, reserved, chroma_px
+    pub fx2: [f32; 4],   // vignette_aspect, blend_mode_index, reserved, chroma_px
     pub fx3: [f32; 4],   // chroma_angle, colour_balance_active, reserved, reserved
     pub fx4: [f32; 4],   // pixelate_px, posterize_levels, posterize_blend, unused
     pub fx5: [f32; 4],   // hsl_active, basic_grade_active, scan_spacing, scan_amount
@@ -543,7 +543,26 @@ impl LayerUniforms {
                 + n(&effects["chromatic"], "offset", 0.0);
             chroma_angle = n(&effects["chromatic"], "angle", 0.0).to_radians();
         }
-        u.fx2 = [vig_aspect as f32, 0.0, 1.0, chroma_px as f32];
+        let blend_mode = props["blendMode"].as_str().unwrap_or("normal").to_ascii_lowercase();
+        let blend_mode_index = match blend_mode.as_str() {
+            "multiply" => 1.0,
+            "darken" => 2.0,
+            "lighten" => 3.0,
+            "screen" => 4.0,
+            "overlay" => 5.0,
+            "softlight" | "soft light" => 6.0,
+            "hardlight" | "hard light" => 7.0,
+            "difference" => 8.0,
+            "exclusion" => 9.0,
+            "add" => 10.0,
+            "subtract" => 11.0,
+            "colordodge" | "color dodge" => 12.0,
+            "colorburn" | "color burn" => 13.0,
+            "lineardodge" | "linear dodge" => 14.0,
+            "linearburn" | "linear burn" => 15.0,
+            _ => 0.0,
+        };
+        u.fx2 = [vig_aspect as f32, blend_mode_index, 1.0, chroma_px as f32];
 
         u.fx3 = [chroma_angle as f32, 0.0, 0.0, 1.0];
 
@@ -857,6 +876,23 @@ mod tests {
         // `wipeleft` reveals from left to right (positive X); `wiperight`
         // uses the opposite axis and is covered by the transition mapping test below.
         assert_eq!(u.transition, [1.0, 0.0, 0.35, 2.0]);
+    }
+
+    #[test]
+    fn timeline_blend_modes_map_to_the_preview_compositor_indices() {
+        let modes = [
+            ("normal", 0.0), ("multiply", 1.0), ("darken", 2.0),
+            ("lighten", 3.0), ("screen", 4.0), ("overlay", 5.0),
+            ("softLight", 6.0), ("hardLight", 7.0), ("difference", 8.0),
+            ("exclusion", 9.0), ("add", 10.0), ("subtract", 11.0),
+            ("colorDodge", 12.0), ("colorBurn", 13.0),
+            ("linearDodge", 14.0), ("linearBurn", 15.0),
+        ];
+        for (name, expected) in modes {
+            let props = json!({"blendMode": name});
+            let uniforms = LayerUniforms::from_props(&props, 0.0);
+            assert_eq!(uniforms.fx2[1], expected, "incorrect blend-mode index for {name}");
+        }
     }
 
     #[test]

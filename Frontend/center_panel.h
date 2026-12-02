@@ -276,6 +276,11 @@ static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
             PenToolReset(false);
         }
         if (!gPenClipId[0]) snprintf(gPenClipId, sizeof(gPenClipId), "%s", selectedId);
+    } else if (gPenClipId[0]) {
+        /* An empty timeline selection must not leave the previous clip's
+           editing outline floating over whichever media is now in preview. */
+        PenFinishPreviewDrag();
+        PenToolReset(false);
     }
 
     Vector2 mouse = GetMousePosition();
@@ -284,6 +289,11 @@ static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
     bool temporaryNodeTool = penActive && gCtrlDown;
     bool validVideoClip = gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount &&
                           gTimelineClips[gTimelineSelected].track < TIMELINE_MAX_VIDEO_TRACKS;
+    bool playheadOnSelectedClip = validVideoClip &&
+        gPlayhead >= gTimelineClips[gTimelineSelected].start - 0.0001f &&
+        gPlayhead < gTimelineClips[gTimelineSelected].start + gTimelineClips[gTimelineSelected].duration - 0.0001f;
+    /* A mask belongs to one clip frame. If the playhead is outside that clip,
+       keep the saved mask but hide all its edit handles and preview outline. */
 
     if (IsKeyPressed(KEY_ESCAPE) && (penActive || gPenMaskDragWhole || gPenNodeDragActive)) {
         PenToolReset(true);
@@ -293,7 +303,7 @@ static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
     /* Ctrl is a temporary node tool while Pen remains selected. A drag begun
        on a vertex continues until mouse release or Ctrl is released. */
     if (gPenNodeDragActive) {
-        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) || !gCtrlDown || !validVideoClip) {
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) || !gCtrlDown || !playheadOnSelectedClip) {
             PenFinishPreviewDrag();
             return;
         }
@@ -312,7 +322,7 @@ static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
 
     /* Select tool moves the closed mask as one object from its fill or edge. */
     if (gPenMaskDragWhole) {
-        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) || !validVideoClip) {
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) || !playheadOnSelectedClip) {
             PenFinishPreviewDrag();
             return;
         }
@@ -338,7 +348,7 @@ static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
     }
 
     if (penActive && temporaryNodeTool) {
-        int hoveredNode = overFrame && gPenMaskEnabled && gPenPathClosed && gPenMaskOutlineVisible
+        int hoveredNode = overFrame && playheadOnSelectedClip && gPenMaskEnabled && gPenPathClosed && gPenMaskOutlineVisible
             ? PenMaskNearestNode(mouse, frame, 12.f) : -1;
         if (hoveredNode >= 0) gHand = true;
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && hoveredNode >= 0 && validVideoClip) {
@@ -350,7 +360,7 @@ static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
         return; /* Ctrl+Pen never adds a new vertex. */
     }
 
-    if (gTimelineTool == 0 && gPenMaskEnabled && gPenPathClosed && gPenMaskOutlineVisible && overFrame) {
+    if (gTimelineTool == 0 && playheadOnSelectedClip && gPenMaskEnabled && gPenPathClosed && gPenMaskOutlineVisible && overFrame) {
         bool overMask = PenMaskContainsPoint(mouse, frame);
         if (overMask) gHand = true;
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && overMask && validVideoClip) {
@@ -368,8 +378,8 @@ static void UpdatePenToolPath(Clay_ElementId previewFrameId) {
         return;
     }
     if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || !overFrame) return;
-    if (!validVideoClip) {
-        snprintf(gBackendMessage, sizeof(gBackendMessage), "Select a video clip before drawing a mask");
+    if (!playheadOnSelectedClip) {
+        snprintf(gBackendMessage, sizeof(gBackendMessage), "Move the playhead inside the selected video clip to edit its mask");
         return;
     }
     if (gPenPathClosed) PenToolReset(false);

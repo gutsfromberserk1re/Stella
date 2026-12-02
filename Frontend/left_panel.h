@@ -8,8 +8,22 @@ static bool ValBoxEditable(Clay_ElementId id, float *value, const char *unit,
 static bool ValBoxTyped(Clay_ElementId id, float *value, const char *unit,
                         float w, float h, float fs, float ufs, float pad,
                         float minimum, float maximum, int decimals);
+static bool LeftPanelValBoxTyped(Clay_ElementId id, float *value, const char *unit,
+                                 float w, float h, float fs, float ufs, float pad,
+                                 float minimum, float maximum, int decimals);
+static bool LeftPanelValBoxEditable(Clay_ElementId id, float *value, const char *unit,
+                                    float w, float h, float fs, float ufs, float pad,
+                                    float minimum, float maximum, int decimals);
 static void SliderLogic(Clay_ElementId id, int gi, float kr);
 
+/* Panel-local typography scaling: keep all left-panel labels proportional to
+   their existing hierarchy while applying the requested +3% size lift. */
+static void LeftPanelTx(const char *text, float size, Clay_Color color, int font) {
+    Tx(text, size * 1.03f, color, font);
+}
+static void LeftPanelTxtAt(int font, const char *text, float x, float y, float size, Color color) {
+    TxtAt(font, text, x, y, size * 1.03f, color);
+}
 static void MediaBinsEnsureInitialized(void) {
     if (gMediaBinsInitialized) return;
     for (int i = 0; i < MAX_IMPORTED_MEDIA; i++) gMediaBinAssignment[i] = -1;
@@ -25,6 +39,50 @@ static void MediaCreateBin(void) {
     bin->accent = (Color){220, 112, 166, 255}; /* soft Stella-pink folder marker */
     bin->parent = gMediaActiveBin;
     gMediaBinCount++;
+}
+
+static bool MediaDeleteSelected(void) {
+    int removeIndex = gMediaSelected;
+    if (removeIndex < 0 || removeIndex >= gImportedCount) return false;
+
+    /* Detach cached indices from any timeline clips that still reference this
+       library entry. Their source path remains on the clip, so playback is not
+       destroyed; a later library re-import can restore thumbnails/waveforms.
+       Also consume the autosave recovery entry so a deliberately deleted item
+       does not silently reappear after restarting Stella. */
+    for (int r = 0; r < gRecoveryMediaCount; r++) {
+        if (gRecoveryMediaPaths[r][0] &&
+            strcmp(gRecoveryMediaPaths[r], gImported[removeIndex].path) == 0)
+            gRecoveryMediaConsumed[r] = true;
+    }
+    for (int c = 0; c < gTimelineClipCount; c++) {
+        if (gTimelineClips[c].mediaIndex == removeIndex) gTimelineClips[c].mediaIndex = -1;
+        else if (gTimelineClips[c].mediaIndex > removeIndex) gTimelineClips[c].mediaIndex--;
+    }
+    PlutoFreeWavePeaks(&gImported[removeIndex].peaks);
+    if (gImported[removeIndex].waveform.id) UnloadTexture(gImported[removeIndex].waveform);
+    if (gImported[removeIndex].thumbnail.id) UnloadTexture(gImported[removeIndex].thumbnail);
+
+    for (int i = removeIndex; i + 1 < gImportedCount; i++) {
+        gImported[i] = gImported[i + 1];
+        gMediaBinAssignment[i] = gMediaBinAssignment[i + 1];
+    }
+    gImportedCount--;
+    memset(&gImported[gImportedCount], 0, sizeof(gImported[gImportedCount]));
+    gMediaBinAssignment[gImportedCount] = -1;
+    if (gMediaDragIndex == removeIndex) gMediaDragIndex = -1;
+    else if (gMediaDragIndex > removeIndex) gMediaDragIndex--;
+    if (gMediaDropPreviewMedia == removeIndex) {
+        gMediaDropPreviewMedia = -1;
+        gMediaDropPreviewVisible = false;
+    } else if (gMediaDropPreviewMedia > removeIndex) gMediaDropPreviewMedia--;
+    gMediaSelected = -1;
+    gMediaHoverName[0] = 0;
+    gMediaContextOpen = false;
+    gPreviewDirty = true;
+    gPreviewDebounce = 0.f;
+    snprintf(gBackendMessage, sizeof(gBackendMessage), "Removed media from Library; source file kept on disk");
+    return true;
 }
 
 static bool MediaInsertSolid(bool white, bool adjustment) {
@@ -122,7 +180,7 @@ static void MediaView(void) {
         CLAY(sid, {.layout = {.sizing = {GROW, FIX(40)}, .padding = {14, 12, 0, 0}, .childGap = 10, .childAlignment = AL_Y},
                    .backgroundColor = Mix(RGB(30, 31, 36), RGB(36, 37, 43), sb.hover), .cornerRadius = CLAY_CORNER_RADIUS(12)}) {
             Icon(I_SEARCH, 19, Mix(C_MUTED, C_TEXT, sb.hover * .6f));
-            Tx("Search media", 16, C_MUTED, 0);
+            LeftPanelTx("Search media", 16, C_MUTED, 0);
         }
         CLAY(CLAY_ID("MediaFolderNav"), {.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIX(32)}, .childGap = 8, .childAlignment = AL_Y}}) {
             if (gMediaActiveBin >= 0 && gMediaActiveBin < gMediaBinCount) {
@@ -140,11 +198,11 @@ static void MediaView(void) {
                               .border = {.color = RGB(65, 68, 78), .width = CLAY_BORDER_OUTSIDE(1)}}) {
                     Icon(I_CHEV_L, 16, C_TEXT);
                 }
-                Tx(gMediaBins[gMediaActiveBin].name, 13.f, C_TEXT, 0);
+                LeftPanelTx(gMediaBins[gMediaActiveBin].name, 13.f, C_TEXT, 0);
             } else {
-                Tx("All Media", 13.f, C_TEXT, 0);
+                LeftPanelTx("All Media", 13.f, C_TEXT, 0);
                 HSPACE
-                Tx(TextFormat("%d folders", visibleFolderCount), 11.5f, C_MUTED, 0);
+                LeftPanelTx(TextFormat("%d folders", visibleFolderCount), 11.5f, C_MUTED, 0);
             }
         }
         /* Folder cards live in their parent folder. Clicking opens one; dropping
@@ -199,7 +257,7 @@ static void MediaView(void) {
                             CLAY(fid, {.layout = {.sizing = {GROW, FIX(tileWidth * 9.f / 16.f)}},
                                        .custom = {.customData = NC(K_MEDIA_FOLDER, accent, accent, C_CARD, fb.hover, 0.f, binIndex)}}) {}
                             CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(17)}, .padding = {2, 2, 0, 0}}}) {
-                                Tx(TextFormat("%s  (%d)", gMediaBins[binIndex].name, folderItems), 11.5f,
+                                LeftPanelTx(TextFormat("%s  (%d)", gMediaBins[binIndex].name, folderItems), 11.5f,
                                   gMediaActiveBin == binIndex ? C_TEXT : C_MUTED, 0);
                             }
                         }
@@ -247,12 +305,12 @@ static void MediaView(void) {
                                        0x1000 | (i << 4) | (gMediaSelected == i ? 1 : 0))}}) {
                             CLAY_AUTO_ID({.layout = {.sizing = {FIT, FIT}, .padding = {5, 5, 1, 2}},
                                           .backgroundColor = RGBA(0, 0, 0, 150), .cornerRadius = CLAY_CORNER_RADIUS(5)}) {
-                                Tx(duration, 12.5f, C_TEXT, 1);
+                                LeftPanelTx(duration, 12.5f, C_TEXT, 1);
                             }
                         }
                         if (m->isAdjustment) {
                             CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(15)}, .childAlignment = AL_Y}}) {
-                                Tx("ADJUSTMENT", 10.5f, (Clay_Color){220, 142, 181, 255}, 0);
+                                LeftPanelTx("ADJUSTMENT", 10.5f, (Clay_Color){220, 142, 181, 255}, 0);
                             }
                         }
                     }
@@ -283,8 +341,8 @@ static void DrawMediaContextMenu(void) {
     StrokeRR(menu, 9.f, 1.f, (Color){54, 57, 65, 255});
     if (overCreate) FillRR(create, 6.f, (Color){43, 45, 52, 255});
     if (overInsert) FillRR(insert, 6.f, (Color){43, 45, 52, 255});
-    TxtAt(0, "New Folder", create.x + 10.f, create.y + 7.f, 13.f, (Color){228, 230, 235, 255});
-    TxtAt(0, "Insert Item     >", insert.x + 10.f, insert.y + 7.f, 13.f, (Color){228, 230, 235, 255});
+    LeftPanelTxtAt(0, "New Folder", create.x + 10.f, create.y + 7.f, 13.f, (Color){228, 230, 235, 255});
+    LeftPanelTxtAt(0, "Insert Item     >", insert.x + 10.f, insert.y + 7.f, 13.f, (Color){228, 230, 235, 255});
     if (gMediaInsertSubmenuOpen) {
         FillRR(sub, 9.f, (Color){25, 26, 30, 252});
         StrokeRR(sub, 9.f, 1.f, (Color){54, 57, 65, 255});
@@ -293,7 +351,7 @@ static void DrawMediaContextMenu(void) {
             Rectangle item = {sub.x + 4.f, sub.y + 4.f + i * rowH, sub.width - 8.f, rowH};
             bool hover = CheckCollisionPointRec(mouse, item);
             if (hover) FillRR(item, 6.f, (Color){43, 45, 52, 255});
-            TxtAt(0, labels[i], item.x + 10.f, item.y + 7.f, 13.f,
+            LeftPanelTxtAt(0, labels[i], item.x + 10.f, item.y + 7.f, 13.f,
                   i == 2 ? (Color){223, 154, 190, 255} : (Color){228, 230, 235, 255});
             if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
                 MediaInsertSolid(i == 1, i == 2);
@@ -341,7 +399,7 @@ static void KnobGroup(int idx, const char *label) {
             if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
                 float mouseY = GetMousePosition().y;
                 if (fabsf(mouseY - gKnobStartY) > 2.5f) clickMoved[idx] = true;
-                float v = gKnobStartV + (gKnobStartY - mouseY) / 160.f;
+                float v = gKnobStartV + (gKnobStartY - mouseY) / 145.f;
                 v = v < 0.f ? 0.f : v > 1.f ? 1.f : v;
                 if (fabsf(v - .5f) < .015f) v = .5f;
                 gKnob[idx] = v; drag = true;
@@ -363,15 +421,15 @@ static void KnobGroup(int idx, const char *label) {
             sVel[idx] += (-k * (sPos[idx] - target) - damp * sVel[idx]) * h;
             sPos[idx] += sVel[idx] * h;
         }
-        CLAY(kid, {.layout = {.sizing = {FIX(72), FIX(72)}},
+        CLAY(kid, {.layout = {.sizing = {FIX(64), FIX(64)}},
                    .custom = {.customData = NC(K_KNOB, C_CARD, ((Clay_Color){sPos[idx], 0, 0, 255}), C_CARD, shown, act, 0)}}) {}
-        Tx(label, 14, C_MUTED, 0);
+        LeftPanelTx(label, 14, C_MUTED, 0);
         float shownValue = idx == 0 ? roundf(StellaAudioVolumeFromKnob(gKnob[idx])) :
                            idx == 1 ? roundf((gKnob[idx] - .5f) * 200.f) : roundf((gKnob[idx] - .5f) * 24.f);
         const char *unit = idx == 0 ? "%" : idx >= 2 ? "dB" : NULL;
         float minimum = idx == 0 ? 0.f : idx == 1 ? -100.f : -12.f;
         float maximum = idx == 0 ? STELLA_AUDIO_VOLUME_MAX : idx == 1 ? 100.f : 12.f;
-        if (ValBoxTyped(CLAY_IDI("KnobValue", idx), &shownValue, unit, 74, 28, 15.5f, 12.5f, 9,
+        if (LeftPanelValBoxTyped(CLAY_IDI("KnobValue", idx), &shownValue, unit, 68, 25, 14.5f, 11.5f, 8,
                         minimum, maximum, 0)) {
             gKnob[idx] = idx == 0 ? StellaAudioKnobFromVolume(shownValue) :
                          idx == 1 ? shownValue / 200.f + .5f : shownValue / 24.f + .5f;
@@ -392,7 +450,7 @@ static void SwitchItem(int idx, const char *label) {
     CLAY(id, {.layout = {.sizing = {FIT, FIT}, .childGap = 8, .childAlignment = AL_Y}}) {
         CLAY_AUTO_ID({.layout = {.sizing = {FIX(46), FIX(26)}},
                       .custom = {.customData = NC(K_SWITCH, C_CARD, C_CARD, C_CARD, on, b.hover * 1.f - b.press * 1.5f, 0)}}) {}
-        Tx(label, 14, Mix(C_MUTED, C_DIM, b.hover), 0);
+        LeftPanelTx(label, 14, Mix(C_MUTED, C_DIM, b.hover), 0);
     }
 }
 
@@ -401,10 +459,10 @@ static void DurRow(int gi, const char *label) {
     int slot = gi == 40 ? 0 : 1;
     CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .padding = {3, 0, 0, 0}, .childGap = 4}}) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childAlignment = AL_Y}}) {
-            Tx(label, 13.5f, C_DIM, 0);
+            LeftPanelTx(label, 13.5f, C_DIM, 0);
             HSPACE
             float durationValue = 1.f + roundf(gSl[gi] * 9.f);
-            if (ValBoxEditable(CLAY_IDI("DurationValue", gi), &durationValue, "s", 72, 27, 14.5f, 12.f, 10, 1.f, 10.f, 0)) {
+            if (LeftPanelValBoxEditable(CLAY_IDI("DurationValue", gi), &durationValue, "s", 58, 25, 13.5f, 11.f, 7, 1.f, 10.f, 0)) {
                 gSl[gi] = gSlT[gi] = (durationValue - 1.f) / 9.f;
                 PlutoTimelineSetProperty(slot == 0 ? "props.audio.fadeInDuration" : "props.audio.fadeOutDuration", durationValue);
                 sent[slot] = gSlT[gi];
@@ -431,10 +489,10 @@ static bool PlutoSelectedClipHasAudio(void) {
 }
 
 static void AudioView(void) {
-    CLAY(CLAY_ID("LibContent"), {.layout = {COLM, .sizing = {GROW, GROW}, .childGap = 10, .padding = {0, 0, 0, 12}}}) {
+    CLAY(CLAY_ID("LibContent"), {.layout = {COLM, .sizing = {GROW, GROW}, .childGap = 7, .padding = {0, 0, 0, 12}}}) {
         CLAY(CLAY_ID("AudioHead"), {.layout = {.sizing = {GROW, FIT}, .padding = {4, 0, 0, 6}, .childGap = 10, .childAlignment = AL_Y}}) {
             Icon(I_NOTE, 22, C_DIM);
-            Tx("Audio", 21.f, C_TEXT, 1);
+            LeftPanelTx("Audio", 21.f, C_TEXT, 1);
         }
         if (!PlutoSelectedClipHasAudio()) {
             CLAY(CLAY_ID("AudioNoSource"), {.layout = {COLM, .sizing = {GROW, GROW},
@@ -444,24 +502,39 @@ static void AudioView(void) {
                 /* This prompt is short enough to stay centered in the narrow
                    library column; the former explanatory paragraph overflowed. */
                 CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
-                    Tx("Select a media with audio", 15, C_TEXT, 1);
+                    LeftPanelTx("Select a media with audio", 15, C_TEXT, 1);
                 }
             }
         } else {
-            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) { KnobGroup(0, "Volume"); }
-            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .padding = {22, 22, 0, 0}}}) { KnobGroup(1, "Pan"); HSPACE KnobGroup(2, "Bass"); }
-            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) { KnobGroup(3, "Treble"); }
-            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .padding = {0, 0, 14, 4}, .childGap = 40, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
-                SwitchItem(0, "Fade In"); SwitchItem(1, "Fade Out");
+            /* Compact control hierarchy: master volume centred above the pan/bass
+               pair, with treble centred below. Keep the original control IDs and
+               value handlers so automation and audio parameters are unchanged. */
+            CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
+                KnobGroup(0, "Volume");
             }
-            DurRow(40, "Fade In Duration");
-            DurRow(41, "Fade Out Duration");
+            CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIT}, .childGap = 12, .childAlignment = AL_C}}) {
+                KnobGroup(1, "Pan");
+                KnobGroup(2, "Bass");
+            }
+            CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
+                KnobGroup(3, "Treble");
+            }
+            CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIT}, .padding = {2, 4, 10, 2}, .childGap = 12, .childAlignment = AL_C}}) {
+                CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 8}}) {
+                    DurRow(40, "Fade In Duration");
+                    DurRow(41, "Fade Out Duration");
+                }
+                CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 12, .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}}) {
+                    SwitchItem(0, "Fade In");
+                    SwitchItem(1, "Fade Out");
+                }
+            }
         }
     }
 }
 
 #define LTAB_SLIDE_SECS 0.20f
-#define LTAB_SLIDE_PX   0.f
+#define LTAB_SLIDE_PX   13.f
 static int gLTabDir = 1;
 static float gLSbV = 0.f, gLSbF = 1.f;   /* scrollbar position / visible fraction for this frame */
 
@@ -518,7 +591,7 @@ static void LeftPanel(void) {
     CLAY(CLAY_ID("Library"), {.layout = {COLM, .sizing = {CLAY_SIZING_FIXED(gLeftW), GROW}, .padding = {13, 13, 12, 12}, .childGap = 12}, PANEL}) {
         CLAY(CLAY_ID("LibHead"), {.layout = {.sizing = {GROW, FIT}, .padding = {4, 0, 0, 0}, .childGap = 10, .childAlignment = AL_Y}}) {
             Icon(I_LIBRARY, 22, C_DIM);
-            Tx("Library", 21.f, C_TEXT, 1);
+            LeftPanelTx("Library", 21.f, C_TEXT, 1);
             HSPACE
             Clay_ElementId imp = CLAY_ID("Import");
             Bs b = Interact(imp);
@@ -527,7 +600,7 @@ static void LeftPanel(void) {
                        .backgroundColor = BtnBg(RGB(28, 29, 34), RGB(40, 42, 48), b), .cornerRadius = CLAY_CORNER_RADIUS(9),
                        .border = {.color = Mix(RGB(38, 40, 46), RGB(66, 68, 76), b.hover), .width = CLAY_BORDER_OUTSIDE(1)}}) {
                 Icon(I_PLUS, 14, C_DIM);
-                Tx("Import", 15.5f, C_TEXT, 0);
+                LeftPanelTx("Import", 15.5f, C_TEXT, 0);
             }
         }
         /* sliding-pill segmented control (shares K_PILL with the right panel, 2 tabs) */
@@ -535,7 +608,7 @@ static void LeftPanel(void) {
                                   .cornerRadius = CLAY_CORNER_RADIUS(13),
                                   .custom = {.customData = NC(K_PILL, C_CARD, C_CARD, C_CARD, pill, 0, 2)}}) {
             for (int i = 0; i < 2; i++) {
-                if (TabBtn(CLAY_IDI("LibTab", i), i == 0 ? "Media" : "Audio", gLeftTab == i, 16.5f, 10, true) && gLeftTab != i) {
+                if (TabBtn(CLAY_IDI("LibTab", i), i == 0 ? "Media" : "Audio", gLeftTab == i, 17.0f, 10, true) && gLeftTab != i) {
                     gLTabDir = i > gLeftTab ? 1 : -1; gLeftTab = i; gLTabT = gLTabE = 0.f; gAudT = gAudS = 0.f;
                 }
             }
