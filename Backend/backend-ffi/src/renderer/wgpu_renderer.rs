@@ -459,6 +459,11 @@ fn init_state() -> Result<RendererState, String> {
                     break;
                 }
                 while wake_rx.try_recv().is_ok() {}
+                // Never poll while idle. On the GL backend every poll takes the WGL
+                // context lock (wglMakeCurrent on this thread), which races the host's
+                // WGL/SwapBuffers calls and crashes AMD's driver. Only poll when a
+                // readback is actually outstanding.
+                if PENDING_READBACKS.load(Ordering::Acquire) == 0 { continue; }
                 // Poll while mapped readbacks are outstanding; bounded so a stuck frame cannot spin forever.
                 poll_device.poll(wgpu::Maintain::Poll);
                 for _ in 0..5000 {
