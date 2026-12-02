@@ -3457,7 +3457,7 @@ mod tests {
         let inactive = adjustment_mask_for_clip(&base, &[base.clone(), adjustment.clone()], 2.0);
         assert!(inactive.is_null());
 
-        let adjustment_masked_clip = adjustment_mask_for_clip(&adjustment, &[base, adjustment], 1.0);
+        let adjustment_masked_clip = adjustment_mask_for_clip(&adjustment, &[base, adjustment.clone()], 1.0);
         assert!(adjustment_masked_clip.is_null(), "an adjustment layer must not mask itself");
     }
 
