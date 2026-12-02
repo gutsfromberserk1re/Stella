@@ -626,6 +626,8 @@ static Vector2 gTimelineContextPos;
 static Rectangle gTimelineContextRect;
 #define TIMELINE_MAX_VIDEO_TRACKS 6
 #define TIMELINE_MAX_AUDIO_TRACKS 6
+/* Shared track id used by drawing code before timeline.h is included. */
+#define TIMELINE_SUBTITLE_TRACK (TIMELINE_MAX_VIDEO_TRACKS + TIMELINE_MAX_AUDIO_TRACKS)
 static int gTimelineVideoTracks = 1, gTimelineAudioTracks = 0;
 static int gTimelineVideoTrackIds[TIMELINE_MAX_VIDEO_TRACKS] = {0};
 static float gTimelineAudioTrackVis[TIMELINE_MAX_AUDIO_TRACKS] = {0};

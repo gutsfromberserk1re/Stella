@@ -5,7 +5,6 @@
 static float TimelinePps(void) { return TimelinePixelsPerSecond(); }
 #define TIMELINE_LANE_MIN 56.f
 #define TIMELINE_LANE_MAX 80.f
-#define TIMELINE_SUBTITLE_TRACK (TIMELINE_MAX_VIDEO_TRACKS + TIMELINE_MAX_AUDIO_TRACKS)
 static bool TimelineHasSubtitles(void) {
     for (int i = 0; i < gTimelineClipCount; i++) if (gTimelineClips[i].isSubtitle) return true;
     return false;
