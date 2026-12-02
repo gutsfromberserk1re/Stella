@@ -1307,7 +1307,7 @@ static void WheelItem(int i, const char *label) {
             char updates[256];
             snprintf(updates, sizeof(updates), "[{\"path\":\"props.colors.grading.%s.hue\",\"value\":%.4f},{\"path\":\"props.colors.grading.%s.amount\",\"value\":%.4f}]",
                      grade[i], hue, grade[i], amount * 100.f);
-            if (gWhDrag[i] || resetAnimating) PlutoTimelineSetPropertiesLiveJson(updates);
+            if (gWhDrag[i] || gWheelResetActive[i]) PlutoTimelineSetPropertiesLiveJson(updates);
             else PlutoTimelineSetPropertiesJson(updates);
             sent[i] = gWhT[i];
             gWhResetPending[i] = false;
