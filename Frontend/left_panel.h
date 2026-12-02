@@ -155,8 +155,8 @@ static void MediaView(void) {
     int columns = (int)floorf((mediaBox.width - 18.f + 9.f) / (desiredTileWidth + 9.f));
     if (columns < 1) columns = 1;
     if (columns > 3) columns = 3;
-    float tileWidth = fmaxf(72.f, fminf(desiredTileWidth,
-        (mediaBox.width - 18.f - 9.f * (columns - 1)) / columns));
+    /* Tiles stretch to share the full row, so no dead strip is left on the right. */
+    float tileWidth = fmaxf(60.f, (mediaBox.width - 18.f - 9.f * (columns - 1)) / columns);
     for (int j = gImportJobCount - 1; j >= 0; j--)
         if (gImportJobs[j].failed && GetTime() - gImportJobs[j].failedAt > 8.0) PlutoImportJobRemoveAt(j);
 
@@ -457,31 +457,32 @@ static void SwitchItem(int idx, const char *label) {
 static void DurRow(int gi, const char *label) {
     static float sent[2] = {0.f, 0.f};
     int slot = gi == 40 ? 0 : 1;
-    CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .padding = {3, 0, 0, 0}, .childGap = 4}}) {
-        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 10, .childAlignment = AL_Y}}) {
-            /* fixed-width label cell so both toggles line up in one straight column */
-            CLAY_AUTO_ID({.layout = {.sizing = {FIX(118), FIT}, .childAlignment = AL_Y}}) {
+    CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .padding = {3, 0, 0, 0}, .childGap = 14, .childAlignment = AL_Y}}) {
+        /* left column: label + value on one line, slider underneath */
+        CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 4}}) {
+            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 10, .childAlignment = AL_Y}}) {
                 LeftPanelTx(label, 13.5f, C_DIM, 0);
+                HSPACE
+                float durationValue = 1.f + roundf(gSl[gi] * 9.f);
+                if (LeftPanelValBoxEditable(CLAY_IDI("DurationValue", gi), &durationValue, "s", 58, 25, 13.5f, 11.f, 7, 1.f, 10.f, 0)) {
+                    gSl[gi] = gSlT[gi] = (durationValue - 1.f) / 9.f;
+                    PlutoTimelineSetProperty(slot == 0 ? "props.audio.fadeInDuration" : "props.audio.fadeOutDuration", durationValue);
+                    sent[slot] = gSlT[gi];
+                }
             }
-            SwitchItem(slot, NULL);   /* fade toggle lives next to its own duration label, no text */
-            HSPACE
-            float durationValue = 1.f + roundf(gSl[gi] * 9.f);
-            if (LeftPanelValBoxEditable(CLAY_IDI("DurationValue", gi), &durationValue, "s", 58, 25, 13.5f, 11.f, 7, 1.f, 10.f, 0)) {
-                gSl[gi] = gSlT[gi] = (durationValue - 1.f) / 9.f;
-                PlutoTimelineSetProperty(slot == 0 ? "props.audio.fadeInDuration" : "props.audio.fadeOutDuration", durationValue);
+            Clay_ElementId sid = CLAY_IDI("Dur", gi);
+            Bs bs = Interact(sid);
+            SliderLogic(sid, gi, 9.f);
+            if (!gSlDrag[gi] && fabsf(gSlT[gi] - sent[slot]) > .002f) {
+                PlutoTimelineSetProperty(slot == 0 ? "props.audio.fadeInDuration" : "props.audio.fadeOutDuration", 1.0 + gSlT[gi] * 9.0);
                 sent[slot] = gSlT[gi];
             }
+            CLAY(sid, {.layout = {.sizing = {GROW, FIX(20)}},
+                       .custom = {.customData = NC(K_SLIDER, RGB(40, 42, 48), RGB(150, 152, 160), C_CARD, gSl[gi],
+                                                   (bs.hover + (gSlDrag[gi] ? 1.f : 0.f)) * 1.5f, 0)}}) {}
         }
-        Clay_ElementId sid = CLAY_IDI("Dur", gi);
-        Bs bs = Interact(sid);
-        SliderLogic(sid, gi, 9.f);
-        if (!gSlDrag[gi] && fabsf(gSlT[gi] - sent[slot]) > .002f) {
-            PlutoTimelineSetProperty(slot == 0 ? "props.audio.fadeInDuration" : "props.audio.fadeOutDuration", 1.0 + gSlT[gi] * 9.0);
-            sent[slot] = gSlT[gi];
-        }
-        CLAY(sid, {.layout = {.sizing = {GROW, FIX(20)}},
-                   .custom = {.customData = NC(K_SLIDER, RGB(40, 42, 48), RGB(150, 152, 160), C_CARD, gSl[gi],
-                                               (bs.hover + (gSlDrag[gi] ? 1.f : 0.f)) * 1.5f, 0)}}) {}
+        /* right column: the toggle */
+        SwitchItem(slot, NULL);
     }
 }
 
@@ -514,15 +515,15 @@ static void AudioView(void) {
                tucked at the sides between them (no dead corners). Keep the original control IDs and
                value handlers so automation and audio parameters are unchanged. */
             CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIT}, .padding = {4, 4, 2, 0},
-                                     .childAlignment = {.y = CLAY_ALIGN_Y_CENTER}}}) {
-                KnobGroup(1, "Pan");
-                HSPACE
+                                     .childGap = 14, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
+                /* Pan and Bass sit pulled in against the centre column, level with the gap
+                   between Volume and Treble. */
+                CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .padding = {0, 0, 48, 0}}}) { KnobGroup(1, "Pan"); }
                 CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 2, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
                     KnobGroup(0, "Volume");
                     KnobGroup(3, "Treble");
                 }
-                HSPACE
-                KnobGroup(2, "Bass");
+                CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .padding = {0, 0, 48, 0}}}) { KnobGroup(2, "Bass"); }
             }
             CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .padding = {4, 4, 10, 2}, .childGap = 12}}) {
                 DurRow(40, "Fade In Duration");

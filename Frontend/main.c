@@ -859,65 +859,61 @@ static void TopBar(void) {
 static void DrawRecoveryPrompt(void) {
     if (!gStellaRecoveryPromptOpen) return;
 
+    /* Styled like the rest of Stella: same panel gradient + border as Library/Inspector,
+       a bare header icon with a semibold title, and Import-style buttons. */
     const float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight();
-    float scale = fminf(1.f, fminf((sw - 36.f) / 520.f, (sh - 36.f) / 286.f));
+    float scale = fminf(1.f, fminf((sw - 36.f) / 480.f, (sh - 36.f) / 230.f));
     scale = fmaxf(.72f, scale);
-    const float width = fminf(520.f * scale, sw - 24.f);
-    const float height = fminf(286.f * scale, sh - 24.f);
-    Rectangle card = {(sw - width) * .5f, (sh - height) * .5f, width, height};
-    const float pad = 24.f * scale;
+    const float width = fminf(480.f * scale, sw - 24.f);
+    const float height = fminf(230.f * scale, sh - 24.f);
+    Rectangle card = {roundf((sw - width) * .5f), roundf((sh - height) * .5f), width, height};
+    const float pad = 22.f * scale;
     Vector2 mouse = (GetMousePosition)();
 
-    FillRR((Rectangle){0, 0, sw, sh}, 0.f, (Color){5, 6, 8, 184});
-    FillRR((Rectangle){card.x + 2.f * scale, card.y + 6.f * scale, card.width, card.height},
-           18.f * scale, (Color){0, 0, 0, 105});
-    FillRR(card, 18.f * scale, RC(C_PANEL));
-    StrokeRR(card, 18.f * scale, 1.f * scale, RC(C_PBORDER));
-    FillRR((Rectangle){card.x + 1.f * scale, card.y + 1.f * scale, card.width - 2.f * scale, 3.f * scale},
-           1.5f * scale, RC(C_ACCENT));
+    FillRR((Rectangle){0, 0, sw, sh}, 0.f, (Color){0, 0, 0, 150});
+    FillRR((Rectangle){card.x - 4.f * scale, card.y + 5.f * scale, card.width + 8.f * scale, card.height}, 18.f * scale,
+           (Color){0, 0, 0, 90});
+    GradRR(card, 16.f * scale, (Color){28, 29, 32, 255}, (Color){21, 22, 24, 255});
+    StrokeRR(card, 16.f * scale, 1.f, (Color){40, 41, 45, 255});
 
-    Rectangle iconTile = {card.x + pad, card.y + 23.f * scale, 42.f * scale, 42.f * scale};
-    FillRR(iconTile, 12.f * scale, RC(C_CARD));
-    StrokeRR(iconTile, 12.f * scale, 1.f * scale, RC(C_CARDB));
-    DrawIcon(I_UNDO, (Rectangle){iconTile.x + 10.f * scale, iconTile.y + 10.f * scale,
-                                22.f * scale, 22.f * scale}, RC(C_TEXT), 1.f);
-
-    TxtAt(0, "Restore previous session?", iconTile.x + 54.f * scale,
-          card.y + 26.f * scale, 19.f * scale, RC(C_TEXT));
+    /* header: icon + title, same treatment as "Library" / "Audio" */
+    DrawIcon(I_UNDO, (Rectangle){card.x + pad, card.y + pad + 1.f * scale, 22.f * scale, 22.f * scale}, RC(C_DIM), 1.f);
+    TxtAt(1, "Restore previous session?", card.x + pad + 34.f * scale, card.y + pad - 1.f * scale,
+          21.f * scale, RC(C_TEXT));
     TxtAt(0, "Stella found an autosaved project from your previous session.",
-          card.x + pad, card.y + 91.f * scale, 13.f * scale, RC(C_DIM));
+          card.x + pad, card.y + pad + 50.f * scale, 14.f * scale, RC(C_DIM));
     TxtAt(0, "Media files must still be available at their original locations.",
-          card.x + pad, card.y + 114.f * scale, 12.f * scale, RC(C_MUTED));
+          card.x + pad, card.y + pad + 74.f * scale, 13.f * scale, RC(C_MUTED));
 
     if (gStellaRecoveryPromptStatus[0]) {
         char statusLine[192];
         PlutoWhisperFitLabel(statusLine, sizeof(statusLine), gStellaRecoveryPromptStatus,
-                             card.width - 2.f * pad, 11.f * scale);
-        TxtAt(0, statusLine, card.x + pad, card.y + 148.f * scale,
-              11.f * scale, (Color){224, 157, 137, 255});
+                             card.width - 2.f * pad, 12.f * scale);
+        TxtAt(0, statusLine, card.x + pad, card.y + pad + 100.f * scale,
+              12.f * scale, (Color){224, 157, 137, 255});
     }
 
-    const float buttonY = card.y + height - pad - 43.f * scale;
-    Rectangle discard = {card.x + width - pad - 270.f * scale, buttonY,
-                         120.f * scale, 42.f * scale};
-    Rectangle restore = {card.x + width - pad - 138.f * scale, buttonY,
-                         138.f * scale, 42.f * scale};
+    const float btnH = 38.f * scale;
+    const float buttonY = card.y + height - pad - btnH;
+    Rectangle restore = {card.x + width - pad - 150.f * scale, buttonY, 150.f * scale, btnH};
+    Rectangle discard = {restore.x - 10.f * scale - 108.f * scale, buttonY, 108.f * scale, btnH};
     bool discardHover = CheckCollisionPointRec(mouse, discard);
     bool restoreHover = CheckCollisionPointRec(mouse, restore);
+    if (discardHover || restoreHover) gHand = true;
 
-    FillRR(discard, 11.f * scale, discardHover ? RC(C_SEL) : RC(C_CARD));
-    StrokeRR(discard, 11.f * scale, 1.f * scale, RC(C_CARDB));
-    FillRR(restore, 11.f * scale, restoreHover ? (Color){78, 132, 244, 255} : RC(C_ACCENT));
-    StrokeRR(restore, 11.f * scale, 1.f * scale, (Color){89, 139, 249, 255});
+    /* Discard = the Import button look; Restore = the accent action */
+    FillRR(discard, 9.f * scale, discardHover ? (Color){40, 42, 48, 255} : (Color){28, 29, 34, 255});
+    StrokeRR(discard, 9.f * scale, 1.f, discardHover ? (Color){66, 68, 76, 255} : (Color){38, 40, 46, 255});
+    FillRR(restore, 9.f * scale, restoreHover ? (Color){80, 135, 255, 255} : RC(C_ACCENT));
 
     const char *discardText = "Discard";
     const char *restoreText = "Restore session";
-    float discardWidth = TxtW(0, discardText, 13.f * scale);
-    float restoreWidth = TxtW(0, restoreText, 13.f * scale);
-    TxtAt(0, discardText, discard.x + (discard.width - discardWidth) * .5f,
-          discard.y + 13.f * scale, 13.f * scale, RC(C_DIM));
-    TxtAt(0, restoreText, restore.x + (restore.width - restoreWidth) * .5f,
-          restore.y + 13.f * scale, 13.f * scale, WHITE);
+    float fs = 15.f * scale;
+    float discardWidth = TxtW(0, discardText, fs);
+    float restoreWidth = TxtW(0, restoreText, fs);
+    float textY = buttonY + (btnH - fs) * .5f - 2.f * scale;
+    TxtAt(0, discardText, discard.x + (discard.width - discardWidth) * .5f, textY, fs, RC(C_TEXT));
+    TxtAt(0, restoreText, restore.x + (restore.width - restoreWidth) * .5f, textY, fs, WHITE);
 
     if ((IsMouseButtonPressed)(MOUSE_BUTTON_LEFT)) {
         if (restoreHover) (void)PlutoAutosaveResolveRecovery(true);
@@ -1035,41 +1031,22 @@ static LRESULT CALLBACK PlutoWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 #endif
 
 #ifdef _WIN32
-/* Zero-copy crash guard. Some GPU drivers crash when two GL contexts share textures under
-   continuous playback. On start we drop a marker next to the exe; a clean exit deletes it.
-   If the marker survives to the next launch, the last run died, so zero-copy is turned off
-   for good on this machine (flag file) and the readback path is used. A bad driver can
-   therefore crash Stella at most once. Delete zero_copy_disabled.flag to retry, or set
-   STELLA_FORCE_ZERO_COPY=1 to ignore the guard. */
-static char gZcMarkerPath[MAX_PATH];
-static bool gZcMarkerOwned;
+/* The old zero-copy crash guard is gone. It dropped zero_copy_active.marker at start and, if
+   the app was ever closed without a clean exit (stopped from an IDE, killed, crashed), wrote
+   zero_copy_disabled.flag and switched zero-copy off on the next launch. Now we create nothing,
+   read nothing, and only clean up leftover files from older builds. Set
+   STELLA_DISABLE_WGPU_GL_INTEROP=1 yourself if you ever want the readback path. */
 static void ZeroCopyGuardBegin(void) {
-    char dir[MAX_PATH], flag[MAX_PATH];
+    char dir[MAX_PATH], path[MAX_PATH];
     DWORD n = GetModuleFileNameA(NULL, dir, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return;
     char *slash = strrchr(dir, '\\');
     if (!slash) return;
     slash[1] = 0;
-    snprintf(gZcMarkerPath, sizeof(gZcMarkerPath), "%szero_copy_active.marker", dir);
-    snprintf(flag, sizeof(flag), "%szero_copy_disabled.flag", dir);
-    if (getenv("STELLA_FORCE_ZERO_COPY")) { DeleteFileA(gZcMarkerPath); DeleteFileA(flag); }
-    if (getenv("STELLA_DISABLE_WGPU_GL_INTEROP")) return;
-    bool crashed = GetFileAttributesA(gZcMarkerPath) != INVALID_FILE_ATTRIBUTES;
-    bool disabled = GetFileAttributesA(flag) != INVALID_FILE_ATTRIBUTES;
-    if (crashed && !disabled) {
-        HANDLE f = CreateFileA(flag, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (f != INVALID_HANDLE_VALUE) {
-            const char *msg = "Stella crashed while zero-copy preview was active, so it was turned off.\r\nDelete this file to try zero-copy again.\r\n";
-            DWORD w; WriteFile(f, msg, (DWORD)strlen(msg), &w, NULL); CloseHandle(f);
-        }
-        disabled = true;
-    }
-    DeleteFileA(gZcMarkerPath);
-    if (disabled) { _putenv("STELLA_DISABLE_WGPU_GL_INTEROP=1"); return; }
-    HANDLE m = CreateFileA(gZcMarkerPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (m != INVALID_HANDLE_VALUE) { CloseHandle(m); gZcMarkerOwned = true; }
+    snprintf(path, sizeof(path), "%szero_copy_disabled.flag", dir);  DeleteFileA(path);
+    snprintf(path, sizeof(path), "%szero_copy_active.marker", dir);  DeleteFileA(path);
 }
-static void ZeroCopyGuardEnd(void) { if (gZcMarkerOwned) DeleteFileA(gZcMarkerPath); }
+static void ZeroCopyGuardEnd(void) {}
 #else
 static void ZeroCopyGuardBegin(void) {}
 static void ZeroCopyGuardEnd(void) {}
