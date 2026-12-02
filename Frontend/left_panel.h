@@ -583,6 +583,20 @@ static void LeftScrollUpdate(void) {
 }
 
 static void LeftPanel(void) {
+    /* Changing the selected clip must reveal the top of its audio controls.
+       Otherwise a prior scroll offset can hide Volume and the Audio header. */
+    static char lastAudioSelectionId[64] = {0};
+    static bool audioSelectionInitialized;
+    if (gLeftTab == 1) {
+        char selectedId[64] = {0};
+        if (gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount)
+            snprintf(selectedId, sizeof(selectedId), "%s", gTimelineClips[gTimelineSelected].id);
+        if (!audioSelectionInitialized || strcmp(lastAudioSelectionId, selectedId) != 0) {
+            snprintf(lastAudioSelectionId, sizeof(lastAudioSelectionId), "%s", selectedId);
+            audioSelectionInitialized = true;
+            gAudT = gAudS = 0.f;
+        }
+    }
     /* Keep the panel geometry fixed while switching media/audio content. */
     gLFadeA = 0.f;
     LeftScrollUpdate();

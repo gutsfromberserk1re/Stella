@@ -3,7 +3,7 @@ use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc, Arc, Mutex, OnceLock,
+    mpsc, Arc, Mutex, MutexGuard, OnceLock,
 };
 use std::thread;
 use std::time::Duration;
@@ -31,6 +31,7 @@ fn wgl_debug_log(message: &str) {
 static PENDING_READBACKS: AtomicUsize = AtomicUsize::new(0);
 
 static SHARED_GL_FALLBACK_REPORTED: AtomicBool = AtomicBool::new(false);
+static RENDERER_POISON_RECOVERY_REPORTED: AtomicBool = AtomicBool::new(false);
 
 pub fn report_shared_gl_fallback(message: &str) {
     if !SHARED_GL_FALLBACK_REPORTED.swap(true, Ordering::AcqRel) {
@@ -250,6 +251,27 @@ static GPU: OnceLock<Result<Mutex<RendererState>, String>> = OnceLock::new();
 
 fn state() -> Result<&'static Mutex<RendererState>, String> {
     GPU.get_or_init(|| init_state().map(Mutex::new)).as_ref().map_err(|e| e.clone())
+}
+
+/// Recover a renderer mutex poisoned by a panic in the optional WGL shared-
+/// texture path. The renderer state remains Rust-valid; the shared interop
+/// slot bookkeeping may not be trustworthy, so permanently switch this run
+/// to the same WGPU compositor's asynchronous CPU-readback presentation path.
+/// This is not an FFmpeg fallback and does not change rendered pixels.
+fn lock_renderer_state() -> Result<MutexGuard<'static, RendererState>, String> {
+    let mutex = state()?;
+    match mutex.lock() {
+        Ok(guard) => Ok(guard),
+        Err(poisoned) => {
+            SHARED_GL_DISABLED.store(true, Ordering::Release);
+            if !RENDERER_POISON_RECOVERY_REPORTED.swap(true, Ordering::AcqRel) {
+                wgl_debug_log("Stella WGPU renderer mutex was poisoned after a preview panic; recovered state and disabled WGL shared-texture interop. Continuing with WGPU CPU readback.\n");
+            }
+            let guard = poisoned.into_inner();
+            mutex.clear_poison();
+            Ok(guard)
+        }
+    }
 }
 
 fn init_state() -> Result<RendererState, String> {
@@ -616,7 +638,7 @@ impl GpuPreviewRenderer {
                 return Err(format!("Decoded layer is {} bytes; expected {expected}", layer.pixels.len()));
             }
         }
-        let mut guard = state()?.lock().map_err(|_| "wgpu renderer lock failed")?;
+        let mut guard = lock_renderer_state()?;
         // Reborrow once so disjoint fields can be borrowed independently.
         let r = &mut *guard;
 
@@ -877,7 +899,7 @@ impl GpuPreviewRenderer {
             }
         }
 
-        let mut guard = state()?.lock().map_err(|_| "wgpu renderer lock failed")?;
+        let mut guard = lock_renderer_state()?;
         let r = &mut *guard;
         let shared_context = r.shared_gl_context.as_ref().cloned()
             .ok_or_else(|| "WGPU/OpenGL shared context is not initialized".to_owned())?;
@@ -1108,7 +1130,7 @@ impl GpuPreviewRenderer {
     /// Discard a shared frame that the UI never sampled. The producer fence
     /// is owned and deleted by WGPU before its slot becomes reusable.
     pub fn discard_shared_gl_frame(frame: SharedGlPreviewFrame) -> Result<bool, String> {
-        let mut guard = state()?.lock().map_err(|_| "wgpu renderer lock failed")?;
+        let mut guard = lock_renderer_state()?;
         let Some(slot_index) = guard.shared_gl_targets.iter().position(|slot|
             slot.in_use && slot.token == frame.slot_token) else {
             return Ok(false);
@@ -1139,7 +1161,7 @@ impl GpuPreviewRenderer {
     /// and avoiding a CPU readback or texture upload.
     #[cfg(windows)]
     pub fn finish_shared_gl_frame(token: u64) -> Result<bool, String> {
-        let mut guard = state()?.lock().map_err(|_| "wgpu renderer lock failed")?;
+        let mut guard = lock_renderer_state()?;
         let Some(slot_index) = guard.shared_gl_targets.iter().position(|slot|
             slot.in_use && slot.token == token) else {
             return Ok(false);
@@ -1165,7 +1187,7 @@ impl GpuPreviewRenderer {
     #[cfg(windows)]
     pub fn try_release_shared_gl_frame_with_fence(token: u64, ui_fence: usize) -> Result<bool, String> {
         if ui_fence == 0 { return Ok(false); }
-        let mut guard = state()?.lock().map_err(|_| "wgpu renderer lock failed")?;
+        let mut guard = lock_renderer_state()?;
         let Some(slot_index) = guard.shared_gl_targets.iter().position(|slot|
             slot.in_use && slot.token == token) else {
             return Ok(false);
@@ -1195,7 +1217,7 @@ impl GpuPreviewRenderer {
     /// Release a displayed texture after the host has called glFinish following
     /// its final draw. The producer fence is deleted in its owning context.
     pub fn release_shared_gl_frame(token: u64) -> Result<bool, String> {
-        let mut guard = state()?.lock().map_err(|_| "wgpu renderer lock failed")?;
+        let mut guard = lock_renderer_state()?;
         let Some(slot_index) = guard.shared_gl_targets.iter().position(|slot|
             slot.in_use && slot.token == token) else {
             return Ok(false);
@@ -1228,6 +1250,9 @@ impl GpuPreviewRenderer {
         if SHARED_GL_DISABLED.load(Ordering::Acquire) {
             return false;
         }
-        state().ok().and_then(|mutex| mutex.lock().ok().map(|state| state.shared_gl_context.is_some())).unwrap_or(false)
+        let Ok(guard) = lock_renderer_state() else { return false; };
+        // lock_renderer_state() can discover a poisoned mutex and disable the
+        // shared path as part of recovery, so re-check the flag after locking.
+        !SHARED_GL_DISABLED.load(Ordering::Acquire) && guard.shared_gl_context.is_some()
     }
 }

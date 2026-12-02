@@ -716,6 +716,29 @@ static Rectangle gScis[16];
 static int gScisN;
 static void ApplyScissor(void);
 
+/* Temporarily intersect a custom preview with its own bounds while preserving
+   any enclosing Clay panel/scroll clip. Used by animated transition thumbnails. */
+static bool PushDrawScissor(Rectangle clip) {
+    if (gScisN >= (int)(sizeof(gScis) / sizeof(gScis[0]))) return false;
+    float x0 = floorf(clip.x), y0 = floorf(clip.y);
+    float x1 = ceilf(clip.x + clip.width), y1 = ceilf(clip.y + clip.height);
+    if (gScisN > 0) {
+        Rectangle parent = gScis[gScisN - 1];
+        x0 = fmaxf(x0, parent.x);
+        y0 = fmaxf(y0, parent.y);
+        x1 = fminf(x1, parent.x + parent.width);
+        y1 = fminf(y1, parent.y + parent.height);
+    }
+    gScis[gScisN++] = (Rectangle){x0, y0, fmaxf(0.f, x1 - x0), fmaxf(0.f, y1 - y0)};
+    ApplyScissor();
+    return true;
+}
+static void PopDrawScissor(void) {
+    if (gScisN > 0) gScisN--;
+    EndScissorMode();
+    ApplyScissor();
+}
+
 static void DrawToolbarIconArtwork(int icon, Rectangle bounds, Color tint) {
     if (!DrawAssetIcon(icon, bounds, tint)) DrawIcon(icon, bounds, tint, 1.f);
 }
@@ -932,17 +955,22 @@ static void DrawCustom(Cust *cu, Rectangle r) {
     } break;
 
     case K_TRANSITION: {
-        /* A compact two-shot preview: the pale source frame is revealed into
-           a dark destination. The inspector animates this only while hovered. */
+        /* Transition thumbnails are square. Clip every animated primitive to
+           the rounded preview viewport so Iris/Spin/Slide never escape a tile. */
         const float inset = 1.5f;
-        Rectangle frame = {r.x + inset, r.y + inset, fmaxf(2.f, r.width - inset * 2.f), fmaxf(2.f, r.height - inset * 2.f)};
+        Rectangle frame = {r.x + inset, r.y + inset,
+                           fmaxf(2.f, r.width - inset * 2.f),
+                           fmaxf(2.f, r.height - inset * 2.f)};
         FillRR(frame, 6.f, (Color){236, 237, 241, 255});
+        bool clipped = PushDrawScissor(frame);
         float t = fmaxf(0.f, fminf(1.f, cu->v));
         int kind = cu->i;
         if (kind == 0) {
-            DrawRectangleRec((Rectangle){frame.x + frame.width * .5f, frame.y, frame.width * .5f, frame.height}, (Color){20, 21, 25, 255});
+            DrawRectangleRec((Rectangle){frame.x + frame.width * .5f, frame.y,
+                                          frame.width * .5f, frame.height}, (Color){20, 21, 25, 255});
         } else if (kind == 1) {
-            DrawRectangleRec(frame, (Color){(unsigned char)(236 - 216 * t), (unsigned char)(237 - 216 * t), (unsigned char)(241 - 216 * t), 255});
+            unsigned char shade = U8(236.f - 216.f * t);
+            DrawRectangleRec(frame, (Color){shade, U8(237.f - 216.f * t), U8(241.f - 216.f * t), 255});
         } else if (kind == 2) {
             float blackAlpha = 255.f * (t < .5f ? t * 2.f : 1.f - (t - .5f) * 2.f);
             DrawRectangleRec(frame, (Color){0, 0, 0, U8(blackAlpha)});
@@ -955,8 +983,11 @@ static void DrawCustom(Cust *cu, Rectangle r) {
                 DrawRectangleRec((Rectangle){frame.x, frame.y, reveal, frame.height}, (Color){20, 21, 25, 255});
             }
         } else if (kind == 4) {
+            /* The radius reaches just past the square's farthest corner; the
+               scissor creates a clean iris reveal without any out-of-tile paint. */
+            float radius = sqrtf(frame.width * frame.width + frame.height * frame.height) * .52f * t;
             DrawCircleV((Vector2){frame.x + frame.width * .5f, frame.y + frame.height * .5f},
-                        fmaxf(0.f, fmaxf(frame.width, frame.height) * .72f * t), (Color){20, 21, 25, 255});
+                        radius, (Color){20, 21, 25, 255});
         } else if (kind == 6) {
             float scale = .1f + .9f * t;
             Rectangle zoom = {frame.x + frame.width * (1.f - scale) * .5f,
@@ -968,18 +999,17 @@ static void DrawCustom(Cust *cu, Rectangle r) {
             DrawRectanglePro((Rectangle){frame.x + frame.width * .5f, frame.y + frame.height * .5f, side, side},
                              (Vector2){side * .5f, side * .5f}, t * 360.f, (Color){20, 21, 25, 255});
         } else if (kind == 8) {
-            float blurBands = 1.f + t * 5.f;
             for (int i = 0; i < 6; i++) {
                 float alpha = 35.f + 25.f * sinf((float)i + t * 6.f);
                 DrawRectangleRec((Rectangle){frame.x + frame.width * (float)i / 6.f, frame.y,
                                              frame.width / 6.f + 1.f, frame.height},
                                  (Color){20, 21, 25, U8(alpha)});
             }
-            (void)blurBands;
         } else if (kind == 9) {
-            const int cols = 8, rows = 4;
+            const int cols = 8, rows = 8;
             for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
-                float revealAt = ((float)((x + y) % 2) * .45f) + ((float)(x + y) / (float)(cols + rows)) * .45f;
+                float revealAt = ((float)((x + y) % 2) * .45f) +
+                                 ((float)(x + y) / (float)(cols + rows)) * .45f;
                 if (t > revealAt)
                     DrawRectangleRec((Rectangle){frame.x + frame.width * (float)x / cols,
                                                  frame.y + frame.height * (float)y / rows,
@@ -987,6 +1017,8 @@ static void DrawCustom(Cust *cu, Rectangle r) {
                                      (Color){20, 21, 25, 255});
             }
         }
+        if (clipped) PopDrawScissor();
+        DrawClipCornerMask(frame, 6.f, RC(cu->a));
         StrokeRR(frame, 6.f, 1.f, (Color){255, 255, 255, 42});
     } break;
 

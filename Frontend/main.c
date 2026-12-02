@@ -826,8 +826,19 @@ static void TopBar(void) {
         }
         if (gBackendMessage[0]) {
             GAPX(10)
-            CLAY(CLAY_ID("BackendStatus"), {.layout = {.sizing = {FIX(300), FIT}}}) {
-                Tx(gBackendMessage, 12, C_MUTED, 0);
+            char status[sizeof(gBackendMessage)];
+            snprintf(status, sizeof(status), "%s", gBackendMessage);
+            bool statusTruncated = false;
+            while (strlen(status) > 3 && TxtW(0, status, 12.f) > 264.f) {
+                size_t n = strlen(status) - 1;
+                while (n > 0 && ((unsigned char)status[n] & 0xC0) == 0x80) n--;
+                status[n] = 0;
+                statusTruncated = true;
+            }
+            if (statusTruncated) strcat(status, "...");
+            CLAY(CLAY_ID("BackendStatus"), {.layout = {.sizing = {FIX(300), FIT}},
+                                             .clip = {.horizontal = true}}) {
+                Tx(status, 12, C_MUTED, 0);
             }
         }
         HSPACE

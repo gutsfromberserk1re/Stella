@@ -638,7 +638,12 @@ fn preview_worker(
         let total_started = Instant::now();
         let rendered = match catch_unwind(AssertUnwindSafe(|| engine.render(&request, id))) {
             Ok(rendered) => rendered,
-            Err(_) => Err("Preview worker recovered from an internal panic".to_owned()),
+            Err(payload) => {
+                let detail = payload.downcast_ref::<&str>().map(|s| (*s).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "non-string panic payload".to_owned());
+                Err(format!("Preview worker recovered from an internal panic: {detail}"))
+            }
         };
         let transfer_ms = PREVIEW_TRANSFER_US.with(Cell::get) as f64 / 1000.0;
         let convert_ms = PREVIEW_CONVERT_US.with(Cell::get) as f64 / 1000.0;
@@ -2442,20 +2447,37 @@ impl PreviewEngine {
         // GL textures shared with Raylib. A ready fence crosses the context
         // boundary; there is no mapped staging buffer or CPU pixel transfer.
         if GpuPreviewRenderer::shared_gl_available() {
-            match GpuPreviewRenderer::composite_shared_gl(&layers, width, height) {
-                Ok(frame) => {
+            // WGPU/HAL or a vendor GL driver can panic on a lost shared context.
+            // Catch that at the interop boundary so one panic cannot terminate
+            // this preview job. The renderer mutex will be recovered by the
+            // CPU-readback compositor on the next call, and shared GL stays off
+            // for the remainder of this process.
+            let shared_attempt = catch_unwind(AssertUnwindSafe(|| {
+                GpuPreviewRenderer::composite_shared_gl(&layers, width, height)
+            }));
+            match shared_attempt {
+                Ok(Ok(frame)) => {
                     PREVIEW_COMPOSITE_US.with(|value| value.set(composite_started.elapsed().as_micros() as u64));
                     return Ok(Some(PreviewRenderResult::SharedGl {
                         width, height, at: frame_at, decode_ms: *decode_ms,
                         ring_depth: *ring_depth, frame,
                     }));
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     // If shared presentation cannot provide a safe slot, use the
                     // asynchronous readback path for this frame. Emit the exact
                     // first failure through the Windows debugger for diagnosis.
                     renderer::report_shared_gl_fallback(&format!(
                         "Stella shared GL preview fell back to CPU readback: {error}\n"
+                    ));
+                }
+                Err(payload) => {
+                    GpuPreviewRenderer::disable_shared_gl();
+                    let detail = payload.downcast_ref::<&str>().map(|s| (*s).to_owned())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "non-string panic payload".to_owned());
+                    renderer::report_shared_gl_fallback(&format!(
+                        "Stella shared GL preview panicked; disabling interop and retrying through WGPU CPU readback: {detail}\n"
                     ));
                 }
             }

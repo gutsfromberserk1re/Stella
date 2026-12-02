@@ -1964,6 +1964,11 @@ static void FilterIntensityControl(void) {
 static void EffectsView(void) {
     int from = gTimelineSelected;
     int next = TransitionNextClip(from);
+    /* The two-column transition picker uses genuinely square tiles. Its size
+       follows the inspector width so resizing never stretches previews. */
+    float transitionTileSize = fmaxf(112.f, (gRightW - 59.f) * .5f);
+    float transitionPreviewSize = fmaxf(72.f, transitionTileSize - 38.f);
+    float transitionBodyEstimate = transitionTileSize * 5.f + 240.f;
 
     /* Let the Effects page share the exact content width supplied by InspContent.
        A second, manually calculated width used to add the inspector padding twice
@@ -1974,7 +1979,7 @@ static void EffectsView(void) {
         measuredFrom = from;
         measuredNext = next;
         gTransitionBodyMeasured = false;
-        gEffectSectionHeight[0] = next < 0 ? 96.f : 355.f;
+        gEffectSectionHeight[0] = next < 0 ? 96.f : transitionBodyEstimate;
     }
     CLAY(CLAY_ID("EffectsRoot"), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 10}}) {
         /* Transitions: a measured-height wrapper animates the content just
@@ -1987,7 +1992,7 @@ static void EffectsView(void) {
             gEffectSectionHeight[0] = transMeasured;
             gTransitionBodyMeasured = true;
         } else if (!gTransitionBodyMeasured) {
-            gEffectSectionHeight[0] = next < 0 ? 96.f : 355.f;
+            gEffectSectionHeight[0] = next < 0 ? 96.f : transitionBodyEstimate;
         }
         float transWrapHeight = roundf(transOpen * (gEffectSectionHeight[0] + 10.f));
         bool transitionModified = strcmp(gTransitionType, "none") != 0;
@@ -2016,7 +2021,7 @@ static void EffectsView(void) {
                         const char *keys[10] = {"none", "crossfade", "dip", "wipe", "iris", "slide", "zoom", "spin", "blur", "checker"};
                         for (int row = 0; row < 5; row++) {
                             CLAY(CLAY_IDI("TransitionChoiceRow", row),
-                                 {.layout = {.sizing = {GROW, FIX(76)}, .childGap = 7}}) {
+                                 {.layout = {.sizing = {GROW, FIX(transitionTileSize)}, .childGap = 7}}) {
                                 for (int col = 0; col < 2; col++) {
                                     int i = row * 2 + col;
                                     if (i >= 10) continue;
@@ -2026,12 +2031,13 @@ static void EffectsView(void) {
                                     float selT = Anim(cid.id + 3u, selected ? 1.f : 0.f, 30.f);
                                     float previewTime = cb.hover > 0.05f ? fmodf((float)GetTime() * 0.8f, 1.f) : 0.34f;
                                     if (cb.clicked) { strcpy(gTransitionType, keys[i]); CommitTransition(); }
-                                    CLAY(cid, {.layout = {COLM, .sizing = {GROW, GROW}, .padding = {6, 6, 5, 5}, .childGap = 5},
+                                    CLAY(cid, {.layout = {COLM, .sizing = {GROW, GROW}, .padding = {6, 6, 6, 6}, .childGap = 4,
+                                                            .childAlignment = {.x = CLAY_ALIGN_X_CENTER}},
                                                   .backgroundColor = Mix(BtnBg(C_RFIELD, RGB(46, 47, 54), cb), RGB(52, 54, 62), selT),
                                                   .cornerRadius = CLAY_CORNER_RADIUS(11),
                                                   .border = {.color = Mix(Mix(C_RCARDB, RGB(84, 87, 96), cb.hover * .5f), RGB(104, 108, 120), selT),
                                                              .width = CLAY_BORDER_OUTSIDE(1)}}) {
-                                        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(35)}},
+                                        CLAY_AUTO_ID({.layout = {.sizing = {FIX(transitionPreviewSize), FIX(transitionPreviewSize)}},
                                                       .custom = {.customData = NC(K_TRANSITION, C_RFIELD, RGB(245, 245, 248), RGB(20, 21, 25), previewTime, selT, i)}}) {}
                                         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(19)}, .childAlignment = AL_C}}) {
                                             RightPanelTxWrap(names[i], 12.5f, Mix(C_DIM, C_TEXT, selT), 0);

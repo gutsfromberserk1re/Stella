@@ -1583,6 +1583,11 @@ static void PlutoPollBackend(void) {
                             gPreviewDirty = true;
                         } else {
                             gPreviewDisplayedAt = (float)uploadedAt;
+                            /* Clear a stale preview failure once the WGPU readback
+                               path has recovered and a frame is visibly published. */
+                            if (strncmp(gBackendMessage, "WGPU preview failed", 19) == 0 ||
+                                strncmp(gBackendMessage, "Preview worker recovered from an internal panic", 47) == 0)
+                                gBackendMessage[0] = 0;
                             gPerfSharedGl = strstr(event, "\"sharedGl\":true") != NULL;
                             /* F3 end-to-end latency must follow the frame actually
                                displayed, not whichever worker happened to finish last. */
