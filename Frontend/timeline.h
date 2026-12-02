@@ -595,10 +595,8 @@ static void TimelineClipLane(int track, float height);
 
 static void TimelineTrackRow(int track, float height) {
     Clay_ElementId row = CLAY_IDI("TrackRow", track);
-    static const Color videoBands[3] = {{26, 27, 30, 255}, {25, 26, 29, 255}, {30, 30, 32, 255}};
-    static const Color audioBands[2] = {{23, 24, 27, 255}, {26, 27, 30, 255}};
-    Color bgRaylib = track == TIMELINE_SUBTITLE_TRACK ? (Color){32, 30, 35, 255} :
-        track < TIMELINE_MAX_VIDEO_TRACKS ? videoBands[track % 3] : audioBands[(track - TIMELINE_MAX_VIDEO_TRACKS) % 2];
+    /* One flat lane colour: no alternating shades. */
+    Color bgRaylib = (Color){25, 26, 29, 255};
     /* FIX: Clay's backgroundColor is a Clay_Color (floats), not a raylib Color (unsigned char). */
     Clay_Color bg = (Clay_Color){(float)bgRaylib.r, (float)bgRaylib.g, (float)bgRaylib.b, (float)bgRaylib.a};
     CLAY(row, {.layout = {.sizing = {GROW, FIX(height)}, .childAlignment = AL_Y}, .backgroundColor = bg,

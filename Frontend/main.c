@@ -806,7 +806,8 @@ static void TopBar(void) {
         }
         gAppLogoShineWasHovered = true;
     }
-    CLAY(CLAY_ID("TopBar"), {.layout = {.sizing = {GROW, FIX(48)}, .padding = {12, 12, 0, 0}, .childAlignment = AL_Y}}) {
+    CLAY(CLAY_ID("TopBar"), {.layout = {.sizing = {GROW, FIX(48)}, .padding = {20, 20, 0, 0}, .childAlignment = AL_Y},
+                             .backgroundColor = RGB(17, 18, 20)}) {
         CLAY(CLAY_ID("LeftCluster"), {.layout = {.sizing = {FIX(328), FIT}, .childAlignment = AL_Y}}) {
             CLAY(logoId, {.layout = {.sizing = {FIX(37.4f), FIX(37.4f)}},
                           .custom = {.customData = NC(K_APP_LOGO, C_TEXT, C_TEXT, C_CARD, gAppLogoShinePhase, 0, 0)}}) {}
@@ -934,18 +935,20 @@ static Clay_RenderCommandArray BuildUI(void) {
     UpdateSplits();
     UpdateInspScroll();
     Clay_BeginLayout();
-    CLAY(CLAY_ID("Root"), {.layout = {COLM, .sizing = {GROW, GROW}, .padding = {8, 8, 0, 12}}, .backgroundColor = C_BG}) {
+    CLAY(CLAY_ID("Root"), {.layout = {COLM, .sizing = {GROW, GROW}}, .backgroundColor = C_BG}) {
         TopBar();
-        CLAY_AUTO_ID({.layout = {.sizing = {GROW, CLAY_SIZING_FIXED(10)}}}) {}
-        CLAY(CLAY_ID("Main"), {.layout = {.sizing = {GROW, GROW}}}) {
-            LeftPanel();
-            Splitter(0);
-            CenterPanel();
-            Splitter(1);
-            RightPanel();
+        CLAY(CLAY_ID("Body"), {.layout = {COLM, .sizing = {GROW, GROW}, .padding = {8, 8, 0, 12}}}) {
+            CLAY_AUTO_ID({.layout = {.sizing = {GROW, CLAY_SIZING_FIXED(10)}}}) {}
+            CLAY(CLAY_ID("Main"), {.layout = {.sizing = {GROW, GROW}}}) {
+                LeftPanel();
+                Splitter(0);
+                CenterPanel();
+                Splitter(1);
+                RightPanel();
+            }
+            Splitter(2);
+            Timeline();
         }
-        Splitter(2);
-        Timeline();
     }
     return Clay_EndLayout();
 }
@@ -1441,7 +1444,7 @@ int main(void) {
         if (gWantQuit) break;
 
         BeginDrawing();
-        ClearBackground((Color){14, 15, 17, 255});
+        ClearBackground((Color){7, 7, 8, 255});
         RenderUI(cmds);
         DrawTextFontMenuOverlay();
         DrawPreviewQualityDropdown();

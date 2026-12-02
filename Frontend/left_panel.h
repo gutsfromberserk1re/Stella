@@ -450,7 +450,7 @@ static void SwitchItem(int idx, const char *label) {
     CLAY(id, {.layout = {.sizing = {FIT, FIT}, .childGap = 8, .childAlignment = AL_Y}}) {
         CLAY_AUTO_ID({.layout = {.sizing = {FIX(46), FIX(26)}},
                       .custom = {.customData = NC(K_SWITCH, C_CARD, C_CARD, C_CARD, on, b.hover * 1.f - b.press * 1.5f, 0)}}) {}
-        LeftPanelTx(label, 14, Mix(C_MUTED, C_DIM, b.hover), 0);
+        if (label && label[0]) LeftPanelTx(label, 14, Mix(C_MUTED, C_DIM, b.hover), 0);
     }
 }
 
@@ -458,8 +458,12 @@ static void DurRow(int gi, const char *label) {
     static float sent[2] = {0.f, 0.f};
     int slot = gi == 40 ? 0 : 1;
     CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .padding = {3, 0, 0, 0}, .childGap = 4}}) {
-        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childAlignment = AL_Y}}) {
-            LeftPanelTx(label, 13.5f, C_DIM, 0);
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 10, .childAlignment = AL_Y}}) {
+            /* fixed-width label cell so both toggles line up in one straight column */
+            CLAY_AUTO_ID({.layout = {.sizing = {FIX(118), FIT}, .childAlignment = AL_Y}}) {
+                LeftPanelTx(label, 13.5f, C_DIM, 0);
+            }
+            SwitchItem(slot, NULL);   /* fade toggle lives next to its own duration label, no text */
             HSPACE
             float durationValue = 1.f + roundf(gSl[gi] * 9.f);
             if (LeftPanelValBoxEditable(CLAY_IDI("DurationValue", gi), &durationValue, "s", 58, 25, 13.5f, 11.f, 7, 1.f, 10.f, 0)) {
@@ -506,28 +510,23 @@ static void AudioView(void) {
                 }
             }
         } else {
-            /* Compact control hierarchy: master volume centred above the pan/bass
-               pair, with treble centred below. Keep the original control IDs and
+            /* Compact diamond: volume over treble down the centre, pan and bass
+               tucked at the sides between them (no dead corners). Keep the original control IDs and
                value handlers so automation and audio parameters are unchanged. */
-            CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
-                KnobGroup(0, "Volume");
-            }
-            CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIT}, .childGap = 12, .childAlignment = AL_C}}) {
+            CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIT}, .padding = {4, 4, 2, 0},
+                                     .childAlignment = {.y = CLAY_ALIGN_Y_CENTER}}}) {
                 KnobGroup(1, "Pan");
+                HSPACE
+                CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 2, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
+                    KnobGroup(0, "Volume");
+                    KnobGroup(3, "Treble");
+                }
+                HSPACE
                 KnobGroup(2, "Bass");
             }
-            CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIT}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
-                KnobGroup(3, "Treble");
-            }
-            CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIT}, .padding = {2, 4, 10, 2}, .childGap = 12, .childAlignment = AL_C}}) {
-                CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 8}}) {
-                    DurRow(40, "Fade In Duration");
-                    DurRow(41, "Fade Out Duration");
-                }
-                CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 12, .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}}) {
-                    SwitchItem(0, "Fade In");
-                    SwitchItem(1, "Fade Out");
-                }
+            CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .padding = {4, 4, 10, 2}, .childGap = 12}}) {
+                DurRow(40, "Fade In Duration");
+                DurRow(41, "Fade Out Duration");
             }
         }
     }

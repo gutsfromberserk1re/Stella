@@ -769,12 +769,17 @@ static void DrawClipCornerMask(Rectangle r, float radius, Color background) {
 }
 
 static Color TimelineClipLaneBackground(int track) {
-    static const Color videoBands[3] = {{26, 27, 30, 255}, {25, 26, 29, 255}, {30, 30, 32, 255}};
-    static const Color audioBands[2] = {{23, 24, 27, 255}, {26, 27, 30, 255}};
-    if (track == TIMELINE_SUBTITLE_TRACK) return (Color){32, 30, 35, 255};
-    if (track >= 0 && track < TIMELINE_MAX_VIDEO_TRACKS) return videoBands[track % 3];
-    if (track >= TIMELINE_MAX_VIDEO_TRACKS) return audioBands[(track - TIMELINE_MAX_VIDEO_TRACKS) % 2];
-    return (Color){26, 27, 30, 255};
+    (void)track;
+    return (Color){25, 26, 29, 255};   /* single flat lane colour, matches TimelineTrackRow */
+}
+
+/* Library-panel gradient colour at a given screen y (for corner masks). */
+static Color LibraryPanelColorAt(float y) {
+    Clay_BoundingBox bb = Clay_GetElementData(CLAY_ID("Library")).boundingBox;
+    float t = bb.height > 1.f ? (y - bb.y) / bb.height : 0.f;
+    t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
+    return (Color){(unsigned char)(28 + (21 - 28) * t + .5f), (unsigned char)(29 + (22 - 29) * t + .5f),
+                   (unsigned char)(32 + (24 - 32) * t + .5f), 255};
 }
 
 static void DrawCustom(Cust *cu, Rectangle r) {
@@ -821,32 +826,70 @@ static void DrawCustom(Cust *cu, Rectangle r) {
     case K_MEDIA_FOLDER: {
         int binIndex = cu->i;
         if (binIndex < 0 || binIndex >= gMediaBinCount) break;
-        /* Library bins use a single neutral document glyph. Do not expose
-           individual imported thumbnails from inside the folder tile. */
-        float iconW = fminf(31.f, r.width * .34f);
-        float iconH = fminf(39.f, r.height - 10.f);
-        Rectangle page = {r.x + (r.width - iconW) * .5f,
-                          r.y + (r.height - iconH) * .5f,
-                          iconW, iconH};
-        Color pageFill = (Color){35, 37, 43, 255};
-        Color pageEdge = (Color){117, 121, 132, U8(205 + 30 * cu->f)};
-        FillRR(page, 4.f, pageFill);
-        StrokeRR(page, 4.f, 1.25f, pageEdge);
-        /* Folded upper-right corner, kept inside the page silhouette. */
-        Vector2 foldA = {page.x + page.width - 9.f, page.y + 1.f};
-        Vector2 foldB = {page.x + page.width - 1.2f, page.y + 9.f};
-        Vector2 foldC = {page.x + page.width - 9.f, page.y + 9.f};
-        DrawTriangle(foldA, foldB, foldC, (Color){62, 65, 73, 255});
-        DrawLineEx(foldA, foldB, 1.1f, pageEdge);
-        DrawLineEx(foldB, foldC, 1.1f, pageEdge);
-        for (int line = 0; line < 3; line++) {
-            float yy = page.y + 16.f + line * 6.f;
-            float right = page.x + page.width - (line == 2 ? 10.f : 5.f);
-            if (right > page.x + 5.f)
-                DrawLineEx((Vector2){page.x + 5.f, yy}, (Vector2){right, yy},
-                           1.15f, (Color){125, 129, 140, 175});
+        float lift = 3.f * cu->f;                       /* pages rise a little on hover */
+        float fh = r.height - 6.f;
+        float fw = fminf(r.width - 8.f, fh * 1.32f);
+        Rectangle box = {r.x + (r.width - fw) * .5f, r.y + 3.f, fw, fh};
+        float rad = fminf(8.f, fh * .16f);
+        float tabH = fh * .15f;
+        Rectangle body = {box.x, box.y + tabH, box.width, box.height - tabH};
+        Color backCol = (Color){84, 87, 95, 255};
+        FillRR((Rectangle){box.x + 2.f, box.y + box.height - 3.f, box.width - 4.f, 7.f}, 4.f, (Color){0, 0, 0, 70});   /* soft shadow */
+        /* back panel: tab + slanted shoulder + body */
+        FillRR((Rectangle){box.x, box.y, box.width * .42f, tabH + rad * 2.f}, rad * .8f, backCol);
+        DrawTriangle((Vector2){box.x + box.width * .42f - 4.f, box.y + tabH},
+                     (Vector2){box.x + box.width * .42f - 4.f, box.y},
+                     (Vector2){box.x + box.width * .42f + 8.f, box.y + tabH}, backCol);
+        FillRR(body, rad, backCol);
+        StrokeRR(body, rad, 1.f, (Color){112, 115, 124, 255});
+
+        /* the latest assigned media stick out of the folder as pages (newest in the middle) */
+        int pick[3] = {-1, -1, -1}, found = 0;
+        for (int k = gImportedCount - 1; k >= 0 && found < 3; k--)
+            if (gMediaBinAssignment[k] == binIndex) pick[found++] = k;
+        int pages = found > 0 ? found : 1;
+        float pocketTop = body.y + body.height * .42f;
+        float pageTop = box.y + tabH * .15f - lift;
+        /* slot order: left, right, centre (centre is drawn last, on top) */
+        static const float slotX[3] = {.10f, .52f, .29f};
+        static const float slotW[3] = {.36f, .36f, .42f};
+        static const float slotDy[3] = {.10f, .06f, 0.f};
+        int slotFor[3] = {-1, -1, -1};
+        if (pages == 1) slotFor[2] = 0;
+        else if (pages == 2) { slotFor[2] = 0; slotFor[0] = 1; }
+        else { slotFor[2] = 0; slotFor[0] = 1; slotFor[1] = 2; }
+        for (int slot = 0; slot < 3; slot++) {
+            if (slotFor[slot] < 0) continue;
+            int k = pick[slotFor[slot]];
+            Rectangle pg = {box.x + box.width * slotX[slot], pageTop + fh * slotDy[slot],
+                            box.width * slotW[slot], pocketTop - pageTop - fh * slotDy[slot] + 6.f};
+            Texture2D tex = (k >= 0 && k < gImportedCount) ? gImported[k].thumbnail : (Texture2D){0};
+            if (tex.id) {
+                /* centre-crop the thumbnail to the page's aspect ratio */
+                float want = pg.width / pg.height, have = (float)tex.width / (float)tex.height;
+                Rectangle src = {0, 0, (float)tex.width, (float)tex.height};
+                if (have > want) { src.width = tex.height * want; src.x = (tex.width - src.width) * .5f; }
+                else { src.height = tex.width / want; src.y = (tex.height - src.height) * .5f; }
+                DrawTexturePro(tex, src, pg, (Vector2){0, 0}, 0.f, WHITE);
+                DrawClipCornerMask(pg, 4.f, backCol);
+                StrokeRR(pg, 4.f, 1.f, (Color){235, 237, 242, 150});
+            } else {
+                FillRR(pg, 4.f, (Color){226, 228, 233, 255});
+                for (int line = 0; line < 3; line++) {
+                    float ly = pg.y + 7.f + line * 5.f;
+                    if (ly + 3.f > pocketTop) break;
+                    FillRR((Rectangle){pg.x + 5.f, ly, pg.width * (line == 2 ? .35f : .62f), 2.5f}, 1.2f, (Color){196, 199, 207, 255});
+                }
+            }
         }
-        if (cu->f > .03f) StrokeRR(page, 4.f, 1.5f, (Color){232, 235, 242, U8(95 * cu->f)});
+
+        /* front pocket: lighter gray, lit from above */
+        Rectangle pocket = {box.x, pocketTop, box.width, box.y + box.height - pocketTop};
+        GradRR(pocket, rad, (Color){118, 121, 130, 255}, (Color){86, 89, 97, 255});
+        StrokeRR(pocket, rad, 1.f, (Color){150, 153, 162, 255});
+        DrawLineEx((Vector2){pocket.x + rad, pocket.y + 1.5f}, (Vector2){pocket.x + pocket.width - rad, pocket.y + 1.5f},
+                   1.f, (Color){178, 181, 190, 190});
+        if (cu->f > .03f) StrokeRR(body, rad, 1.5f, (Color){232, 235, 242, U8(110 * cu->f)});
     } break;
 
     case K_THUMB: {
@@ -880,7 +923,7 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         }
         /* Texture pixels are rectangular; paint the four corner wedges back to
            the exact panel colour before drawing the rounded selection contour. */
-        DrawClipCornerMask(r, 10.f, (Color){23, 24, 28, 255});
+        DrawClipCornerMask(r, 10.f, LibraryPanelColorAt(r.y + r.height * .5f));
         if (selected) StrokeRR(r, 10.f, 2.25f, (Color){246, 246, 250, 235});
     } break;
 
@@ -950,7 +993,7 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         }
         /* Clip the in-progress preview itself, not just its border, so its
            white/bright pixels cannot leave square corners during import. */
-        DrawClipCornerMask(r, 10.f, (Color){23, 24, 28, 255});
+        DrawClipCornerMask(r, 10.f, LibraryPanelColorAt(r.y + r.height * .5f));
         StrokeRR(r, 10.f, 1.f, failed ? (Color){190, 96, 96, 200} : (Color){255, 255, 255, 38});
     } break;
 

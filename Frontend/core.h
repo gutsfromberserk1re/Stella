@@ -4,7 +4,7 @@
 /* ------------------------------------------------------------------ */
 #define RGB(r,g,b)     ((Clay_Color){(r), (g), (b), 255})
 #define RGBA(r,g,b,a)  ((Clay_Color){(r), (g), (b), (a)})
-#define C_BG        RGB(11,11,13)
+#define C_BG        RGB(7,7,8)
 #define C_PANEL     RGB(23,24,28)
 #define C_PBORDER   RGB(36,38,43)
 #define C_CARD      RGB(30,31,36)
@@ -25,7 +25,7 @@
 #define C_RFIELD    RGB(33,34,38)
 #define C_VALBOX    RGB(33,34,38)
 #define RPANEL_R(r) .backgroundColor = C_PGRAD, .cornerRadius = CLAY_CORNER_RADIUS(r), \
-                    .border = {.color = RGB(40,41,43), .width = CLAY_BORDER_OUTSIDE(1)}
+                    .border = {.color = RGB(40,41,45), .width = CLAY_BORDER_OUTSIDE(1)}
 #define RPANEL      RPANEL_R(22)
 #define RCARD       .backgroundColor = C_RCARD, .cornerRadius = CLAY_CORNER_RADIUS(18), \
                     .border = {.color = C_RCARDB, .width = CLAY_BORDER_OUTSIDE(1)}
@@ -43,8 +43,8 @@
 #define VSPACE      CLAY_AUTO_ID({.layout = {.sizing = {.height = GROW}}}) {}
 #define GAPX(n)     CLAY_AUTO_ID({.layout = {.sizing = {.width = FIX(n), .height = FIX(1)}}}) {}
 #define GAPY(n)     CLAY_AUTO_ID({.layout = {.sizing = {.width = FIX(1), .height = FIX(n)}}}) {}
-#define PANEL       .backgroundColor = C_PANEL, .cornerRadius = CLAY_CORNER_RADIUS(16), \
-                    .border = {.color = C_PBORDER, .width = CLAY_BORDER_OUTSIDE(1)}
+#define PANEL       .backgroundColor = C_PGRAD, .cornerRadius = CLAY_CORNER_RADIUS(16), \
+                    .border = {.color = RGB(40,41,45), .width = CLAY_BORDER_OUTSIDE(1)}
 #define CARD        .backgroundColor = C_CARD, .cornerRadius = CLAY_CORNER_RADIUS(14), \
                     .border = {.color = C_CARDB, .width = CLAY_BORDER_OUTSIDE(1)}
 
