@@ -261,8 +261,31 @@ if ($modText -notmatch 'pub use self::wgl::\{AdapterContext, AdapterContextLock,
     Set-Content -Path $modPath -Value $modText -NoNewline
 }
 
+$modText = Get-Content -Raw $modPath
+if ($modText -notmatch 'set_host_pixel_format_plain') {
+    $reexport = 'pub use self::wgl::{AdapterContext, AdapterContextLock, set_host_gl_share_context, set_host_pixel_format_dc};'
+    if (-not $modText.Contains($reexport)) { throw 'Could not locate the WGL re-export line to extend.' }
+    $modText = $modText.Replace($reexport, $reexport + "`r`n#[cfg(windows)]`r`npub use self::wgl::set_host_pixel_format_plain;")
+    Set-Content -Path $modPath -Value $modText -NoNewline
+}
+
 $wglPath = Join-Path $halRoot 'src/gles/wgl.rs'
 $wglText = Get-Content -Raw $wglPath
+
+# Upgrade a checkout patched by an older version of this script.
+if ($wglText -match 'HOST_PIXEL_FORMAT_DC\.load' -and $wglText -notmatch 'HOST_PIXEL_FORMAT_PLAIN') {
+    $wglText = $wglText.Replace('pub fn set_host_pixel_format_dc(dc: *mut c_void) {', @'
+static HOST_PIXEL_FORMAT_PLAIN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_host_pixel_format_plain(plain: bool) {
+    HOST_PIXEL_FORMAT_PLAIN.store(plain, std::sync::atomic::Ordering::Release);
+}
+
+pub fn set_host_pixel_format_dc(dc: *mut c_void) {
+'@)
+    $wglText = $wglText.Replace('let host_index = if host_dc.is_null() { 0 } else { unsafe { GetPixelFormat(host_dc) } };', 'let host_index = if host_dc.is_null() || HOST_PIXEL_FORMAT_PLAIN.load(std::sync::atomic::Ordering::Acquire) { 0 } else { unsafe { GetPixelFormat(host_dc) } };')
+}
 
 # Resolve Raylib's display device for the hidden WGPU window.
 if ($wglText -notmatch 'WindowFromDC') {
@@ -285,6 +308,16 @@ static HOST_PIXEL_FORMAT_DC: std::sync::atomic::AtomicUsize =
 pub fn set_host_pixel_format_dc(dc: *mut c_void) {
     HOST_PIXEL_FORMAT_DC.store(dc as usize, std::sync::atomic::Ordering::Release);
 }
+
+// When set, the hidden WGPU window picks its own plain (non-multisampled)
+// pixel format instead of copying the host's. Multisampled host formats are
+// often rejected by SetPixelFormat/CreateContextAttribsARB on a second window.
+static HOST_PIXEL_FORMAT_PLAIN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_host_pixel_format_plain(plain: bool) {
+    HOST_PIXEL_FORMAT_PLAIN.store(plain, std::sync::atomic::Ordering::Release);
+}
 '@
 if ($wglText -notmatch 'pub fn set_host_pixel_format_dc\(') {
     if (-not $wglText.Contains($hostDcAnchor)) { throw 'Could not locate WGL context-lock constant in wgpu-hal 0.19.4.' }
@@ -296,7 +329,7 @@ if ($wglText -notmatch 'pub fn set_host_pixel_format_dc\(') {
 $oldPixelChooserPattern = '(?s)    let index = unsafe \{ ChoosePixelFormat\(dc, &format\) \};\s+if index == 0 \{\s+return Err\(crate::InstanceError::with_source\(\s+String::from\("unable to choose pixel format"\),\s+Error::last_os_error\(\),\s+\)\);\s+\}\s*'
 $newPixelChooser = @'
     let host_dc = HOST_PIXEL_FORMAT_DC.load(std::sync::atomic::Ordering::Acquire) as HDC;
-    let host_index = if host_dc.is_null() { 0 } else { unsafe { GetPixelFormat(host_dc) } };
+    let host_index = if host_dc.is_null() || HOST_PIXEL_FORMAT_PLAIN.load(std::sync::atomic::Ordering::Acquire) { 0 } else { unsafe { GetPixelFormat(host_dc) } };
     let index = if host_index != 0 {
         if unsafe { DescribePixelFormat(host_dc, host_index, mem::size_of_val(&format) as UINT, &mut format) } == 0 {
             return Err(crate::InstanceError::with_source(

@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 static bool gTimelinePropertyEditOpen;
 /* Recovery prompt state is drawn by the themed frontend, not a native Windows dialog. */
@@ -310,9 +311,16 @@ typedef void (APIENTRY *StellaPFNGLFINISHPROC)(void);
 static StellaPFNGLWAITSYNCPROC stella_glWaitSync;
 static StellaPFNGLISSYNCPROC stella_glIsSync;
 static StellaPFNGLISTEXTUREPROC stella_glIsTexture;
+typedef const unsigned char *(APIENTRY *StellaPFNGLGETSTRINGPROC)(unsigned int);
+static StellaPFNGLGETSTRINGPROC stella_glGetString;
 static StellaPFNGLFLUSHPROC stella_glFlush;
 static StellaPFNGLFINISHPROC stella_glFinish;
 static uint64_t gPreviewFrameGlSlot;
+/* AMD's WGL driver is known to hang or crash with GLsync objects handed between
+   shared contexts on different threads. On AMD/ATI, never use fences across the
+   WGPU/Raylib boundary: WGPU glFinish()es its own context and the host glFinish()es
+   before release. STELLA_GL_SYNC=1 forces fences on, =0 forces them off. */
+static bool gStellaAvoidGlSync;
 static uint64_t gPreviewPendingGlReleaseSlots[3];
 static int gPreviewPendingGlReleaseCount;
 
@@ -346,7 +354,21 @@ static void PlutoLoadPreviewPboFunctions(void) {
     STELLA_GL_LOAD(stella_glTexSubImage2D, StellaPFNGLTEXSUBIMAGE2DPROC, "glTexSubImage2D");
     STELLA_GL_LOAD(stella_glActiveTexture, StellaPFNGLACTIVETEXTUREPROC, "glActiveTexture");
     STELLA_GL_LOAD(stella_glPixelStorei, StellaPFNGLPIXELSTOREIPROC, "glPixelStorei");
+    STELLA_GL_LOAD(stella_glGetString, StellaPFNGLGETSTRINGPROC, "glGetString");
 #undef STELLA_GL_LOAD
+    {
+        const char *env = getenv("STELLA_GL_SYNC");
+        if (env && env[0] == '1') gStellaAvoidGlSync = false;
+        else if (env && env[0] == '0') gStellaAvoidGlSync = true;
+        else if (stella_glGetString) {
+            const char *vendor = (const char *)stella_glGetString(0x1F00 /* GL_VENDOR */);
+            const char *renderer = (const char *)stella_glGetString(0x1F01 /* GL_RENDERER */);
+            gStellaAvoidGlSync = (vendor && (strstr(vendor, "AMD") || strstr(vendor, "ATI"))) ||
+                                 (renderer && (strstr(renderer, "Radeon") || strstr(renderer, "AMD")));
+        }
+        if (gStellaAvoidGlSync)
+            OutputDebugStringA("Stella: AMD GL driver detected; using glFinish instead of GLsync for WGPU/OpenGL sharing\n");
+    }
     gPreviewPboFunctionsAvailable = stella_glGenBuffers && stella_glDeleteBuffers && stella_glBindBuffer &&
         stella_glBufferData && stella_glFenceSync && stella_glClientWaitSync && stella_glDeleteSync &&
         stella_glGetIntegerv && stella_glBindTexture && stella_glTexSubImage2D && stella_glActiveTexture;
@@ -450,7 +472,7 @@ static void PlutoAfterDraw(void) {
     for (int i = 0; i < gPreviewPendingGlReleaseCount; i++) {
         uint64_t token = gPreviewPendingGlReleaseSlots[i];
         bool released = false;
-        if (stella_glFenceSync && stella_glFlush && gBackend.releaseGlPreviewFenced) {
+        if (!gStellaAvoidGlSync && stella_glFenceSync && stella_glFlush && gBackend.releaseGlPreviewFenced) {
             StellaGLsync fence = stella_glFenceSync(STELLA_GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             if (fence) {
                 stella_glFlush();
@@ -534,7 +556,8 @@ static bool PlutoUploadPreviewFrame(uint64_t requestId, double *displayedAt) {
                 OutputDebugStringA("Stella: WGPU texture is not visible in Raylib's GL namespace; disabling shared preview and using readback\n");
                 return false;
             }
-            bool syncVisible = stella_glIsSync && stella_glWaitSync &&
+            PlutoLoadPreviewPboFunctions();
+            bool syncVisible = !gStellaAvoidGlSync && stella_glIsSync && stella_glWaitSync &&
                 stella_glIsSync((StellaGLsync)readyFence) != 0;
             if (syncVisible) {
                 stella_glWaitSync((StellaGLsync)readyFence, 0, UINT64_MAX);

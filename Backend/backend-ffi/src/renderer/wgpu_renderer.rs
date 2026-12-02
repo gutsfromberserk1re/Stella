@@ -17,6 +17,17 @@ fn wgl_debug_log(message: &str) {
     extern "system" {
         fn OutputDebugStringA(message: *const u8);
     }
+    // Also append to stella_wgl.log beside the exe so the fallback reason can be
+    // read without DebugView.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("stella_wgl.log")) {
+                let _ = f.write_all(message.as_bytes());
+                if !message.ends_with('\n') { let _ = f.write_all(b"\n"); }
+            }
+        }
+    }
     if let Ok(message) = CString::new(message.replace('\0', " ")) {
         unsafe { OutputDebugStringA(message.as_ptr() as *const u8); }
     }
@@ -317,6 +328,25 @@ fn init_state() -> Result<RendererState, String> {
         let (instance, adapter) = match adapter_result {
             Some(adapter) => (instance, adapter),
             None if wants_shared_gl => {
+                // First retry the GL/WGL route with a plain (non-multisampled)
+                // pixel format on WGPU's hidden window. A 4x-MSAA host format
+                // is frequently rejected on a second window or as a share-group
+                // partner. WGPU only renders to sample_count 1 textures, so it
+                // doesn't need the host's multisampled format.
+                wgl_debug_log("Stella WGL adapter unavailable with the host pixel format (MSAA?); retrying GL with a plain pixel format\n");
+                #[cfg(windows)]
+                wgpu::hal::gles::set_host_pixel_format_plain(true);
+                let plain_instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                    backends: wgpu::Backends::GL,
+                    ..Default::default()
+                });
+                if let Some(plain_adapter) = plain_instance.request_adapter(&adapter_options).await {
+                    wgl_debug_log("Stella WGL plain-pixel-format retry succeeded\n");
+                    (plain_instance, plain_adapter)
+                } else {
+                wgl_debug_log("Stella WGL plain-pixel-format retry also failed\n");
+                #[cfg(windows)]
+                wgpu::hal::gles::set_host_pixel_format_plain(false);
                 // Some Windows systems expose no usable native WGL adapter (or
                 // have a broken GL ICD). Do not make preview unavailable merely
                 // because the zero-copy route cannot initialize. Clear the
@@ -335,6 +365,7 @@ fn init_state() -> Result<RendererState, String> {
                 let fallback_adapter = fallback_instance.request_adapter(&adapter_options).await
                     .ok_or_else(|| "wgpu could not find a usable GPU adapter".to_string())?;
                 (fallback_instance, fallback_adapter)
+                }
             }
             None => return Err("wgpu could not find a usable GPU adapter".to_string()),
         };
