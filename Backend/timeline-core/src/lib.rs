@@ -779,8 +779,14 @@ impl Timeline {
             return Err(TimelineError::InvalidRange);
         }
         let mut clip = self.find(id)?.clone();
-        let existing_kind = clip.extra.get("kind").and_then(serde_json::Value::as_str).unwrap_or("");
-        let next_kind = if kind.trim().is_empty() { existing_kind } else { kind };
+        // Own the kind value before mutating `clip.extra` below. Keeping the
+        // borrowed `&str` from the map alive across `insert`/`remove` causes
+        // E0502 in this relink path.
+        let existing_kind = clip.extra.get("kind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let next_kind = if kind.trim().is_empty() { existing_kind } else { kind.to_owned() };
         if (clip.track.is_video() && next_kind == "audio")
             || (!clip.track.is_video() && next_kind != "audio")
         {
