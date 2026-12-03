@@ -974,61 +974,65 @@ static void TopBar(void) {
 static void DrawRecoveryPrompt(void) {
     if (!gStellaRecoveryPromptOpen) return;
 
-    /* Styled like the rest of Stella: same panel gradient + border as Library/Inspector,
-       a bare header icon with a semibold title, and Import-style buttons. */
+    /* Centered alert: bold title, two centered lines + a dim hint, and two equal buttons
+       (translucent grey Discard, white Restore session). Proportions follow the 809x543 reference. */
     const float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight();
-    float scale = fminf(1.f, fminf((sw - 36.f) / 480.f, (sh - 36.f) / 230.f));
+    float scale = fminf(1.f, fminf((sw - 36.f) / 440.f, (sh - 36.f) / 295.f));
     scale = fmaxf(.72f, scale);
-    const float width = fminf(480.f * scale, sw - 24.f);
-    const float height = fminf(230.f * scale, sh - 24.f);
+    const float width = fminf(440.f * scale, sw - 24.f);
+    const float height = fminf(295.f * scale, sh - 24.f);
     Rectangle card = {roundf((sw - width) * .5f), roundf((sh - height) * .5f), width, height};
-    const float pad = 22.f * scale;
     Vector2 mouse = (GetMousePosition)();
 
     FillRR((Rectangle){0, 0, sw, sh}, 0.f, (Color){0, 0, 0, 150});
-    FillRR((Rectangle){card.x - 4.f * scale, card.y + 5.f * scale, card.width + 8.f * scale, card.height}, 18.f * scale,
-           (Color){0, 0, 0, 90});
-    GradRR(card, 16.f * scale, (Color){28, 29, 32, 255}, (Color){21, 22, 24, 255});
-    StrokeRR(card, 16.f * scale, 1.f, (Color){40, 41, 45, 255});
+    FillRR((Rectangle){card.x - 3.f * scale, card.y + 6.f * scale, card.width + 6.f * scale, card.height}, 18.f * scale,
+           (Color){0, 0, 0, 110});
+    GradRR(card, 16.f * scale, (Color){34, 34, 36, 255}, (Color){28, 28, 30, 255});
+    StrokeRR(card, 16.f * scale, 1.f, (Color){58, 59, 63, 255});
 
-    /* header: icon + title, same treatment as "Library" / "Audio" */
-    DrawIcon(I_UNDO, (Rectangle){card.x + pad, card.y + pad + 1.f * scale, 22.f * scale, 22.f * scale}, RC(C_DIM), 1.f);
-    TxtAt(1, "Restore previous session?", card.x + pad + 34.f * scale, card.y + pad - 1.f * scale,
-          21.f * scale, RC(C_TEXT));
-    TxtAt(0, "Stella found an autosaved project from your previous session.",
-          card.x + pad, card.y + pad + 50.f * scale, 14.f * scale, RC(C_DIM));
-    TxtAt(0, "Media files must still be available at their original locations.",
-          card.x + pad, card.y + pad + 74.f * scale, 13.f * scale, RC(C_MUTED));
+    float cx = card.x + width * .5f;
+    const char *title = "Restore previous session?";
+    float titleSize = 21.f * scale;
+    TxtAt(1, title, cx - TxtW(1, title, titleSize) * .5f, card.y + height * .075f, titleSize, (Color){236, 236, 238, 255});
+
+    const char *line1 = "Stella found an autosaved project from your previous";
+    const char *line2 = "session.";
+    const char *hint = "Media files must still be available at their original locations.";
+    float bodySize = 15.f * scale, hintSize = 13.5f * scale;
+    float line1Y = card.y + height * .325f;
+    TxtAt(0, line1, cx - TxtW(0, line1, bodySize) * .5f, line1Y, bodySize, (Color){226, 226, 229, 255});
+    TxtAt(0, line2, cx - TxtW(0, line2, bodySize) * .5f, line1Y + 22.f * scale, bodySize, (Color){226, 226, 229, 255});
+    TxtAt(0, hint, cx - TxtW(0, hint, hintSize) * .5f, card.y + height * .515f, hintSize, (Color){110, 111, 117, 255});
+
+    const float margin = width * .055f, gap = width * .027f;
+    const float btnH = height * .127f;
+    const float buttonY = card.y + height * .78f;
+    const float btnW = (width - 2.f * margin - gap) * .5f;
 
     if (gStellaRecoveryPromptStatus[0]) {
         char statusLine[192];
         PlutoWhisperFitLabel(statusLine, sizeof(statusLine), gStellaRecoveryPromptStatus,
-                             card.width - 2.f * pad, 12.f * scale);
-        TxtAt(0, statusLine, card.x + pad, card.y + pad + 100.f * scale,
-              12.f * scale, (Color){224, 157, 137, 255});
+                             card.width - 2.f * margin, 12.f * scale);
+        TxtAt(0, statusLine, card.x + margin, buttonY - 22.f * scale, 12.f * scale, (Color){224, 157, 137, 255});
     }
 
-    const float btnH = 38.f * scale;
-    const float buttonY = card.y + height - pad - btnH;
-    Rectangle restore = {card.x + width - pad - 150.f * scale, buttonY, 150.f * scale, btnH};
-    Rectangle discard = {restore.x - 10.f * scale - 108.f * scale, buttonY, 108.f * scale, btnH};
+    Rectangle discard = {card.x + margin, buttonY, btnW, btnH};
+    Rectangle restore = {discard.x + btnW + gap, buttonY, btnW, btnH};
     bool discardHover = CheckCollisionPointRec(mouse, discard);
     bool restoreHover = CheckCollisionPointRec(mouse, restore);
     if (discardHover || restoreHover) gHand = true;
 
-    /* Discard = the Import button look; Restore = the accent action */
-    FillRR(discard, 9.f * scale, discardHover ? (Color){40, 42, 48, 255} : (Color){28, 29, 34, 255});
-    StrokeRR(discard, 9.f * scale, 1.f, discardHover ? (Color){66, 68, 76, 255} : (Color){38, 40, 46, 255});
-    FillRR(restore, 9.f * scale, restoreHover ? (Color){80, 135, 255, 255} : RC(C_ACCENT));
+    float cr = 10.f * scale;
+    FillRR(discard, cr, discardHover ? (Color){82, 83, 87, 255} : (Color){72, 73, 77, 255});
+    StrokeRR(discard, cr, 1.f, (Color){92, 93, 98, 255});
+    FillRR(restore, cr, restoreHover ? (Color){255, 255, 255, 255} : (Color){246, 246, 248, 255});
 
     const char *discardText = "Discard";
     const char *restoreText = "Restore session";
-    float fs = 15.f * scale;
-    float discardWidth = TxtW(0, discardText, fs);
-    float restoreWidth = TxtW(0, restoreText, fs);
+    float fs = 17.f * scale;
     float textY = buttonY + (btnH - fs) * .5f - 2.f * scale;
-    TxtAt(0, discardText, discard.x + (discard.width - discardWidth) * .5f, textY, fs, RC(C_TEXT));
-    TxtAt(0, restoreText, restore.x + (restore.width - restoreWidth) * .5f, textY, fs, WHITE);
+    TxtAt(0, discardText, discard.x + (discard.width - TxtW(0, discardText, fs)) * .5f, textY, fs, (Color){190, 191, 195, 255});
+    TxtAt(0, restoreText, restore.x + (restore.width - TxtW(0, restoreText, fs)) * .5f, textY, fs, (Color){18, 18, 20, 255});
 
     if ((IsMouseButtonPressed)(MOUSE_BUTTON_LEFT)) {
         if (restoreHover) (void)PlutoAutosaveResolveRecovery(true);
