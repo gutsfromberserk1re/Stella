@@ -440,6 +440,13 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
         PlutoJsonBoolPath(clipBegin, clipEnd, "props.text.outline", &gTextOutline);
         PlutoJsonBoolPath(clipBegin, clipEnd, "props.text.shadow", &gTextShadow);
         PlutoJsonBoolPath(clipBegin, clipEnd, "props.text.background", &gTextBackground);
+        gTextOutlineW = 2.f; gTextShadowBlur = 0.f; gTextShadowOff = 4.f;
+        {
+            double styleValue = 0.0;
+            if (PlutoJsonNumberPath(clipBegin, clipEnd, "props.text.outlineWidth", &styleValue)) gTextOutlineW = Clampf((float)styleValue, .5f, 12.f);
+            if (PlutoJsonNumberPath(clipBegin, clipEnd, "props.text.shadowBlur", &styleValue)) gTextShadowBlur = Clampf((float)styleValue, 0.f, 24.f);
+            if (PlutoJsonNumberPath(clipBegin, clipEnd, "props.text.shadowOffset", &styleValue)) gTextShadowOff = Clampf((float)styleValue, 0.f, 24.f);
+        }
 
         /* Reuse the existing cropped title asset when only layout changes.
            Old full-canvas title cards intentionally regenerate on first edit. */
@@ -2758,6 +2765,13 @@ static bool PlutoTextWriteImage(char *outPath, size_t pathCapacity, bool forceNe
                            fminf(boxH - (firstY - padY * .45f), blockHeight + padY * .9f)};
         ImageDrawRectangleRec(&textLayer, plate, gTextAppearance[3]);
     }
+    /* A blurred shadow is drawn on its own layer, softened, then slid underneath the glyphs. */
+    Image shadowLayer = {0};
+    bool blurredShadow = gTextShadow && gTextShadowBlur > .4f && glyphTarget == &glyphLayer;
+    if (blurredShadow) {
+        shadowLayer = GenImageColor(layerW, layerH, (Color){0, 0, 0, 0});
+        if (!shadowLayer.data) blurredShadow = false;
+    }
     for (int i = 0; i < lineCount && gTextContent[0]; i++) {
         float textWidth = MeasureTextEx(font, lines[i], (float)fontSize, 0.f).x;
         float drawX = gTextAlign == 0 ? padX :
@@ -2765,17 +2779,31 @@ static bool PlutoTextWriteImage(char *outPath, size_t pathCapacity, bool forceNe
         drawX = Clampf(drawX, 0.f, fmaxf(0.f, boxW - textWidth));
         Vector2 position = {drawX, firstY + (float)i * lineHeight};
         if (gTextShadow) {
-            Vector2 shadow = {position.x + 3.f, position.y + 4.f};
-            ImageDrawTextEx(glyphTarget, font, lines[i], shadow, (float)fontSize, 0.f, gTextAppearance[2]);
+            Vector2 shadow = {position.x + gTextShadowOff * .75f, position.y + gTextShadowOff};
+            ImageDrawTextEx(blurredShadow ? &shadowLayer : glyphTarget, font, lines[i], shadow, (float)fontSize, 0.f, gTextAppearance[2]);
         }
         if (gTextOutline) {
-            static const int offsets[8][2] = {{-2,0},{2,0},{0,-2},{0,2},{-2,-2},{2,-2},{-2,2},{2,2}};
-            for (int k = 0; k < 8; k++) {
-                Vector2 edge = {position.x + (float)offsets[k][0], position.y + (float)offsets[k][1]};
-                ImageDrawTextEx(glyphTarget, font, lines[i], edge, (float)fontSize, 0.f, gTextAppearance[1]);
+            float ow = fmaxf(.5f, gTextOutlineW);
+            int steps = ow > 4.f ? 28 : 16;
+            for (int ring = 0; ring < (ow > 2.f ? 2 : 1); ring++) {
+                float radius = ring == 0 ? ow : ow * .5f;
+                for (int k = 0; k < steps; k++) {
+                    float angle = 6.2831853f * (float)k / (float)steps;
+                    Vector2 edge = {position.x + cosf(angle) * radius, position.y + sinf(angle) * radius};
+                    ImageDrawTextEx(glyphTarget, font, lines[i], edge, (float)fontSize, 0.f, gTextAppearance[1]);
+                }
             }
         }
         ImageDrawTextEx(glyphTarget, font, lines[i], position, (float)fontSize, 0.f, gTextAppearance[0]);
+    }
+    if (blurredShadow) {
+        ImageBlurGaussian(&shadowLayer, (int)roundf(gTextShadowBlur));
+        ImageDrawImagePro(&shadowLayer, glyphLayer,
+                          (Rectangle){0.f, 0.f, (float)layerW, (float)layerH},
+                          (Rectangle){0.f, 0.f, (float)layerW, (float)layerH},
+                          (Vector2){0.f, 0.f}, 0.f, WHITE);
+        UnloadImage(glyphLayer);
+        glyphLayer = shadowLayer;
     }
     /* Some custom/system font files can exist but fail to produce glyph
        pixels for the active codepoint set. Never save an empty title image: if
@@ -2863,7 +2891,8 @@ static bool PlutoTextBuildPropsJson(char *out, size_t capacity) {
         "\"inkR\":%u,\"inkG\":%u,\"inkB\":%u,\"inkA\":%u,"
         "\"outlineR\":%u,\"outlineG\":%u,\"outlineB\":%u,\"outlineA\":%u,"
         "\"shadowR\":%u,\"shadowG\":%u,\"shadowB\":%u,\"shadowA\":%u,"
-        "\"backgroundR\":%u,\"backgroundG\":%u,\"backgroundB\":%u,\"backgroundA\":%u}",
+        "\"backgroundR\":%u,\"backgroundG\":%u,\"backgroundB\":%u,\"backgroundA\":%u,"
+        "\"outlineWidth\":%.2f,\"shadowBlur\":%.2f,\"shadowOffset\":%.2f}",
         gTextIsSubtitle ? "true" : "false", gTextIsSubtitle ? "false" : "true",
         escapedSourceId, escaped, gTextFontSize, gTextFontFamily,
         escapedFontName, escapedFontPath, gTextColorIndex, gTextAlign,
@@ -2879,7 +2908,8 @@ static bool PlutoTextBuildPropsJson(char *out, size_t capacity) {
         (unsigned)gTextAppearance[2].r, (unsigned)gTextAppearance[2].g,
         (unsigned)gTextAppearance[2].b, (unsigned)gTextAppearance[2].a,
         (unsigned)gTextAppearance[3].r, (unsigned)gTextAppearance[3].g,
-        (unsigned)gTextAppearance[3].b, (unsigned)gTextAppearance[3].a);
+        (unsigned)gTextAppearance[3].b, (unsigned)gTextAppearance[3].a,
+        (double)gTextOutlineW, (double)gTextShadowBlur, (double)gTextShadowOff);
     return n > 0 && (size_t)n < capacity;
 }
 
@@ -2952,6 +2982,7 @@ static void PlutoWhisperApplyTranscriptionResult(void) {
     float savedPosX = gTextPosX, savedPosY = gTextPosY, savedBoxW = gTextBoxW, savedBoxH = gTextBoxH;
     Color savedAppearance[4];
     memcpy(savedAppearance, gTextAppearance, sizeof(savedAppearance));
+    float savedOutlineW = gTextOutlineW, savedShadowBlur = gTextShadowBlur, savedShadowOff = gTextShadowOff;
 
     while (okay && scan < limit && cueCount < availableSlots) {
         while (scan < limit && (*scan == ',' || *scan == ' ' || *scan == '\n' || *scan == '\r' || *scan == '\t')) scan++;
@@ -2996,6 +3027,7 @@ static void PlutoWhisperApplyTranscriptionResult(void) {
         gTextOutline = true;
         gTextShadow = true;
         gTextBackground = false;
+        gTextOutlineW = 2.f; gTextShadowBlur = 0.f; gTextShadowOff = 4.f;
         gTextAutoFit = true;
         gTextPosX = .5f;
         gTextPosY = .86f;
@@ -3045,6 +3077,7 @@ static void PlutoWhisperApplyTranscriptionResult(void) {
     gTextBackground = savedBackground; gTextAutoFit = savedAutoFit;
     gTextPosX = savedPosX; gTextPosY = savedPosY; gTextBoxW = savedBoxW; gTextBoxH = savedBoxH;
     memcpy(gTextAppearance, savedAppearance, sizeof(savedAppearance));
+    gTextOutlineW = savedOutlineW; gTextShadowBlur = savedShadowBlur; gTextShadowOff = savedShadowOff;
 
     if (okay && cueCount > 0)
         okay = PlutoWhisperAppend(request, requestCapacity, &used, "]}");
@@ -3147,6 +3180,9 @@ static uint64_t PlutoTextRasterSignature(void) {
     TEXT_RASTER_HASH_BYTES(gTextOutline);
     TEXT_RASTER_HASH_BYTES(gTextShadow);
     TEXT_RASTER_HASH_BYTES(gTextBackground);
+    TEXT_RASTER_HASH_BYTES(gTextOutlineW);
+    TEXT_RASTER_HASH_BYTES(gTextShadowBlur);
+    TEXT_RASTER_HASH_BYTES(gTextShadowOff);
     TEXT_RASTER_HASH_BYTES(gTextAutoFit);
     TEXT_RASTER_HASH_BYTES(gTextBoxW);
     TEXT_RASTER_HASH_BYTES(gTextBoxH);
@@ -3178,6 +3214,9 @@ static uint64_t PlutoTextStateSignature(void) {
     TEXT_HASH_BYTES(gTextOutline);
     TEXT_HASH_BYTES(gTextShadow);
     TEXT_HASH_BYTES(gTextBackground);
+    TEXT_HASH_BYTES(gTextOutlineW);
+    TEXT_HASH_BYTES(gTextShadowBlur);
+    TEXT_HASH_BYTES(gTextShadowOff);
     TEXT_HASH_BYTES(gTextAutoFit);
     TEXT_HASH_BYTES(gTextPosX);
     TEXT_HASH_BYTES(gTextPosY);
@@ -3367,7 +3406,6 @@ static void TextColorHexApply(int index) {
     if (TextColorHexParse(gTextColorHex, index, &parsed)) {
         gTextAppearance[index] = parsed;
         gTextWheelPuck[index] = gTextWheelPuckT[index] = PlutoTextColorToWheel(parsed);
-        gTextColorEditorOpen = false;
         gTextColorHexFocused = false;
         gTextColorHexInvalid = false;
     } else {
@@ -3375,9 +3413,7 @@ static void TextColorHexApply(int index) {
     }
 }
 
-static void TextColorHexEditor(int index) {
-    Clay_ElementId field = CLAY_IDI("TextColorHexField", index);
-    Bs fb = Interact(field);
+static void TextColorPopoverKeys(int index, Clay_ElementId field, Bs fb) {
     if (fb.clicked) {
         gTextColorHexFocused = true;
         gTextColorHexReplaceOnType = true;
@@ -3420,106 +3456,153 @@ static void TextColorHexEditor(int index) {
         if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) TextColorHexApply(index);
     }
 
-    CLAY(CLAY_IDI("TextColorEditorBody", index), {.layout = {COLM, .sizing = {GROW, FIX(index == 0 ? 96 : 132)}, .childGap = 7}}) {
-        if (index == 1) TextStyleToggle("TextOutline", "Outline", &gTextOutline);
-        else if (index == 2) TextStyleToggle("TextShadow", "Shadow", &gTextShadow);
-        else if (index == 3) TextStyleToggle("TextBackground", "Background", &gTextBackground);
-        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(82)}, .childGap = 10, .childAlignment = AL_Y}}) {
-        Clay_ElementId wheel = CLAY_IDI("TextColorEditorWheel", index);
-        Bs wb = Interact(wheel);
-        if (gTextColorEditorOpen && gTextColorEditIndex == index)
-            TextWheelLogic(index, wheel);
-        if (gTextWheelDrag[index]) {
-            Color c = gTextAppearance[index];
-            snprintf(gTextColorHex, sizeof(gTextColorHex), "#%02X%02X%02X",
-                     (unsigned)c.r, (unsigned)c.g, (unsigned)c.b);
-            gTextColorHexInvalid = false;
-        }
-        Vector2 puck = gTextWheelPuck[index];
-        Color color = gTextAppearance[index];
-        CLAY(wheel, {.layout = {.sizing = {FIX(82), FIX(82)}},
-                     .custom = {.customData = NC(K_WHEEL, C_CARD,
-                         (Clay_Color){puck.x, puck.y, 0, 0},
-                         (Clay_Color){color.r, color.g, color.b, color.a},
-                         1.f, fmaxf(wb.hover * .6f, gTextWheelDrag[index] ? 1.f : 0.f), 1)}}) {}
+}
 
-        CLAY(CLAY_IDI("TextColorEditorHexColumn", index), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 6}}) {
-            RightPanelTx("Hex color", 13, C_MUTED, 0);
-            CLAY(CLAY_IDI("TextColorEditorHexRow", index), {.layout = {.sizing = {GROW, FIX(34)}, .childGap = 7, .childAlignment = AL_Y}}) {
-                CLAY(field, {.layout = {.sizing = {GROW, FIX(34)}, .padding = {9, 5, 0, 0}, .childAlignment = AL_Y},
-                             .backgroundColor = C_RFIELD,
-                             .cornerRadius = CLAY_CORNER_RADIUS(9),
-                             .border = {.color = gTextColorHexInvalid ? RGB(190, 78, 83) :
-                                        Mix(C_RCARDB, RGB(100, 104, 114), (fb.hover + (gTextColorHexFocused ? .7f : 0.f)) * .4f),
-                                        .width = CLAY_BORDER_OUTSIDE(1)}}) {
-                    RightPanelTx(gTextColorHex[0] ? gTextColorHex : "#RRGGBB", 14,
-                       gTextColorHexInvalid ? RGB(238, 126, 130) : C_TEXT, 0);
-                }
-                Clay_ElementId applyId = CLAY_IDI("TextColorHexApply", index);
-                Bs ab = Interact(applyId);
-                CLAY(applyId, {.layout = {.sizing = {FIX(58), FIX(34)}, .childAlignment = AL_C},
-                               .backgroundColor = BtnBg(C_CARD, RGB(48, 50, 57), ab),
-                               .cornerRadius = CLAY_CORNER_RADIUS(9)}) {
-                    RightPanelTx("Apply", 13, C_TEXT, 0);
-                }
-                if (ab.clicked) TextColorHexApply(index);
-            }
-            RightPanelTx(gTextColorHexInvalid ? "Use #RRGGBB or #RRGGBBAA" : "Drag the wheel or enter a hex code",
-               11.5f, gTextColorHexInvalid ? RGB(210, 118, 122) : C_MUTED, 0);
+static Clay_Color TextFade(Clay_Color c, float t) { c.a *= t; return c; }
+
+/* Round colour orb + chevron. Opens/closes the floating picker for that colour. */
+static void TextOrbButton(int index) {
+    Clay_ElementId id = CLAY_IDI("TextOrb", index);
+    Bs b = Interact(id);
+    bool active = gTextColorEditorOpen && gTextColorEditIndex == index;
+    if (b.clicked) {
+        if (active) {
+            gTextColorEditorOpen = false;
+            gTextColorHexFocused = false;
+            gTextColorHexInvalid = false;
+        } else {
+            gTextColorEditIndex = index;
+            TextColorHexLoad(index);
+            gTextColorHexFocused = false;
+            gTextColorHexReplaceOnType = false;
+            gTextColorEditorOpen = true;
         }
-        }
+        gTextInputFocused = false;
+        gTextFocusStartedAt = 0.0;
+    }
+    Color color = gTextAppearance[index];
+    CLAY(id, {.layout = {.sizing = {FIT, FIX(30)}, .padding = {5, 8, 0, 0}, .childGap = 6, .childAlignment = AL_Y},
+              .backgroundColor = Mix(C_RFIELD, RGB(46, 47, 54), b.hover * .5f + (active ? .5f : 0.f)),
+              .cornerRadius = CLAY_CORNER_RADIUS(15),
+              .border = {.color = Mix(RGB(58, 60, 68), RGB(120, 124, 134), b.hover * .5f + (active ? .5f : 0.f)),
+                         .width = CLAY_BORDER_OUTSIDE(1)}}) {
+        CLAY_AUTO_ID({.layout = {.sizing = {FIX(20), FIX(20)}},
+                      .backgroundColor = (Clay_Color){color.r, color.g, color.b, 255},
+                      .cornerRadius = CLAY_CORNER_RADIUS(10),
+                      .border = {.color = RGB(236, 238, 243), .width = CLAY_BORDER_OUTSIDE(1)}}) {}
+        IconV(active ? I_CHEV_UP : I_CHEV_DN, 12, C_DIM, 1.f);
     }
 }
 
-static double gTextColorLastClickAt[4];
-
-static void TextColorRow(int index, const char *label, float editorT) {
-    Clay_ElementId row = CLAY_IDI("TextColorLabel", index);
-    CLAY(row, {.layout = {.sizing = {GROW, FIX(34)}, .childAlignment = AL_Y}}) {
-        RightPanelTx(label, 15, C_DIM, 0);
-        HSPACE
-        Clay_ElementId swatch = CLAY_IDI("TextColorSwatch", index);
-        Bs b = Interact(swatch);
-        if (b.clicked) {
-            double now = GetTime();
-            bool doubleClick = gTextColorLastClickAt[index] > 0.0 &&
-                               now - gTextColorLastClickAt[index] <= .42;
-            gTextColorLastClickAt[index] = doubleClick ? 0.0 : now;
-            if (doubleClick) {
-                /* A deliberate double-click expands the editor; single clicks
-                   no longer make the inspector jump while selecting a row. */
-                if (gTextColorEditIndex == index && gTextColorEditorOpen) {
-                    gTextColorEditorOpen = false;
-                    gTextColorHexFocused = false;
-                    gTextColorHexInvalid = false;
-                } else {
-                    gTextColorEditIndex = index;
-                    TextColorHexLoad(index);
-                    gTextColorHexFocused = false;
-                    gTextColorHexReplaceOnType = false;
-                    gTextColorEditorOpen = true;
-                }
-                gTextInputFocused = false;
-                gTextFocusStartedAt = 0.0;
-            }
-        }
-        Color color = gTextAppearance[index];
-        CLAY(swatch, {.layout = {.sizing = {FIX(52), FIX(24)}},
-                      .backgroundColor = RGB(47, 49, 55),
-                      .cornerRadius = CLAY_CORNER_RADIUS(9),
-                      .border = {.color = Mix(RGB(86, 89, 98), RGB(180, 184, 194), b.hover * .5f),
-                                 .width = CLAY_BORDER_OUTSIDE(1)}}) {
-            CLAY_AUTO_ID({.layout = {.sizing = {GROW, GROW}, .padding = CLAY_PADDING_ALL(2)},
-                          .backgroundColor = (Clay_Color){color.r, color.g, color.b, color.a},
-                          .cornerRadius = CLAY_CORNER_RADIUS(7)}) {}
-        }
+static void TextSwitchOnly(const char *idName, bool *value) {
+    Clay_ElementId id = TextDynamicElementId(idName);
+    Bs b = Interact(id);
+    if (b.clicked) *value = !*value;
+    float on = Anim(id.id + 0x5a31u, *value ? 1.f : 0.f, 22.f);
+    CLAY_AUTO_ID({.layout = {.sizing = {FIX(42), FIX(24)}}}) {
+        CLAY(id, {.layout = {.sizing = {FIX(42), FIX(24)}},
+                  .custom = {.customData = NC(K_SWITCH, C_CARD, C_CARD, C_CARD, on, b.hover * .55f, 0)}}) {}
     }
-    if (gTextColorEditIndex == index && editorT > .004f) {
-        float editorHeight = (index == 0 ? 96.f : 132.f) * editorT;
-        CLAY(CLAY_IDI("TextColorEditorWrap", index),
-             {.layout = {COLM, .sizing = {GROW, CLAY_SIZING_FIXED(editorHeight)}},
-              .clip = {.horizontal = true, .vertical = true}}) {
-            TextColorHexEditor(index);
+}
+
+/* Label + grey slider + typed value box. Slider and box edit the same value in real units. */
+static void TextParamRow(int n, const char *label, float labelW, float *value, float lo, float hi,
+                         const char *unit, int decimals, float boxW, float dim) {
+    float norm = hi > lo ? Clampf((*value - lo) / (hi - lo), 0.f, 1.f) : 0.f;
+    CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(28)}, .childGap = 10, .childAlignment = AL_Y}}) {
+        CLAY_AUTO_ID({.layout = {.sizing = {FIX(labelW), FIT}}}) { RightPanelTx(label, 13.5f, TextFade(C_MUTED, dim), 0); }
+        Clay_ElementId sid = CLAY_IDI("TextParamSlider", n);
+        Bs sb = Interact(sid);
+        static bool dragging[8];
+        FxSliderLogic(sid, &norm, &dragging[n & 7], 7.f);
+        if (dragging[n & 7]) *value = lo + norm * (hi - lo);
+        CLAY(sid, {.layout = {.sizing = {GROW, FIX(18)}},
+                   .custom = {.customData = NC(K_SLIDER, RGB(40, 42, 48), RGB(150, 152, 160), C_CARD, norm,
+                                               (sb.hover + (dragging[n & 7] ? 1.f : 0.f)) * 1.5f, 0)}}) {}
+        float shown = *value;
+        if (ValBoxTyped(CLAY_IDI("TextParamValue", n), &shown, unit, boxW, 26, 13.f, 11.f, 8, lo, hi, decimals))
+            *value = Clampf(shown, lo, hi);
+    }
+}
+
+/* Floating picker: appears beside the Appearance card, fading and sliding in from the right. */
+static void TextColorPopover(Clay_ElementId anchor, float t) {
+    int index = gTextColorEditIndex;
+    if (index < 0 || index > 3 || t <= .004f) return;
+    static const char *names[4] = {"Text color", "Outline color", "Shadow color", "Background color"};
+    Clay_ElementId field = CLAY_IDI("TextColorHexField", index);
+    Bs fb = Interact(field);
+    if (fb.clicked) {
+        gTextColorHexFocused = true;
+        gTextColorHexReplaceOnType = true;
+        gTextInputFocused = false;
+        gTextFocusStartedAt = 0.0;
+    }
+    TextColorPopoverKeys(index, field, fb);
+    Clay_ElementId wheel = CLAY_IDI("TextColorEditorWheel", index);
+    Bs wb = Interact(wheel);
+    if (gTextColorEditorOpen) TextWheelLogic(index, wheel);
+    if (gTextWheelDrag[index]) {
+        Color c = gTextAppearance[index];
+        snprintf(gTextColorHex, sizeof(gTextColorHex), "#%02X%02X%02X", (unsigned)c.r, (unsigned)c.g, (unsigned)c.b);
+        gTextColorHexInvalid = false;
+    }
+    CLAY(CLAY_ID("TextColorPopover"),
+         {.layout = {COLM, .sizing = {FIX(236), FIT}, .padding = {14, 14, 14, 14}, .childGap = 12},
+          .backgroundColor = TextFade(RGB(26, 27, 32), t),
+          .cornerRadius = CLAY_CORNER_RADIUS(18),
+          .border = {.color = TextFade(RGB(56, 58, 66), t), .width = CLAY_BORDER_OUTSIDE(1)},
+          .floating = {.attachTo = CLAY_ATTACH_TO_ELEMENT_WITH_ID, .parentId = anchor.id,
+                       .attachPoints = {.element = CLAY_ATTACH_POINT_RIGHT_TOP, .parent = CLAY_ATTACH_POINT_LEFT_TOP},
+                       .offset = {-10.f + (1.f - t) * 14.f, 0.f}, .zIndex = 60}}) {
+        RightPanelTx(names[index], 15, TextFade(C_TEXT, t), 1);
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(150)}, .childAlignment = AL_C}}) {
+            Vector2 puck = gTextWheelPuck[index];
+            Color color = gTextAppearance[index];
+            CLAY(wheel, {.layout = {.sizing = {FIX(150), FIX(150)}},
+                         .custom = {.customData = NC(K_WHEEL, TextFade(C_CARD, t),
+                             (Clay_Color){puck.x, puck.y, 0, 0},
+                             (Clay_Color){color.r, color.g, color.b, color.a},
+                             1.f, fmaxf(wb.hover * .6f, gTextWheelDrag[index] ? 1.f : 0.f), 1)}}) {}
+        }
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(34)}, .childGap = 7, .childAlignment = AL_Y}}) {
+            CLAY(field, {.layout = {.sizing = {GROW, FIX(34)}, .padding = {10, 5, 0, 0}, .childAlignment = AL_Y},
+                         .backgroundColor = TextFade(C_RFIELD, t),
+                         .cornerRadius = CLAY_CORNER_RADIUS(10),
+                         .border = {.color = TextFade(gTextColorHexInvalid ? RGB(190, 78, 83) :
+                                    Mix(C_RCARDB, RGB(100, 104, 114), (fb.hover + (gTextColorHexFocused ? .7f : 0.f)) * .4f), t),
+                                    .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                RightPanelTx(gTextColorHex[0] ? gTextColorHex : "#RRGGBB", 14,
+                             TextFade(gTextColorHexInvalid ? RGB(238, 126, 130) : C_TEXT, t), 0);
+            }
+            Clay_ElementId applyId = CLAY_IDI("TextColorHexApply", index);
+            Bs ab = Interact(applyId);
+            CLAY(applyId, {.layout = {.sizing = {FIX(54), FIX(34)}, .childAlignment = AL_C},
+                           .backgroundColor = TextFade(BtnBg(C_CARD, RGB(48, 50, 57), ab), t),
+                           .cornerRadius = CLAY_CORNER_RADIUS(10)}) {
+                RightPanelTx("Apply", 13, TextFade(C_TEXT, t), 0);
+            }
+            if (ab.clicked) TextColorHexApply(index);
+        }
+        if (gTextColorHexInvalid)
+            RightPanelTx("Use #RRGGBB or #RRGGBBAA", 11.5f, TextFade(RGB(210, 118, 122), t), 0);
+        static const Color presets[6] = {{255, 255, 255, 255}, {96, 150, 255, 255}, {255, 130, 200, 255},
+                                         {110, 214, 255, 255}, {120, 236, 190, 255}, {255, 200, 150, 255}};
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(26)}, .childGap = 8, .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}}}) {
+            for (int i = 0; i < 6; i++) {
+                Clay_ElementId pid = CLAY_IDI("TextColorPreset", index * 8 + i);
+                Bs pb = Interact(pid);
+                if (pb.clicked) {
+                    Color keep = gTextAppearance[index];
+                    gTextAppearance[index] = (Color){presets[i].r, presets[i].g, presets[i].b, keep.a};
+                    TextColorHexLoad(index);
+                }
+                CLAY(pid, {.layout = {.sizing = {FIX(24), FIX(24)}},
+                           .backgroundColor = TextFade((Clay_Color){presets[i].r, presets[i].g, presets[i].b, 255}, t),
+                           .cornerRadius = CLAY_CORNER_RADIUS(12),
+                           .border = {.color = TextFade(Mix(RGB(70, 72, 80), RGB(236, 238, 243), pb.hover), t),
+                                      .width = CLAY_BORDER_OUTSIDE(1)}}) {}
+            }
         }
     }
 }
@@ -3558,6 +3641,7 @@ static void TextStyleToggle(const char *idName, const char *label, bool *value) 
     }
 }
 
+static double gTextColorLastClickAt[4];
 static void TextColorEditorReset(void) {
     gTextColorEditorOpen = false;
     gTextColorEditIndex = -1;
@@ -4184,10 +4268,75 @@ static void TextView(void) {
         gTextColorEditIndex = -1;
     /* Appearance: color swatches open a compact hex editor; style rows stay flat. */
     TEXT_CARD_BEGIN("TextLookCard", "Appearance", I_PALETTE, ) 
-        TextColorRow(0, "Text color", textColorEditorT);
-        TextColorRow(1, "Outline color", textColorEditorT);
-        TextColorRow(2, "Shadow color", textColorEditorT);
-        TextColorRow(3, "Background color", textColorEditorT);
+        /* Click outside the picker (and not on an orb) closes it. */
+        if (gTextColorEditorOpen && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+            !Clay_PointerOver(CLAY_ID("TextColorPopover")) &&
+            !Clay_PointerOver(CLAY_IDI("TextOrb", 0)) && !Clay_PointerOver(CLAY_IDI("TextOrb", 1)) &&
+            !Clay_PointerOver(CLAY_IDI("TextOrb", 2)) && !Clay_PointerOver(CLAY_IDI("TextOrb", 3))) {
+            gTextColorEditorOpen = false;
+            gTextColorHexFocused = false;
+            gTextColorHexInvalid = false;
+        }
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(40)}, .childAlignment = AL_Y}}) {
+            RightPanelTx("Text color", 15, C_TEXT, 0);
+            HSPACE
+            TextOrbButton(0);
+        }
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
+        /* Outline */
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(40)}, .childAlignment = AL_Y}}) {
+            CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 1}}) {
+                RightPanelTx("Outline", 15, gTextOutline ? C_TEXT : C_DIM, 0);
+                RightPanelTx("Add an outline to your text.", 12, C_MUTED, 0);
+            }
+            HSPACE
+            TextSwitchOnly("TextOutline", &gTextOutline);
+        }
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .padding = {8, 8, 8, 8}, .childGap = 10, .childAlignment = AL_Y},
+                      .backgroundColor = C_RFIELD, .cornerRadius = CLAY_CORNER_RADIUS(12)}) {
+            TextOrbButton(1);
+            TextParamRow(0, "Thickness", 66, &gTextOutlineW, .5f, 12.f, "px", 1, 66, gTextOutline ? 1.f : .5f);
+        }
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
+        /* Shadow */
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(40)}, .childAlignment = AL_Y}}) {
+            CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 1}}) {
+                RightPanelTx("Shadow", 15, gTextShadow ? C_TEXT : C_DIM, 0);
+                RightPanelTx("Add a shadow for depth.", 12, C_MUTED, 0);
+            }
+            HSPACE
+            TextSwitchOnly("TextShadow", &gTextShadow);
+        }
+        CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .padding = {8, 8, 8, 8}, .childGap = 6},
+                      .backgroundColor = C_RFIELD, .cornerRadius = CLAY_CORNER_RADIUS(12)}) {
+            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 10, .childAlignment = AL_Y}}) {
+                TextOrbButton(2);
+                TextParamRow(1, "Blur", 66, &gTextShadowBlur, 0.f, 24.f, "px", 1, 66, gTextShadow ? 1.f : .5f);
+            }
+            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 10, .childAlignment = AL_Y}}) {
+                CLAY_AUTO_ID({.layout = {.sizing = {FIX(0), FIX(1)}}}) {}
+                TextParamRow(2, "Offset", 66, &gTextShadowOff, 0.f, 24.f, "px", 1, 66, gTextShadow ? 1.f : .5f);
+            }
+        }
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
+        /* Background */
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(40)}, .childAlignment = AL_Y}}) {
+            CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 1}}) {
+                RightPanelTx("Background", 15, gTextBackground ? C_TEXT : C_DIM, 0);
+                RightPanelTx("Add a background behind your text.", 12, C_MUTED, 0);
+            }
+            HSPACE
+            TextSwitchOnly("TextBackground", &gTextBackground);
+        }
+        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .padding = {8, 8, 8, 8}, .childGap = 10, .childAlignment = AL_Y},
+                      .backgroundColor = C_RFIELD, .cornerRadius = CLAY_CORNER_RADIUS(12)}) {
+            TextOrbButton(3);
+            float opacity = gTextAppearance[3].a * 100.f / 255.f;
+            float before = opacity;
+            TextParamRow(3, "Opacity", 66, &opacity, 0.f, 100.f, "%", 0, 66, gTextBackground ? 1.f : .5f);
+            if (fabsf(opacity - before) > .01f) gTextAppearance[3].a = (unsigned char)roundf(Clampf(opacity, 0.f, 100.f) * 2.55f);
+        }
+        TextColorPopover(CLAY_ID("TextLookCard"), textColorEditorT);
     }
     GAPY(26)
     PlutoTextAutoUpdateObserve();

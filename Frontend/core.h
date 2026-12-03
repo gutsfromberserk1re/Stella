@@ -301,6 +301,7 @@ static double gTextCaretT;
 static double gTextFocusStartedAt;
 static bool gTextOutline;
 static bool gTextShadow = true;
+static float gTextOutlineW = 2.f, gTextShadowBlur = 0.f, gTextShadowOff = 4.f;   /* px at 1080p raster */
 static bool gTextBackground;
 static bool gTextInputFocused;
 static bool gTextColorHexFocused;

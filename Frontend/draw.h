@@ -1094,25 +1094,28 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         Vector2 c = {r.x + r.width / 2, r.y + r.height / 2};
         float rad = fminf(r.width, r.height) / 2 - 1;
         float k = fmaxf(1.f, gDpiScale);
+        Color wt = {255, 255, 255, U8(fmaxf(0.f, fminf(255.f, cu->a.a)))};   /* a.a = fade alpha (255 = opaque) */
+        float wal = wt.a / 255.f;
         EnsureWheelTextures(2.f * rad, k);
         /* The whole wheel is a single pre-baked texture (hue ring + soft centre + inset shadow + rim). */
         if (gWheelTex.id) {
             float dw = (float)gWheelTex.width / k;
             DrawTexturePro(gWheelTex, (Rectangle){0, 0, (float)gWheelTex.width, (float)gWheelTex.height},
-                           (Rectangle){roundf(c.x - dw * .5f), roundf(c.y - dw * .5f), dw, dw}, (Vector2){0, 0}, 0.f, WHITE);
-        } else DrawCircleV(c, rad, (Color){40, 41, 46, 255});
+                           (Rectangle){roundf(c.x - dw * .5f), roundf(c.y - dw * .5f), dw, dw}, (Vector2){0, 0}, 0.f, wt);
+        } else DrawCircleV(c, rad, (Color){40, 41, 46, wt.a});
         /* Text colour wheels get the same crisp white edge as their round swatches. */
         if (cu->i != 0)
-            DrawRing(c, fmaxf(0.f, rad - 1.0f), rad + .35f, 0.f, 360.f, 96, (Color){248, 249, 252, 245});
+            DrawRing(c, fmaxf(0.f, rad - 1.0f), rad + .35f, 0.f, 360.f, 96, (Color){248, 249, 252, U8(245.f * wal)});
         /* Puck: soft shadow + white border + fill. Grows a little on hover and more while dragging. */
         Vector2 p = {c.x + cu->b.r * rad, c.y + cu->b.g * rad};
         float s = 1.f + .2f * cu->f;
         if (gPuckTex.id) {
             float sw = (float)gPuckTex.width / k * s;
             DrawTexturePro(gPuckTex, (Rectangle){0, 0, (float)gPuckTex.width, (float)gPuckTex.height},
-                           (Rectangle){p.x - sw * .5f, p.y - sw * .5f, sw, sw}, (Vector2){0, 0}, 0.f, WHITE);
-        } else DrawCircleV(p, 9.f * s, WHITE);
+                           (Rectangle){p.x - sw * .5f, p.y - sw * .5f, sw, sw}, (Vector2){0, 0}, 0.f, wt);
+        } else DrawCircleV(p, 9.f * s, wt);
         Color fill = cu->v > .5f ? RC(cu->c) : (Color){220, 221, 226, 255};
+        fill.a = U8(fill.a * wal);
         if (gPuckFillTex.id) {
             float fw = (float)gPuckFillTex.width / k * s;
             DrawTexturePro(gPuckFillTex, (Rectangle){0, 0, (float)gPuckFillTex.width, (float)gPuckFillTex.height},
