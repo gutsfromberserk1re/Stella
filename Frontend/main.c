@@ -50,10 +50,18 @@
    in parentheses, e.g. (GetMousePosition)(), which bypasses these function-like macros. */
 static bool gMouseBlocked;
 static bool gKeyboardBlocked;
+static bool gCurveEditorOpen;
+static Rectangle gCurvePopupRect;
+static Vector2 StellaInputMousePosition(void) {
+    Vector2 position = (GetMousePosition)();
+    if (gMouseBlocked || (gCurveEditorOpen && CheckCollisionPointRec(position,gCurvePopupRect)))
+        return (Vector2){-10000.f,-10000.f};
+    return position;
+}
 #define IsMouseButtonPressed(button)  (gMouseBlocked ? false : (IsMouseButtonPressed)(button))
 #define IsMouseButtonDown(button)     (gMouseBlocked ? false : (IsMouseButtonDown)(button))
 #define IsMouseButtonReleased(button) (gMouseBlocked ? false : (IsMouseButtonReleased)(button))
-#define GetMousePosition()            (gMouseBlocked ? (Vector2){-10000.f, -10000.f} : (GetMousePosition)())
+#define GetMousePosition()            StellaInputMousePosition()
 #define IsKeyPressed(key)             (gKeyboardBlocked ? false : (IsKeyPressed)(key))
 #define IsKeyDown(key)                (gKeyboardBlocked ? false : (IsKeyDown)(key))
 
@@ -93,6 +101,7 @@ static Clay_ElementDeclaration ClayCompatDeclaration(
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <float.h>
 #include <wchar.h>
 
 
@@ -1631,6 +1640,7 @@ int main(void) {
         DrawPreviewFpsDropdown();
         DrawTimelineContextMenu();
         DrawTimelineBlendModeMenu();
+        DrawTimelineCurvePopup();
         DrawMediaContextMenu();
         DrawMediaDragCard();
         DrawSubtitleTranscribePopup();

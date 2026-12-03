@@ -3576,7 +3576,7 @@ static void TextOrbButton(int index) {
         CLAY_AUTO_ID({.layout = {.sizing = {FIX(22), FIX(22)}},
                       .custom = {.customData = NC(K_TEXT_SWATCH,
                           (Clay_Color){color.r, color.g, color.b, 255},
-                          RGB(244, 246, 250), RGB(244, 246, 250), 0.f, 0.f, 0)}}) {}
+                          RGB(244, 246, 250), RGB(244, 246, 250), 0.f, 0.f, index)}}) {}
         IconV(active ? I_CHEV_UP : I_CHEV_DN, 12, C_DIM, 1.f);
     }
 }

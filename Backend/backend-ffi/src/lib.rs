@@ -2962,7 +2962,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
             if let Some(existing) = list.iter_mut().find(|keyframe| (keyframe["time"].as_f64().unwrap_or(-1.0) - at).abs() < 0.0001) {
                 existing["values"] = request["values"].clone();
             } else {
-                list.push(json!({"time": at, "values": request["values"].clone()}));
+                list.push(json!({"time": at, "values": request["values"].clone(), "curve": [0.3333, 0.3333, 0.6667, 0.6667]}));
             }
             list.sort_by(|a, b| a["time"].as_f64().unwrap_or(0.0).total_cmp(&b["time"].as_f64().unwrap_or(0.0)));
             commit_history_change(backend, before)?;
@@ -3028,6 +3028,26 @@ fn dispatch(request: Value) -> Result<Value, String> {
                 .ok_or("Keyframe could not be found")?;
             list[index]["time"] = json!(to);
             list.sort_by(|a, b| a["time"].as_f64().unwrap_or(0.0).total_cmp(&b["time"].as_f64().unwrap_or(0.0)));
+            commit_history_change(backend, before)?;
+            if live { Ok(json!({"changed": true})) }
+            else { serde_json::to_value(timeline.clone()).map_err(|e| e.to_string()) }
+        }
+        "timeline_set_keyframe_curve" => {
+            let id = request["id"].as_str().ok_or("Clip id is required")?;
+            let at = request["at"].as_f64().filter(|value| value.is_finite()).ok_or("Keyframe time is invalid")?;
+            let points = request["curve"].as_array().filter(|points| points.len() == 4).ok_or("Curve requires four control points")?;
+            let mut curve = [0.0f64; 4];
+            for (index, point) in points.iter().enumerate() {
+                curve[index] = point.as_f64().filter(|value| value.is_finite()).ok_or("Curve control point is invalid")?;
+            }
+            curve[0] = curve[0].clamp(0.0, 1.0); curve[2] = curve[2].clamp(0.0, 1.0);
+            curve[1] = curve[1].clamp(-1.0, 2.0); curve[3] = curve[3].clamp(-1.0, 2.0);
+            let live = request["live"].as_bool().unwrap_or(false);
+            let before = begin_history_change(backend, &timeline, live)?;
+            let clip = timeline.clips.iter_mut().find(|clip| clip.id == id).ok_or_else(|| format!("Clip {id} was not found"))?;
+            let keyframes = clip.extra.get_mut("keyframes").and_then(Value::as_array_mut).ok_or("Clip has no keyframes")?;
+            let keyframe = keyframes.iter_mut().find(|frame| (frame["time"].as_f64().unwrap_or(f64::NAN) - at).abs() < 0.001).ok_or("Keyframe could not be found")?;
+            keyframe["curve"] = json!(curve);
             commit_history_change(backend, before)?;
             if live { Ok(json!({"changed": true})) }
             else { serde_json::to_value(timeline.clone()).map_err(|e| e.to_string()) }

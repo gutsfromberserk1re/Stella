@@ -29,6 +29,81 @@ static bool gExportAspectLock = true;
 static char gExportName[128] = "Untitled Project";
 static char gExportFolder[1024];
 static char gExportFeedback[192];
+static int gExportEditField;
+static int gExportLastClickField;
+static double gExportLastClickAt;
+static char gExportEditText[128];
+static int gExportEditLength;
+static bool gExportReplaceOnType;
+static Rectangle gExportEditBounds;
+static int ExportClampWidth(int value);
+static int ExportClampHeight(int value);
+static bool ExportPressed(void);
+static bool ExportHover(Rectangle rect);
+
+static void ExportBeginTextEdit(int field) {
+    gExportEditField = field;
+    if (field == 1) snprintf(gExportEditText,sizeof(gExportEditText),"%d",gExportWidth);
+    else if (field == 2) snprintf(gExportEditText,sizeof(gExportEditText),"%d",gExportHeight);
+    else snprintf(gExportEditText,sizeof(gExportEditText),"%s",gExportName);
+    gExportEditLength = (int)strlen(gExportEditText);
+    gExportReplaceOnType = true;
+}
+
+static void ExportCommitTextEdit(void) {
+    if (gExportEditField == 1 || gExportEditField == 2) {
+        long parsed = strtol(gExportEditText,NULL,10);
+        int value = (int)(parsed < 16 ? 16 : parsed > 8192 ? 8192 : parsed);
+        if (gExportEditField == 1) {
+            gExportWidth = ExportClampWidth(value);
+            gExportHeight = ExportClampHeight((int)lround((double)gExportWidth * 1080.0 / 1920.0));
+        } else {
+            gExportHeight = ExportClampHeight(value);
+            gExportWidth = ExportClampWidth((int)lround((double)gExportHeight * 1920.0 / 1080.0));
+        }
+        gExportPreset = 4;
+    } else if (gExportEditField == 3) {
+        while (gExportEditLength > 0 && (gExportEditText[gExportEditLength-1] == ' ' || gExportEditText[gExportEditLength-1] == '.'))
+            gExportEditText[--gExportEditLength] = 0;
+        if (gExportEditLength > 0) snprintf(gExportName,sizeof(gExportName),"%s",gExportEditText);
+    }
+    gExportEditField = 0;
+}
+
+static void ExportTextInputTick(void) {
+    if (!gExportEditField) return;
+    if (IsKeyPressed(KEY_ESCAPE)) { gExportEditField = 0; return; }
+    if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) { ExportCommitTextEdit(); return; }
+    if (IsKeyPressed(KEY_BACKSPACE) && gExportEditLength > 0) {
+        if (gExportReplaceOnType) { gExportEditText[0]=0; gExportEditLength=0; gExportReplaceOnType=false; }
+        else gExportEditText[--gExportEditLength] = 0;
+    }
+    int ch;
+    while ((ch = GetCharPressed()) != 0) {
+        bool accepted = gExportEditField == 3
+            ? ((ch >= 32 && ch < 127 && ch != '/' && ch != '\\' && ch != ':' && ch != '*' && ch != '?' && ch != '"' && ch != '<' && ch != '>' && ch != '|'))
+            : (ch >= '0' && ch <= '9');
+        if (accepted && gExportEditLength < (int)sizeof(gExportEditText)-1) {
+            if (gExportReplaceOnType) { gExportEditText[0]=0; gExportEditLength=0; gExportReplaceOnType=false; }
+            gExportEditText[gExportEditLength++] = (char)ch;
+            gExportEditText[gExportEditLength] = 0;
+        }
+    }
+}
+
+static void ExportTextEditClick(int field, Rectangle bounds) {
+    if (!ExportPressed() || !ExportHover(bounds)) return;
+    double now = GetTime();
+    if (gExportLastClickField == field && now-gExportLastClickAt < .42) {
+        ExportBeginTextEdit(field);
+        gExportEditBounds = bounds;
+        gExportLastClickField = 0;
+    } else {
+        if (gExportEditField) ExportCommitTextEdit();
+        gExportLastClickField = field;
+        gExportLastClickAt = now;
+    }
+}
 
 static const char *gExportImageLabels[] = {"PNG", "JPG", "WebP", "AVIF"};
 static const char *gExportImageExts[] = {"png", "jpg", "webp", "avif"};
@@ -108,7 +183,11 @@ static void UpdateExportPanel(void) {
     float follow = 1.f - expf(-22.f * dt);
     gExportPanelT += (target - gExportPanelT) * follow;
     if (fabsf(target - gExportPanelT) < .001f) gExportPanelT = target;
-    if (gExportPanelOpen && IsKeyPressed(KEY_ESCAPE)) gExportPanelOpen = false;
+    if (gExportPanelOpen && IsKeyPressed(KEY_ESCAPE)) {
+        if (gExportEditField) ExportCommitTextEdit();
+        gExportPanelOpen = false;
+    }
+    ExportTextInputTick();
 
     /* Real export progress. The shown value only ever moves forward, eases toward the backend's
        number (so 1% steps look continuous) and can never run ahead of what was reported. */
@@ -282,11 +361,13 @@ static void ExportDrawFormatCard(Rectangle card, float s) {
 }
 
 static void ExportDrawDimensionField(Rectangle field, const char *label, int value, bool isWidth, float s) {
+    int fieldId = isWidth ? 1 : 2;
+    ExportTextEditClick(fieldId, field);
     FillRR(field, 12.f * s, EXPORT_C_FIELD);
     StrokeRR(field, 12.f * s, 1.f, (Color){43, 44, 50, 255});
     ExportText(label, field.x + 12.f * s, field.y + (field.height - 14.f * s) * .5f - 1.f, 14.f * s,
                (Color){143, 147, 157, 255});
-    const char *number = TextFormat("%d", value);
+    const char *number = gExportEditField == fieldId ? gExportEditText : TextFormat("%d", value);
     float numberSize = 17.f * s;
     float valueX = field.x + 40.f * s;
     ExportText(number, valueX, field.y + (field.height - numberSize) * .5f - 1.f, numberSize,
@@ -294,6 +375,8 @@ static void ExportDrawDimensionField(Rectangle field, const char *label, int val
     float valueW = ExportTextWidth(number, numberSize);
     ExportText("px", valueX + valueW + 4.f * s, field.y + (field.height - 12.f * s) * .5f + 1.f, 12.f * s,
                (Color){143, 147, 157, 255});
+    if (gExportEditField == fieldId && (int)(GetTime()*2.0)%2 == 0)
+        DrawLineEx((Vector2){valueX+valueW+1.f,field.y+11.f*s},(Vector2){valueX+valueW+1.f,field.y+field.height-10.f*s},1.2f,EXPORT_C_TEXT);
     const float half = field.height * .5f;
     Rectangle up = {field.x + field.width - 28.f * s, field.y + 2.f * s, 24.f * s, half - 2.f * s};
     Rectangle down = {field.x + field.width - 28.f * s, field.y + half, 24.f * s, half - 2.f * s};
@@ -306,8 +389,8 @@ static void ExportDrawDimensionField(Rectangle field, const char *label, int val
     DrawIcon(I_CHEV_DN, (Rectangle){down.x + (down.width - icon) * .5f, down.y + (down.height - icon) * .5f, icon, icon},
              downHover ? EXPORT_C_TEXT : EXPORT_C_MUTED, 0.f);
     int step = (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT)) ? 10 : 1;
-    if (upHover && ExportPressed()) ExportChangeDimension(isWidth, step);
-    if (downHover && ExportPressed()) ExportChangeDimension(isWidth, -step);
+    if (!gExportEditField && upHover && ExportPressed()) ExportChangeDimension(isWidth, step);
+    if (!gExportEditField && downHover && ExportPressed()) ExportChangeDimension(isWidth, -step);
 }
 
 static void ExportDrawSizeCard(Rectangle card, float s) {
@@ -388,9 +471,15 @@ static void ExportDrawSaveCard(Rectangle card, float s) {
     const char *ext = gExportTab == 0 ? gExportImageExts[gExportImageFormat] : gExportVideoExts[gExportVideoFormat];
     const float rowH = 46.f * s, nameSize = 16.f * s;
     Rectangle filename = {x, y, w, rowH};
+    ExportTextEditClick(3, filename);
     FillRR(filename, 12.f * s, EXPORT_C_FIELD);
-    ExportText(gExportName, filename.x + 16.f * s, filename.y + (rowH - nameSize) * .5f - 1.f, nameSize,
+    const char *shownName = gExportEditField == 3 ? gExportEditText : gExportName;
+    ExportText(shownName, filename.x + 16.f * s, filename.y + (rowH - nameSize) * .5f - 1.f, nameSize,
                (Color){236, 236, 240, 255});
+    if (gExportEditField == 3 && (int)(GetTime()*2.0)%2 == 0) {
+        float caretX = filename.x + 16.f*s + ExportTextWidth(gExportEditText,nameSize);
+        DrawLineEx((Vector2){caretX,filename.y+12.f*s},(Vector2){caretX,filename.y+rowH-12.f*s},1.2f,EXPORT_C_TEXT);
+    }
     char extension[24];
     snprintf(extension, sizeof(extension), ".%s", ext);
     float extW = ExportTextWidth(extension, nameSize);
@@ -493,6 +582,7 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
     Rectangle button = {innerX, footer.y + 30.f * s, innerW, 58.f * s};
     const float radius = 22.f * s;
     bool hover = (canExport || busy) && ExportHover(button);
+    if (hover && ExportPressed() && canExport && gExportEditField) ExportCommitTextEdit();
     const bool lit = canExport || busy || done;
     FillRR(button, radius, lit ? (hover ? (Color){228, 230, 235, 255} : (Color){244, 244, 246, 255})
                                : (Color){42, 43, 49, 255});
@@ -546,8 +636,13 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
 
 static void DrawExportPanel(void) {
     if (gExportPanelT < .005f) return;
-    /* The saved file takes the project's name (rename it by double-clicking the title). */
-    snprintf(gExportName, sizeof(gExportName), "%s", gProjectName);
+    /* Mirror project renames until the user gives the export its own name. */
+    static char lastProjectName[128];
+    if (strcmp(lastProjectName,gProjectName)!=0) {
+        if (!lastProjectName[0] || strcmp(gExportName,lastProjectName)==0)
+            snprintf(gExportName,sizeof(gExportName),"%s",gProjectName);
+        snprintf(lastProjectName,sizeof(lastProjectName),"%s",gProjectName);
+    }
 
     const int screenW = GetScreenWidth();
     const int screenH = GetScreenHeight();
@@ -559,6 +654,8 @@ static void DrawExportPanel(void) {
     float x = (float)screenW - width - 8.f + (1.f - gExportPanelT) * (width + 22.f);
     Rectangle panel = {x, y, width, height};
     Vector2 mouse = (GetMousePosition)();
+    if (gExportEditField && ExportPressed() && !CheckCollisionPointRec(mouse,gExportEditBounds))
+        ExportCommitTextEdit();
 
     Color scrim = (Color){5, 6, 8, (unsigned char)(54.f * gExportPanelT)};
     FillRR((Rectangle){0.f, 0.f, (float)screenW, (float)screenH}, 0.f, scrim);

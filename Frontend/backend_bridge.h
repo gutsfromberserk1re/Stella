@@ -950,6 +950,23 @@ static bool PlutoSyncTimeline(const char *json) {
                     if (PlutoJsonNumberRange(kb, ke, "time", &kt)) {
                         TimelineKeyframeUi *keyframe = &clip->keyframes[clip->keyframeCount++];
                         keyframe->time = (float)kt;
+                        keyframe->curve[0] = .3333f; keyframe->curve[1] = .3333f;
+                        keyframe->curve[2] = .6667f; keyframe->curve[3] = .6667f;
+                        const char *curve = strstr(kb, "\"curve\":[");
+                        if (curve && curve < ke) {
+                            const char *cp = strchr(curve, '[');
+                            if (cp) {
+                                cp++;
+                                for (int ci = 0; ci < 4; ci++) {
+                                    char *next = NULL;
+                                    double cv = strtod(cp, &next);
+                                    if (next == cp || !isfinite(cv)) break;
+                                    keyframe->curve[ci] = (float)cv;
+                                    cp = next;
+                                    while (*cp == ' ' || *cp == ',') cp++;
+                                }
+                            }
+                        }
                         static const char *valuePaths[6] = {
                             "values.x", "values.y", "values.scaleW", "values.scaleH", "values.rotation", "values.opacity"
                         };
@@ -2131,6 +2148,19 @@ static bool PlutoTimelineMoveKeyframe(int index, float from, float to, bool live
         }
         gPreviewDirty = true;
     }
+    return okay;
+}
+
+static bool PlutoTimelineSetKeyframeCurve(float at, const float curve[4], bool live) {
+    if (!curve || gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return false;
+    char id[128], request[512];
+    PlutoJsonEscape(gTimelineClips[gTimelineSelected].id, id, sizeof(id));
+    snprintf(request, sizeof(request),
+        "{\"command\":\"timeline_set_keyframe_curve\",\"id\":\"%s\",\"at\":%.6f,\"curve\":[%.5f,%.5f,%.5f,%.5f],\"live\":%s}",
+        id, at, curve[0], curve[1], curve[2], curve[3], live ? "true" : "false");
+    if (live) gTimelinePropertyEditOpen = true;
+    bool okay = live ? PlutoTimelineCallFast(request) : PlutoTimelineCall(request);
+    if (okay) gPreviewDirty = true;
     return okay;
 }
 

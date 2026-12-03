@@ -59,6 +59,7 @@ enum {
     I_KF_DIAMOND, I_KF_DIAMOND_MINUS, I_ZOOM_OUT, I_ZOOM_IN, I_MAGNET, I_FILM, I_BOWTIE, I_SPARKLE, I_BLUR, I_PEN,
     I_MINIMIZE, I_MAXIMIZE, I_CLOSE, I_ALIGN_LEFT, I_ALIGN_CENTER, I_ALIGN_RIGHT, I_BOLD, I_ITALIC, I_UNDERLINE,
     I_PLAYHEAD_CUT,
+    I_CURVE,
     K_APP_LOGO = 99,
     K_THUMB = 100, K_KNOB, K_WHEEL, K_SWITCH, K_SLIDER, K_ROTRULER, K_RULER, K_PREVIEW,
     K_CLIP, K_SCROLLBAR, K_PILL, K_FILTER, K_CHIP, K_GLOW, K_SPLIT, K_ROT_ICON, K_VSLIDER, K_IMPORT, K_TRANSITION, K_BLIP, K_MEDIA_FOLDER, K_TOOL_ICON, K_RAISED, K_TEXT_SWATCH
@@ -84,6 +85,7 @@ static Rectangle gPointerClipRect;
 static bool StellaTextPopupAllowsElement(Clay_ElementId id);
 static bool StellaPointerOver(Clay_ElementId id) {
     if (!Clay_PointerOver(id)) return false;
+    if (gCurveEditorOpen && CheckCollisionPointRec(GetMousePosition(),gCurvePopupRect)) return false;
     if (!StellaTextPopupAllowsElement(id)) return false;
     if (gPointerClipActive) {
         Vector2 m = GetMousePosition();
@@ -597,6 +599,7 @@ typedef struct {
     float time;
     float value[6]; /* x, y, scaleW, scaleH, rotation, opacity (%) */
     unsigned valueMask;
+    float curve[4]; /* cubic-bezier control points; defaults to linear */
 } TimelineKeyframeUi;
 
 enum { KF_X = 1u << 0, KF_Y = 1u << 1, KF_SCALE_W = 1u << 2,
@@ -617,6 +620,19 @@ static float gKeyframeDragTime;
 /* The selected marker remains outlined after mouse release. */
 static int gSelectedKeyframeClip = -1;
 static float gSelectedKeyframeTime = -1.f;
+/* Keyframe curve editor popup state. A curve belongs to the selected keyframe
+   and controls interpolation from that keyframe to the next one. */
+static Rectangle gCurveButtonBounds;
+static int gCurvePreset;
+static float gCurvePoints[4] = {.3333f, .3333f, .6667f, .6667f};
+static float gCurveZoom = 1.f, gCurvePanX, gCurvePanY;
+static int gCurveDragHandle = -1;
+static bool gCurveHandPanning;
+static bool gCurvePanMiddle;
+static Vector2 gCurvePanMouse;
+static float gCurvePanStartX, gCurvePanStartY;
+static char gCurveBoundClipId[64];
+static float gCurveBoundKeyTime = -1.f;
 
 static TimelineClipUi gTimelineClips[MAX_TIMELINE_CLIPS];
 static int gTimelineClipCount;

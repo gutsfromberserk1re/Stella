@@ -785,6 +785,11 @@ static const char *gBlendModeValues[] = {
 static bool gBlendModeMenuOpen;
 static Rectangle gBlendModePickerBounds;
 static int gBlendModeSelected;
+static const float gCurvePresetPoints[][4] = {
+    {.3333f, .3333f, .6667f, .6667f}, {.42f, 0.f, 1.f, 1.f},
+    {0.f, 0.f, .58f, 1.f}, {.42f, 0.f, .58f, 1.f}, {.25f, .1f, .25f, 1.f}
+};
+
 
 static int TimelineBlendModeIndex(const char *value) {
     if (!value || !value[0]) return 0;
@@ -860,6 +865,254 @@ static void DrawTimelineBlendModeMenu(void) {
         if (i == gBlendModeSelected)
             TxtAt(0, "✓", row.x + row.width - 18.f, row.y + 4.f, 13.f, (Color){222, 225, 233, 255});
     }
+}
+
+static Rectangle TimelineCurvePopupBounds(void) {
+    float width = 360.f, height = 214.f;
+    float x = gCurveButtonBounds.x - 34.f;
+    float y = gCurveButtonBounds.y - height - 8.f;
+    x = fmaxf(8.f, fminf(x, GetScreenWidth() - width - 8.f));
+    y = fmaxf(8.f, fminf(y, GetScreenHeight() - height - 8.f));
+    return (Rectangle){x, y, width, height};
+}
+
+static Rectangle TimelineCurveGraphRect(Rectangle panel) {
+    return (Rectangle){panel.x + 14.f, panel.y + 42.f, 142.f, 142.f};
+}
+
+static int gCurvePresetSaved;
+static float gCurveSavedPoints[4];
+static void TimelineCurvePresetLoad(void) {
+    static bool loaded;
+    if (loaded) return;
+    loaded = true;
+#ifdef _WIN32
+    wchar_t root[32768], folder[32768], path[32768];
+    DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA",root,(DWORD)(sizeof(root)/sizeof(root[0])));
+    if (!size || size >= sizeof(root)/sizeof(root[0])) return;
+    if (swprintf(folder,sizeof(folder)/sizeof(folder[0]),L"%ls\\Stella",root)<0 ||
+        swprintf(path,sizeof(path)/sizeof(path[0]),L"%ls\\curve-preset.txt",folder)<0) return;
+    CreateDirectoryW(folder,NULL);
+    FILE *file = _wfopen(path,L"r");
+    if (!file) return;
+    int read = fscanf(file,"%f,%f,%f,%f",&gCurveSavedPoints[0],&gCurveSavedPoints[1],&gCurveSavedPoints[2],&gCurveSavedPoints[3]);
+    fclose(file);
+    if (read == 4) {
+        if (!isfinite(gCurveSavedPoints[0])) gCurveSavedPoints[0]=.25f;
+        if (!isfinite(gCurveSavedPoints[1])) gCurveSavedPoints[1]=.1f;
+        if (!isfinite(gCurveSavedPoints[2])) gCurveSavedPoints[2]=.25f;
+        if (!isfinite(gCurveSavedPoints[3])) gCurveSavedPoints[3]=1.f;
+        gCurveSavedPoints[0]=fmaxf(0.f,fminf(1.f,gCurveSavedPoints[0]));
+        gCurveSavedPoints[2]=fmaxf(0.f,fminf(1.f,gCurveSavedPoints[2]));
+        gCurveSavedPoints[1]=fmaxf(-1.f,fminf(2.f,gCurveSavedPoints[1]));
+        gCurveSavedPoints[3]=fmaxf(-1.f,fminf(2.f,gCurveSavedPoints[3]));
+        gCurvePresetSaved = 1;
+    }
+#endif
+}
+
+static void TimelineCurvePresetSave(void) {
+#ifdef _WIN32
+    wchar_t root[32768], folder[32768], path[32768];
+    DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA",root,(DWORD)(sizeof(root)/sizeof(root[0])));
+    if (!size || size >= sizeof(root)/sizeof(root[0])) return;
+    if (swprintf(folder,sizeof(folder)/sizeof(folder[0]),L"%ls\\Stella",root)<0 ||
+        swprintf(path,sizeof(path)/sizeof(path[0]),L"%ls\\curve-preset.txt",folder)<0) return;
+    CreateDirectoryW(folder,NULL);
+    FILE *file = _wfopen(path,L"w");
+    if (!file) return;
+    fprintf(file,"%.6f,%.6f,%.6f,%.6f",gCurveSavedPoints[0],gCurveSavedPoints[1],gCurveSavedPoints[2],gCurveSavedPoints[3]);
+    fclose(file);
+#endif
+}
+
+static void TimelineCurveSelectKey(void) {
+    TimelineCurvePresetLoad();
+    if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return;
+    TimelineClipUi *clip = &gTimelineClips[gTimelineSelected];
+    if (clip->keyframeCount <= 0) return;
+    int selected = TimelineSelectedKeyframeIndex(gTimelineSelected);
+    if (selected < 0) {
+        selected = 0;
+        float best = FLT_MAX;
+        for (int i = 0; i < clip->keyframeCount; i++) {
+            float distance = fabsf(clip->keyframes[i].time - gPlayhead);
+            if (distance < best) { best = distance; selected = i; }
+        }
+        gSelectedKeyframeClip = gTimelineSelected;
+        gSelectedKeyframeTime = clip->keyframes[selected].time;
+    }
+    int curveKey = selected == clip->keyframeCount-1 && selected > 0 ? selected-1 : selected;
+    memcpy(gCurvePoints, clip->keyframes[curveKey].curve, sizeof(gCurvePoints));
+    gCurvePreset = -1;
+    for (int i=0;i<4;i++) {
+        bool same=true;
+        for(int p=0;p<4;p++) if(fabsf(gCurvePoints[p]-gCurvePresetPoints[i][p])>.015f) same=false;
+        if(same) { gCurvePreset=i; break; }
+    }
+    if(gCurvePresetSaved) {
+        bool same=true;
+        for(int p=0;p<4;p++) if(fabsf(gCurvePoints[p]-gCurveSavedPoints[p])>.015f) same=false;
+        if(same) gCurvePreset=4;
+    }
+    snprintf(gCurveBoundClipId,sizeof(gCurveBoundClipId),"%s",clip->id);
+    gCurveBoundKeyTime = gSelectedKeyframeTime;
+}
+
+static int TimelineCurveDataKeyIndex(void) {
+    if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return -1;
+    TimelineClipUi *clip=&gTimelineClips[gTimelineSelected];
+    int key=TimelineSelectedKeyframeIndex(gTimelineSelected);
+    if(key<0 || key>=clip->keyframeCount) return -1;
+    /* The final keyframe has no outgoing segment; its visible curve is the
+       incoming segment from the preceding keyframe. */
+    if(key==clip->keyframeCount-1 && key>0) key--;
+    return key;
+}
+
+static void TimelineCurveApply(bool live) {
+    if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return;
+    int key = TimelineCurveDataKeyIndex();
+    if (key < 0) return;
+    TimelineClipUi *clip = &gTimelineClips[gTimelineSelected];
+    memcpy(clip->keyframes[key].curve, gCurvePoints, sizeof(gCurvePoints));
+    (void)PlutoTimelineSetKeyframeCurve(clip->keyframes[key].time, gCurvePoints, live);
+}
+
+static void TimelineCurveLogic(void) {
+    if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount ||
+        gTimelineClips[gTimelineSelected].keyframeCount <= 0) {
+        gCurveEditorOpen = false;
+        gCurveDragHandle = -1;
+        return;
+    }
+    Vector2 mouse = (GetMousePosition)();
+    Rectangle panel = TimelineCurvePopupBounds();
+    gCurvePopupRect = gCurveEditorOpen ? panel : (Rectangle){0,0,0,0};
+    Rectangle button = gCurveButtonBounds;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, button)) {
+        gCurveEditorOpen = !gCurveEditorOpen;
+        if (gCurveEditorOpen) TimelineCurveSelectKey();
+        return;
+    }
+    if (!gCurveEditorOpen) return;
+    if (strcmp(gCurveBoundClipId,gTimelineClips[gTimelineSelected].id)!=0 ||
+        TimelineSelectedKeyframeIndex(gTimelineSelected)<0 ||
+        fabsf(gCurveBoundKeyTime-gSelectedKeyframeTime)>.001f) TimelineCurveSelectKey();
+    Rectangle close = {panel.x + panel.width - 30.f, panel.y + 8.f, 22.f, 22.f};
+    Rectangle graph = TimelineCurveGraphRect(panel);
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, close)) {
+        gCurveEditorOpen = false; gCurveDragHandle = -1; return;
+    }
+    float presetX = panel.x + 168.f, presetY = panel.y + 83.f;
+    for (int i = 0; i < 4; i++) {
+        Rectangle b = {presetX + i * 36.f, presetY, 32.f, 34.f};
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, b)) {
+            memcpy(gCurvePoints, gCurvePresetPoints[i], sizeof(gCurvePoints));
+            gCurvePreset = i;
+            TimelineCurveApply(false);
+            return;
+        }
+    }
+    Rectangle plus = {presetX + 148.f, presetY, 32.f, 34.f};
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, plus)) {
+        memcpy(gCurveSavedPoints, gCurvePoints, sizeof(gCurvePoints));
+        gCurvePresetSaved = 1;
+        gCurvePreset = 4;
+        TimelineCurvePresetSave();
+        return;
+    }
+    Rectangle custom = {presetX + 4.f, presetY + 43.f, 112.f, 26.f};
+    if (gCurvePresetSaved && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, custom)) {
+        memcpy(gCurvePoints, gCurveSavedPoints, sizeof(gCurvePoints));
+        TimelineCurveApply(false);
+        return;
+    }
+    Rectangle zoom = {panel.x + 184.f, panel.y + 169.f, 133.f, 12.f};
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, zoom)) gCurveZoom = .75f + (mouse.x - zoom.x) / zoom.width * 2.25f;
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, zoom)) gCurveZoom = .75f + fmaxf(0.f, fminf(1.f, (mouse.x - zoom.x) / zoom.width)) * 2.25f;
+    if (gCurveEditorOpen && CheckCollisionPointRec(mouse, graph) &&
+        ((gTimelineTool == 1 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) || IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE))) {
+        gCurveHandPanning = true; gCurvePanMiddle = IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE);
+        gCurvePanMouse = mouse; gCurvePanStartX = gCurvePanX; gCurvePanStartY = gCurvePanY;
+    }
+    if (gCurveHandPanning && IsMouseButtonDown(gCurvePanMiddle ? MOUSE_BUTTON_MIDDLE : MOUSE_BUTTON_LEFT)) {
+        gCurvePanX = gCurvePanStartX + (mouse.x - gCurvePanMouse.x) / graph.width;
+        gCurvePanY = gCurvePanStartY + (mouse.y - gCurvePanMouse.y) / graph.height;
+    }
+    if (gCurveHandPanning && IsMouseButtonReleased(gCurvePanMiddle ? MOUSE_BUTTON_MIDDLE : MOUSE_BUTTON_LEFT)) gCurveHandPanning = false;
+    if (gTimelineTool != 1 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, graph)) {
+        float span = 1.f / gCurveZoom;
+        float px1 = graph.x + (gCurvePanX + gCurvePoints[0] * span) * graph.width;
+        float py1 = graph.y + graph.height - (gCurvePanY + gCurvePoints[1] * span) * graph.height;
+        float px2 = graph.x + (gCurvePanX + gCurvePoints[2] * span) * graph.width;
+        float py2 = graph.y + graph.height - (gCurvePanY + gCurvePoints[3] * span) * graph.height;
+        if (hypotf(mouse.x-px1, mouse.y-py1) < 13.f) gCurveDragHandle = 0;
+        else if (hypotf(mouse.x-px2, mouse.y-py2) < 13.f) gCurveDragHandle = 1;
+    }
+    if (gCurveDragHandle >= 0 && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        float span = 1.f / gCurveZoom;
+        int offset = gCurveDragHandle * 2;
+        gCurvePoints[offset] = fmaxf(0.f, fminf(1.f, ((mouse.x - graph.x) / graph.width - gCurvePanX) / span));
+        gCurvePoints[offset + 1] = fmaxf(-1.f, fminf(2.f, ((graph.y + graph.height - mouse.y) / graph.height - gCurvePanY) / span));
+        TimelineCurveApply(true);
+    }
+    if (gCurveDragHandle >= 0 && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+        gCurveDragHandle = -1;
+        PlutoTimelineEndPropertyEdit();
+    }
+}
+
+static void DrawTimelineCurvePopup(void) {
+    if (!gCurveEditorOpen || gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount ||
+        gTimelineClips[gTimelineSelected].keyframeCount <= 0) return;
+    Rectangle p = TimelineCurvePopupBounds(), graph = TimelineCurveGraphRect(p);
+    Vector2 mouse = (GetMousePosition)();
+    FillRR((Rectangle){p.x + 2.f, p.y + 4.f, p.width, p.height}, 13.f, (Color){0,0,0,88});
+    FillRR(p, 13.f, (Color){25,26,31,226});
+    StrokeRR(p, 13.f, 1.f, (Color){91,94,104,210});
+    TxtAt(0, "Animation Curves", p.x + 14.f, p.y + 12.f, 13.f, (Color){226,228,234,255});
+    Rectangle close = {p.x+p.width-30.f,p.y+8.f,22.f,22.f};
+    if (CheckCollisionPointRec(mouse,close)) FillRR(close,6.f,(Color){58,59,67,220});
+    DrawIcon(I_CLOSE,(Rectangle){close.x+5.f,close.y+5.f,12.f,12.f},(Color){189,191,198,255},0.f);
+    TxtAt(0,"Presets",p.x+168.f,p.y+61.f,11.5f,(Color){169,172,181,255});
+    FillRR(graph,8.f,(Color){20,21,25,246});
+    for(int i=1;i<4;i++){
+        float x=graph.x+graph.width*i/4.f,y=graph.y+graph.height*i/4.f;
+        DrawLineEx((Vector2){x,graph.y+4.f},(Vector2){x,graph.y+graph.height-4.f},1.f,(Color){52,54,61,190});
+        DrawLineEx((Vector2){graph.x+4.f,y},(Vector2){graph.x+graph.width-4.f,y},1.f,(Color){52,54,61,190});
+    }
+    float span=1.f/gCurveZoom;
+    BeginScissorMode((int)graph.x,(int)graph.y,(int)graph.width,(int)graph.height);
+    Vector2 a={graph.x+gCurvePanX*graph.width,graph.y+graph.height-gCurvePanY*graph.height};
+    Vector2 d={graph.x+(gCurvePanX+span)*graph.width,graph.y+graph.height-(gCurvePanY+span)*graph.height};
+    Vector2 b={graph.x+(gCurvePanX+gCurvePoints[0]*span)*graph.width,graph.y+graph.height-(gCurvePanY+gCurvePoints[1]*span)*graph.height};
+    Vector2 c={graph.x+(gCurvePanX+gCurvePoints[2]*span)*graph.width,graph.y+graph.height-(gCurvePanY+gCurvePoints[3]*span)*graph.height};
+    DrawLineEx(a,b,1.2f,(Color){157,161,172,220}); DrawLineEx(d,c,1.2f,(Color){157,161,172,220});
+    CubicStroke(a,b,c,d,2.f,(Color){230,145,158,255});
+    DrawCircleV(b,4.2f,(Color){245,246,249,255}); DrawCircleV(c,4.2f,(Color){245,246,249,255});
+    EndScissorMode();
+    for(int i=0;i<4;i++){
+        Rectangle r={p.x+168.f+i*36.f,p.y+83.f,32.f,34.f};
+        bool over=CheckCollisionPointRec(mouse,r);
+        FillRR(r,7.f,(gCurvePreset==i||over)?(Color){54,57,66,235}:(Color){37,39,45,225});
+        Rectangle mini={r.x+4.f,r.y+5.f,r.width-8.f,r.height-10.f};
+        Vector2 a={mini.x,mini.y+mini.height},d={mini.x+mini.width,mini.y};
+        Vector2 b={mini.x+gCurvePresetPoints[i][0]*mini.width,mini.y+mini.height-gCurvePresetPoints[i][1]*mini.height};
+        Vector2 c={mini.x+gCurvePresetPoints[i][2]*mini.width,mini.y+mini.height-gCurvePresetPoints[i][3]*mini.height};
+        DrawLineEx(a,d,1.f,(Color){82,85,95,255});
+        CubicStroke(a,b,c,d,1.5f,(gCurvePreset==i)?(Color){226,153,165,255}:(Color){204,207,215,255});
+    }
+    Rectangle plus={p.x+316.f,p.y+83.f,32.f,34.f};
+    FillRR(plus,7.f,CheckCollisionPointRec(mouse,plus)?(Color){58,60,69,240}:(Color){40,42,48,230});
+    DrawIcon(I_PLUS,(Rectangle){plus.x+9.f,plus.y+9.f,14.f,14.f},(Color){211,213,220,255},0.f);
+    if(gCurvePresetSaved){Rectangle custom={p.x+172.f,p.y+126.f,112.f,26.f};FillRR(custom,7.f,(Color){44,46,53,230});TxtAt(0,"Custom",custom.x+12.f,custom.y+6.f,11.f,(Color){224,226,232,255});}
+    Rectangle zoom={p.x+192.f,p.y+169.f,125.f,3.f};
+    FillRR(zoom,2.f,(Color){75,77,85,255});
+    float t=(gCurveZoom-.75f)/2.25f;
+    DrawCircleV((Vector2){zoom.x+t*zoom.width,zoom.y+1.5f},5.f,(Color){211,213,220,255});
+    DrawIcon(I_ZOOM_OUT,(Rectangle){p.x+170.f,p.y+163.f,14.f,14.f},(Color){171,174,183,255},0.f);
+    DrawIcon(I_ZOOM_IN,(Rectangle){p.x+325.f,p.y+163.f,14.f,14.f},(Color){171,174,183,255},0.f);
 }
 
 static bool TimelineKeyframeAtPointer(Vector2 mouse) {
@@ -1562,6 +1815,7 @@ static void Timeline(void) {
     TimelinePrepareSnapCache();
     TimelineContextLogic();
     TimelineBlendModeLogic();
+    TimelineCurveLogic();
     TimelineUpdateTrimDrag();
     gMediaDropPreviewVisible = false;
     gMediaDropPreviewClip = -1;
@@ -1748,6 +2002,20 @@ static void Timeline(void) {
             Clay_BoundingBox blendPickerBox = Clay_GetElementData(blendPickerId).boundingBox;
             gBlendModePickerBounds = (Rectangle){blendPickerBox.x, blendPickerBox.y, blendPickerBox.width, blendPickerBox.height};
             if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) gBlendModeMenuOpen = false;
+            GAPX(5)
+            Clay_ElementId curveId = CLAY_ID("CurveEditorButton");
+            bool curveEnabled = gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount &&
+                                gTimelineClips[gTimelineSelected].keyframeCount > 0;
+            Bs curveState = Interact(curveId);
+            Color curveBg = gCurveEditorOpen ? (Color){46,49,57,255} : (Color){24,25,29,255};
+            CLAY(curveId, {.layout = {.sizing = {FIX(34), FIX(32)}, .childAlignment = AL_C},
+                           .backgroundColor = curveEnabled ? Mix(curveBg, RGB(47,50,59),curveState.hover*.35f) : RGB(24,25,29),
+                           .cornerRadius = CLAY_CORNER_RADIUS(8),
+                           .border = {.color = curveEnabled ? RGB(53,56,64) : RGB(39,40,44), .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                Icon(I_CURVE,15.f,curveEnabled ? (gCurveEditorOpen ? C_TEXT : C_DIM) : C_MUTED);
+            }
+            Clay_BoundingBox curveBox = Clay_GetElementData(curveId).boundingBox;
+            gCurveButtonBounds = (Rectangle){curveBox.x,curveBox.y,curveBox.width,curveBox.height};
             GAPX(6)
             int keyframeOnPlayhead = TimelineKeyframeAtPlayhead(gTimelineSelected);
             CLAY(CLAY_ID("KfGroup"), {.layout = {.sizing = {FIT, FIX(32)}, .childGap = 8, .childAlignment = AL_Y}}) {

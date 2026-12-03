@@ -633,6 +633,7 @@ static void DrawIcon(int k, Rectangle r, Color c, float v) {
                     LN(.78, .31, .28, .81); LN(.28, .81, .16, .82); LN(.32, .69, .44, .81); break;
     case I_PLAYHEAD_CUT: LN(.5, .08, .5, .92); LN(.13, .28, .38, .46); LN(.13, .72, .38, .54);
                     LN(.62, .46, .87, .28); LN(.62, .54, .87, .72); break;
+    case I_CURVE: LN(.16,.78,.34,.75); LN(.34,.75,.42,.61); LN(.42,.61,.5,.5); LN(.5,.5,.58,.39); LN(.58,.39,.66,.25); LN(.66,.25,.84,.22); break;
     case I_TEXT:    LN(.2, .2, .8, .2); LN(.5, .2, .5, .84); LN(.2, .2, .2, .3); LN(.8, .2, .8, .3); LN(.38, .84, .62, .84); break;
     case I_PEN:     LN(.18, .82, .72, .28); LN(.72, .28, .84, .16); LN(.84, .16, .78, .42); LN(.78, .42, .18, .82); LN(.18, .82, .10, .90); DrawCircleV(P(.72, .28), t * 1.1f, c); break;
     case I_TRASH:   LN(.15, .25, .85, .25); LN(.4, .25, .4, .14); LN(.4, .14, .6, .14); LN(.6, .14, .6, .25);
@@ -901,6 +902,41 @@ static Color LibraryPanelColorAt(float y) {
                    (unsigned char)(32 + (24 - 32) * t + .5f), 255};
 }
 
+typedef struct { unsigned rgb; Texture2D texture; bool ready; } StellaTextSwatchCache;
+static StellaTextSwatchCache gTextSwatchCache[4];
+
+static Texture2D StellaTextSwatchTexture(Color fill, int slot) {
+    unsigned rgb = ((unsigned)fill.r << 16) | ((unsigned)fill.g << 8) | fill.b;
+    slot = slot < 0 ? 0 : slot % 4;
+    StellaTextSwatchCache *cache = &gTextSwatchCache[slot];
+    if (cache->texture.id && cache->ready && cache->rgb == rgb) return cache->texture;
+    Image image = GenImageColor(64, 64, (Color){fill.r, fill.g, fill.b, 0});
+    Color *pixels = (Color *)image.data;
+    const float cx = 31.5f, cy = 31.5f, outer = 30.f, inner = 24.5f;
+    for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) {
+        unsigned rim = 0, red = 0, green = 0, blue = 0;
+        for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
+            float dx = x + (sx + .5f) * .25f - cx, dy = y + (sy + .5f) * .25f - cy;
+            float d2 = dx * dx + dy * dy;
+            if (d2 <= outer * outer) {
+                rim++;
+                Color sample = d2 < inner * inner ? fill : (Color){246,247,250,255};
+                red += sample.r; green += sample.g; blue += sample.b;
+            }
+        }
+        Color c = rim ? (Color){(unsigned char)(red/rim),(unsigned char)(green/rim),(unsigned char)(blue/rim),255}
+                      : (Color){fill.r,fill.g,fill.b,0};
+        c.a = (unsigned char)(rim * 255u / 16u);
+        pixels[y * 64 + x] = c;
+    }
+    if (cache->texture.id) UpdateTexture(cache->texture,image.data);
+    else cache->texture = LoadTextureFromImage(image);
+    UnloadImage(image);
+    if (cache->texture.id) SetTextureFilter(cache->texture, TEXTURE_FILTER_BILINEAR);
+    cache->rgb = rgb; cache->ready = true;
+    return cache->texture;
+}
+
 static void DrawCustom(Cust *cu, Rectangle r) {
     if (cu->kind == K_APP_LOGO) {
         if (gAppLogo.id) {
@@ -943,23 +979,9 @@ static void DrawCustom(Cust *cu, Rectangle r) {
     } break;
 
     case K_TEXT_SWATCH: {
-        /* Text-colour swatches are inset vector circles, not scaled bitmaps.
-           Leave a physical-pixel safety margin around the antialiased rim so it
-           cannot be clipped by the 22px Clay box at fractional Windows DPI scales. */
-        float dpi = fmaxf(1.f, gDpiScale);
-        float minSide = fminf(r.width, r.height);
-        Vector2 centre = {
-            roundf((r.x + r.width * .5f) * dpi) / dpi,
-            roundf((r.y + r.height * .5f) * dpi) / dpi
-        };
-        float radiusPx = fmaxf(2.f, roundf((minSide * .5f - .9f / dpi) * dpi));
-        float radius = radiusPx / dpi;
-        float rimPx = 1.35f;
-        float innerRadius = fmaxf(0.f, radius - rimPx / dpi);
-        Color fill = RC(cu->a);
-        Color rim = RC(cu->b);
-        DrawCircleSector(centre, innerRadius + .15f / dpi, 0.f, 360.f, 256, fill);
-        DrawRing(centre, innerRadius, radius, 0.f, 360.f, 256, rim);
+        Texture2D texture = StellaTextSwatchTexture(RC(cu->a),cu->i);
+        if (texture.id) DrawTexturePro(texture, (Rectangle){0,0,(float)texture.width,(float)texture.height},
+            (Rectangle){r.x+1.f,r.y+1.f,r.width-2.f,r.height-2.f},(Vector2){0,0},0.f,WHITE);
     } break;
 
     case K_MEDIA_FOLDER: {
@@ -1599,32 +1621,6 @@ static void DrawCustom(Cust *cu, Rectangle r) {
             StrokeRR(leftGrip, 2.5f, .8f, gripEdge);
             StrokeRR(rightGrip, 2.5f, .8f, gripEdge);
         }
-        if (clipIndex >= 0 && clipIndex < gTimelineClipCount) {
-            TimelineClipUi *clip = &gTimelineClips[clipIndex];
-            for (int k = 0; k < clip->keyframeCount; k++) {
-                float time = clip->keyframes[k].time;
-                if (time < clip->start || time > clip->start + clip->duration) continue;
-                float x = TimelineClipTimeToScreenX(r.x, clip->start, time);
-                float y = r.y + 13.f;
-                float halfW = 7.5f, halfH = 10.f; /* slightly taller than the original marker */
-                bool activeKey = fabsf(time - gPlayhead) <= (0.5f / (float)fmaxf(1, gPreviewFps) + .001f);
-                bool selectedKey = gSelectedKeyframeClip == clipIndex && fabsf(time - gSelectedKeyframeTime) < .02f;
-                Vector2 a = {x, y - halfH}, b = {x + halfW, y}, c = {x, y + halfH}, d = {x - halfW, y};
-                /* Keep Stella's original cool-blue filled diamond. Only the
-                   contour is neutral grey; no dark backing/under-stroke. */
-                Color key = activeKey ? (Color){177, 247, 252, 255} : (Color){91, 194, 211, 255};
-                Color edge = selectedKey || activeKey
-                    ? (Color){174, 180, 190, 245}
-                    : (Color){125, 132, 145, 235};
-                DrawTriangle(a, d, b, key);
-                DrawTriangle(c, b, d, key);
-                float edgeWidth = selectedKey ? 1.7f : 1.45f;
-                DrawLineEx(a, b, edgeWidth, edge);
-                DrawLineEx(b, c, edgeWidth, edge);
-                DrawLineEx(c, d, edgeWidth, edge);
-                DrawLineEx(d, a, edgeWidth, edge);
-            }
-        }
     } break;
 
     case K_SCROLLBAR: {
@@ -1891,6 +1887,35 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
         } else GradRR(ghost, 6, (Color){92, 112, 166, 128}, (Color){53, 82, 139, 128});
         FillRR(ghost, 6, (Color){255, 255, 255, 24});
         StrokeRR(ghost, 6, 1.f, (Color){220, 226, 244, 130});
+    }
+    /* Keyframe diamonds are an overlay pass so clip titles, thumbnails and
+       other timeline content can never paint over them. */
+    {
+        Clay_BoundingBox viewportBox = Clay_GetElementData(CLAY_ID("TrackViewport")).boundingBox;
+        if (viewportBox.width > 0.f && viewportBox.height > 0.f)
+            BeginScissorMode((int)viewportBox.x, (int)viewportBox.y,
+                             (int)viewportBox.width, (int)viewportBox.height);
+        for (int clipIndex = 0; clipIndex < gTimelineClipCount; clipIndex++) {
+            TimelineClipUi *clip = &gTimelineClips[clipIndex];
+            Clay_BoundingBox bb = Clay_GetElementData(CLAY_IDI("TimelineClip", clipIndex)).boundingBox;
+            if (bb.width <= 0.f || bb.height <= 0.f) continue;
+            Rectangle r = {bb.x, bb.y, bb.width, bb.height};
+            for (int k = 0; k < clip->keyframeCount; k++) {
+                float time = clip->keyframes[k].time;
+                if (time < clip->start || time > clip->start + clip->duration) continue;
+                float x = TimelineClipTimeToScreenX(r.x, clip->start, time);
+                float y = r.y + 13.f, halfW = 7.5f, halfH = 10.f;
+                bool activeKey = fabsf(time - gPlayhead) <= (.5f / (float)fmaxf(1, gPreviewFps) + .001f);
+                bool selectedKey = gSelectedKeyframeClip == clipIndex && fabsf(time - gSelectedKeyframeTime) < .02f;
+                Vector2 a = {x, y-halfH}, b = {x+halfW, y}, c = {x, y+halfH}, d = {x-halfW, y};
+                Color key = activeKey ? (Color){177,247,252,255} : (Color){91,194,211,255};
+                Color edge = selectedKey || activeKey ? (Color){230,235,242,255} : (Color){125,132,145,255};
+                DrawTriangle(a,d,b,key); DrawTriangle(c,b,d,key);
+                DrawLineEx(a,b,selectedKey?1.8f:1.5f,edge); DrawLineEx(b,c,selectedKey?1.8f:1.5f,edge);
+                DrawLineEx(c,d,selectedKey?1.8f:1.5f,edge); DrawLineEx(d,a,selectedKey?1.8f:1.5f,edge);
+            }
+        }
+        if (viewportBox.width > 0.f && viewportBox.height > 0.f) EndScissorMode();
     }
     if (gPH) {
         Color red = {240, 62, 72, 255};

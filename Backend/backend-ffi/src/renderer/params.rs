@@ -157,7 +157,19 @@ fn resolve_keyframed_props(props: &Value, keyframes: &Value, time: f64) -> Value
             let (t0, v0) = points[right - 1];
             let (t1, v1) = points[right];
             let amount = ((time - t0) / (t1 - t0).max(1e-9)).clamp(0.0, 1.0);
-            v0 + (v1 - v0) * amount
+            let curve = frames.iter().find(|frame| (frame["time"].as_f64().unwrap_or(f64::NAN) - t0).abs() < 1e-7)
+                .and_then(|frame| frame["curve"].as_array()).filter(|values| values.len() == 4);
+            let eased = if let Some(values) = curve {
+                let x1 = values[0].as_f64().unwrap_or(0.42).clamp(0.0, 1.0);
+                let y1 = values[1].as_f64().unwrap_or(0.0).clamp(-1.0, 2.0);
+                let x2 = values[2].as_f64().unwrap_or(0.58).clamp(0.0, 1.0);
+                let y2 = values[3].as_f64().unwrap_or(1.0).clamp(-1.0, 2.0);
+                let bezier = |a: f64, b: f64, t: f64| 3.0*(1.0-t)*(1.0-t)*t*a + 3.0*(1.0-t)*t*t*b + t*t*t;
+                let (mut lo, mut hi) = (0.0, 1.0);
+                for _ in 0..18 { let mid = (lo + hi) * 0.5; if bezier(x1, x2, mid) < amount { lo = mid; } else { hi = mid; } }
+                bezier(y1, y2, (lo + hi) * 0.5)
+            } else { amount };
+            v0 + (v1 - v0) * eased
         };
         let mut cursor = &mut resolved;
         for key in &path[..path.len() - 1] {
