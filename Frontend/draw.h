@@ -1522,9 +1522,15 @@ static void DrawCustom(Cust *cu, Rectangle r) {
     } break;
 
     case K_RAISED: {
-        /* Raised button: soft drop shadow, top-lit gradient body, bright inner top edge, 1px outline.
-           a = top colour, b = bottom colour, c = outline (alpha 0 = none), v = corner radius, f = hover 0..1. */
+        /* Raised surface: soft drop shadow, top-lit gradient, bright inner top edge, 1px outline.
+           a = top colour, b = bottom colour, c = outline (alpha 0 = none), v = corner radius, f = hover 0..1.
+           i = 1: flat card (just a hairline gradient + outline, no shadow). */
         float rad = cu->v;
+        if (cu->i == 1) {
+            GradRR(r, rad, RC(cu->a), RC(cu->b));
+            StrokeRR(r, rad, 1, RC(cu->c));
+            break;
+        }
         FillRR((Rectangle){r.x, r.y + 3.f, r.width, r.height}, rad, (Color){0, 0, 0, 60});
         FillRR((Rectangle){r.x, r.y + 2.f, r.width, r.height}, rad, (Color){0, 0, 0, 110});
         GradRR(r, rad, RC(cu->a), RC(cu->b));
