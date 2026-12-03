@@ -314,7 +314,9 @@ impl DecodeAheadWorker {
         Self {
             workers: HashMap::new(),
             worker_order: VecDeque::new(),
-            shared_cache: DecoderPool::new_shared_cache(128 * 1024 * 1024),
+            // 6 full-canvas 1080p layers x (current + 3 prefetched) = ~24 frames (~200 MB).
+            // 128 MiB (~16 frames) evicted prefetched frames before use and thrashed.
+            shared_cache: DecoderPool::new_shared_cache(768 * 1024 * 1024),
         }
     }
 
@@ -2290,6 +2292,9 @@ fn layer_fully_covers_canvas(frame: &DecodedFrame, uniforms: LayerUniforms, tw: 
     let epsilon = 0.0001_f32;
     if uniforms.geo0[3] < 0.9999
         || uniforms.transition[3].round() != 0.0
+        // A non-Normal blend mode reads the backdrop (the layers below). Culling
+        // them would blend against black, so such a layer never "covers" the canvas.
+        || uniforms.fx2[1].round() != 0.0
         || uniforms.crop.iter().any(|value| value.abs() > epsilon)
         || uniforms.distort.iter().any(|value| value.abs() > epsilon)
         || uniforms.geo0[..3].iter().any(|value| !value.is_finite())
@@ -3922,6 +3927,9 @@ mod tests {
         assert!(!layer_fully_covers_canvas(&frame, uniforms, 1280, 720));
         uniforms = LayerUniforms::identity();
         uniforms.crop[0] = 0.01;
+        assert!(!layer_fully_covers_canvas(&frame, uniforms, 1280, 720));
+        uniforms = LayerUniforms::identity();
+        uniforms.fx2[1] = 3.0; // non-Normal blend mode needs the layers below it
         assert!(!layer_fully_covers_canvas(&frame, uniforms, 1280, 720));
 
         let transparent = DecodedFrame { opaque: false, ..frame };
