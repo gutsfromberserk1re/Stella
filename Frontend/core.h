@@ -56,12 +56,12 @@ enum {
     I_CHEV_UP, I_CHEV_DN, I_SEARCH, I_LIBRARY, I_UNDO, I_REDO, I_EXPORT, I_NOTE, I_PALETTE,
     I_GRADING, I_SLIDERS, I_SUN, I_DROP, I_MOUNTAIN, I_DISTORT, I_SKIP_B, I_SKIP_F, I_PLAY,
     I_PAUSE, I_LOOP, I_GRID, I_POINTER, I_HAND, I_BLADE, I_TEXT, I_TRASH, I_KF_PREV, I_KF_NEXT,
-    I_KF_DIAMOND, I_KF_DIAMOND_MINUS, I_ZOOM_OUT, I_ZOOM_IN, I_MAGNET, I_FILM, I_BOWTIE, I_SPARKLE, I_PEN,
+    I_KF_DIAMOND, I_KF_DIAMOND_MINUS, I_ZOOM_OUT, I_ZOOM_IN, I_MAGNET, I_FILM, I_BOWTIE, I_SPARKLE, I_BLUR, I_PEN,
     I_MINIMIZE, I_MAXIMIZE, I_CLOSE, I_ALIGN_LEFT, I_ALIGN_CENTER, I_ALIGN_RIGHT, I_BOLD, I_ITALIC, I_UNDERLINE,
     I_PLAYHEAD_CUT,
     K_APP_LOGO = 99,
     K_THUMB = 100, K_KNOB, K_WHEEL, K_SWITCH, K_SLIDER, K_ROTRULER, K_RULER, K_PREVIEW,
-    K_CLIP, K_SCROLLBAR, K_PILL, K_FILTER, K_CHIP, K_GLOW, K_SPLIT, K_ROT_ICON, K_VSLIDER, K_IMPORT, K_TRANSITION, K_MEDIA_FOLDER, K_TOOL_ICON
+    K_CLIP, K_SCROLLBAR, K_PILL, K_FILTER, K_CHIP, K_GLOW, K_SPLIT, K_ROT_ICON, K_VSLIDER, K_IMPORT, K_TRANSITION, K_BLIP, K_MEDIA_FOLDER, K_TOOL_ICON, K_RAISED
 };
 
 typedef struct { int kind; Clay_Color a, b, c; float v, f; int i; } Cust;
@@ -848,6 +848,13 @@ static Bs Interact(Clay_ElementId id) {
     return b;
 }
 static Clay_Color BtnBg(Clay_Color base, Clay_Color hov, Bs b) { return Mix(base, hov, b.hover * 0.72f); }
+/* Raised button surface (top-lit gradient, drop shadow, bright top edge, outline) - see K_RAISED in draw.h.
+   Use as `.custom = {.customData = RaisedBtn(b, radius)}` in place of a flat backgroundColor + border. */
+static Cust *RaisedBtn(Bs b, float rad) {
+    float h = b.hover * 0.75f;
+    return NC(K_RAISED, Mix(RGB(42, 44, 51), RGB(52, 54, 62), h), Mix(RGB(26, 27, 32), RGB(33, 35, 41), h),
+              Mix(RGB(58, 60, 68), RGB(92, 96, 106), h), rad, b.hover, 0);
+}
 
 /* ------------------------------------------------------------------ */
 /* text + icon helpers                                                 */

@@ -536,7 +536,7 @@ static void DrawIcon(int k, Rectangle r, Color c, float v) {
        exact same source artwork as the toolbar. Fall back to vectors if an ICO
        is unavailable, so non-Windows development builds remain usable. */
     if ((k == I_LINK || k == I_BLADE || k == I_PLAYHEAD_CUT || k == I_DISTORT || k == I_PEN) && DrawAssetIcon(k, r, c)) return;
-    float x = r.x, y = r.y, w = r.width, h = r.height;
+    float x = roundf(r.x), y = roundf(r.y), w = roundf(r.width), h = roundf(r.height);
     float t = fmaxf(1.3f, w / 11.0f);
 #define P(a, b) IconPoint(x, y, w, h, a, b, (k == I_RESET || k == I_ROT) ? v : 0.f)
 #define LN(a, b, c2, d) DrawLineEx(P(a, b), P(c2, d), t, c)
@@ -641,8 +641,35 @@ static void DrawIcon(int k, Rectangle r, Color c, float v) {
                 } break;
     case I_BOWTIE:  LN(.1, .22, .1, .78); LN(.1, .22, .5, .5); LN(.1, .78, .5, .5);
                     LN(.9, .22, .9, .78); LN(.9, .22, .5, .5); LN(.9, .78, .5, .5); break;
-    case I_SPARKLE: LN(.5, .08, .58, .42); LN(.58, .42, .92, .5); LN(.92, .5, .58, .58); LN(.58, .58, .5, .92);
-                    LN(.5, .92, .42, .58); LN(.42, .58, .08, .5); LN(.08, .5, .42, .42); LN(.42, .42, .5, .08); break;
+    case I_SPARKLE: {
+        /* Four-point star with concave curved sides, drawn as one closed smooth path with round joins. */
+        static const float tip[4][2] = {{.5f, .06f}, {.94f, .5f}, {.5f, .94f}, {.06f, .5f}};
+        Vector2 prev = P(tip[0][0], tip[0][1]);
+        float st = fmaxf(1.4f, w / 14.f);
+        for (int q = 0; q < 4; q++) {
+            const float *p0 = tip[q], *p2 = tip[(q + 1) & 3];
+            float cx = .5f + (p0[0] + p2[0] - 1.f) * .12f, cy = .5f + (p0[1] + p2[1] - 1.f) * .12f;
+            for (int sgm = 1; sgm <= 12; sgm++) {
+                float u = sgm / 12.f, iu = 1.f - u;
+                Vector2 cur = P(iu * iu * p0[0] + 2.f * iu * u * cx + u * u * p2[0],
+                                iu * iu * p0[1] + 2.f * iu * u * cy + u * u * p2[1]);
+                DrawLineEx(prev, cur, st, c);
+                DrawCircleV(cur, st * .5f, c);
+                prev = cur;
+            }
+        }
+    } break;
+    case I_BLUR: {
+        Vector2 c0 = P(.5, .5);
+        DrawCircleV(c0, w * .07f, c);
+        for (int ring = 0; ring < 2; ring++) {
+            float rad = w * (ring ? .46f : .26f); int n = ring ? 12 : 6;
+            for (int d = 0; d < n; d++) {
+                float ang = 6.2832f * d / n + (ring ? .26f : 0.f);
+                DrawCircleV((Vector2){c0.x + cosf(ang) * rad, c0.y + sinf(ang) * rad}, w * (ring ? .05f : .06f), c);
+            }
+        }
+    } break;
     case I_MINIMIZE: LN(.18, .5, .82, .5); break;
     case I_MAXIMIZE: StrokeRR((Rectangle){x + .2f * w, y + .2f * h, .6f * w, .6f * h}, 1.5f, t, c); break;
     case I_CLOSE: LN(.22, .22, .78, .78); LN(.78, .22, .22, .78); break;
@@ -1486,17 +1513,34 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         if (n == 2) StrokeRR(r, 14, 1, (Color){30, 32, 37, 255});
         float tw = (r.width - 8.f - 4.f * (n - 1)) / (float)n;
         Rectangle p = {r.x + 4.f + cu->v * (tw + 4.f), r.y + 4.f, tw, r.height - 8.f};
-        FillRR(p, 11, (Color){42, 43, 49, 255});
-        StrokeRR(p, 11, 1, (Color){55, 56, 62, 255});
+        GradRR(p, 11, (Color){52, 54, 61, 255}, (Color){38, 39, 45, 255});
+        DrawRectangle((int)(p.x + 7.f), (int)p.y + 1, (int)fmaxf(1.f, p.width - 14.f), 1, (Color){255, 255, 255, 26});
+        StrokeRR(p, 11, 1, (Color){58, 60, 67, 255});
+    } break;
+
+    case K_RAISED: {
+        /* Raised button: soft drop shadow, top-lit gradient body, bright inner top edge, 1px outline.
+           a = top colour, b = bottom colour, c = outline (alpha 0 = none), v = corner radius, f = hover 0..1. */
+        float rad = cu->v;
+        FillRR((Rectangle){r.x, r.y + 2.f, r.width, r.height}, rad, (Color){0, 0, 0, 70});
+        GradRR(r, rad, RC(cu->a), RC(cu->b));
+        DrawRectangle((int)(r.x + rad * .6f), (int)r.y + 1, (int)fmaxf(1.f, r.width - rad * 1.2f), 1,
+                      (Color){255, 255, 255, U8(24 + 16 * cu->f)});
+        StrokeRR(r, rad, 1, RC(cu->c));
     } break;
 
     case K_FILTER: {
-        /* a,b gradient, c sun colour, f hover, i selected */
-        GradRR(r, 10, RC(cu->a), RC(cu->b));
+        /* a,b gradient, c sun colour, f hover, i selected. Raised tile: shadow, gloss, edge light, outline. */
+        float rad = 13.f;
+        FillRR((Rectangle){r.x, r.y + 3.f, r.width, r.height}, rad, (Color){0, 0, 0, 90});
+        GradRR(r, rad, RC(cu->a), RC(cu->b));
         DrawCircleV((Vector2){r.x + r.width * .72f, r.y + r.height * .26f}, r.width * .12f, RC(cu->c));
-        FillRR(r, 10, (Color){255, 255, 255, U8(22 * cu->f)});
+        GradRR((Rectangle){r.x, r.y, r.width, r.height * .5f}, rad, (Color){255, 255, 255, 30}, (Color){255, 255, 255, 0});
+        GradRR((Rectangle){r.x, r.y + r.height * .55f, r.width, r.height * .45f}, rad, (Color){0, 0, 0, 0}, (Color){0, 0, 0, 55});
+        FillRR(r, rad, (Color){255, 255, 255, U8(22 * cu->f)});
+        StrokeRR(r, rad, 1.f, (Color){255, 255, 255, 34});
         if (cu->i) {
-            StrokeRR((Rectangle){r.x - 1, r.y - 1, r.width + 2, r.height + 2}, 11, 2, (Color){240, 241, 245, 255});
+            StrokeRR((Rectangle){r.x - 2, r.y - 2, r.width + 4, r.height + 4}, rad + 2.f, 2, (Color){240, 241, 245, 255});
         }
     } break;
 
@@ -1533,6 +1577,15 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         }
     } break;
 
+    case K_BLIP: {
+        /* small status dot with a soft halo */
+        Vector2 c = {r.x + r.width / 2, r.y + r.height / 2};
+        Color g = RC(cu->a);
+        for (int i = 0; i < 7; i++)
+            DrawCircleV(c, 3.f + i * 1.1f, (Color){g.r, g.g, g.b, U8(26.f * (1.f - i / 7.f))});
+        DrawCircleV(c, 3.f, g);
+    } break;
+
     case K_ROT_ICON:
         DrawIcon(cu->i, r, RC(cu->a), cu->v);
         break;
@@ -1542,6 +1595,75 @@ static void DrawCustom(Cust *cu, Rectangle r) {
 /* ------------------------------------------------------------------ */
 /* Clay -> raylib renderer (with nested scissor stack)                 */
 /* ------------------------------------------------------------------ */
+/* ---- dragging a media tile out of the library: a card with its thumbnail and name follows the pointer,
+   and the cursor becomes a closed "grabbing" hand. The timeline draws its own drop preview, so the card
+   steps aside once that preview is visible. ---- */
+static bool gMediaDragCardActive;           /* true while a library drag is under way (pointer has moved) */
+static bool gMediaDragCursorHidden;
+static void DrawGrabHand(Vector2 p) {
+    for (int pass = 0; pass < 2; pass++) {   /* dark outline first, then the white fist on top */
+        float g = pass == 0 ? 1.6f : 0.f;
+        Color col = pass == 0 ? (Color){12, 12, 14, 235} : (Color){250, 250, 252, 255};
+        FillRR((Rectangle){p.x - 9.f - g, p.y - 1.f - g, 18.f + 2.f * g, 11.f + 2.f * g}, 4.f + g, col);
+        for (int i = 0; i < 4; i++) DrawCircleV((Vector2){p.x - 6.f + i * 4.f, p.y - 3.f}, 2.6f + g, col);
+        FillRR((Rectangle){p.x - 11.f - g, p.y + 1.f - g, 7.f + 2.f * g, 5.f + 2.f * g}, 2.5f + g, col);
+    }
+    for (int i = 0; i < 3; i++)
+        DrawLineEx((Vector2){p.x - 4.f + i * 4.f, p.y - 2.f}, (Vector2){p.x - 4.f + i * 4.f, p.y + 2.f}, 1.f, (Color){90, 92, 100, 255});
+}
+static void DrawMediaDragCard(void) {
+    static int lastIndex = -1;
+    static Vector2 pressAt;
+    static bool moved;
+    int idx = gMediaDragIndex;
+    bool valid = idx >= 0 && idx < gImportedCount && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+    if (!valid) { lastIndex = -1; moved = false; }
+    Vector2 m = GetMousePosition();
+    if (valid) {
+        if (idx != lastIndex) { lastIndex = idx; pressAt = m; moved = false; }
+        if (!moved && fabsf(m.x - pressAt.x) + fabsf(m.y - pressAt.y) > 6.f) moved = true;   /* a plain click is not a drag */
+    }
+    gMediaDragCardActive = valid && moved;
+    /* Swap the system cursor for the drawn hand only while dragging (restored the moment it ends). */
+    if (gMediaDragCardActive && !gMediaDragCursorHidden) { HideCursor(); gMediaDragCursorHidden = true; }
+    else if (!gMediaDragCardActive && gMediaDragCursorHidden) { ShowCursor(); gMediaDragCursorHidden = false; }
+    if (!gMediaDragCardActive) return;
+
+    if (!gMediaDropPreviewVisible) {
+        ImportedMedia *media = &gImported[idx];
+        const float cw = 184.f, ch = 46.f, pad = 6.f, thumbW = 44.f, thumbH = ch - pad * 2.f;
+        float x = m.x + 20.f, y = m.y + 16.f;
+        if (x + cw > (float)GetScreenWidth() - 8.f) x = m.x - 20.f - cw;
+        if (y + ch > (float)GetScreenHeight() - 8.f) y = m.y - 16.f - ch;
+        Rectangle card = {x, y, cw, ch};
+        FillRR((Rectangle){card.x, card.y + 3.f, card.width, card.height}, 12.f, (Color){0, 0, 0, 90});
+        FillRR(card, 12.f, (Color){28, 29, 34, 245});
+        StrokeRR(card, 12.f, 1.f, (Color){62, 64, 72, 255});
+        Rectangle thumb = {card.x + pad, card.y + pad, thumbW, thumbH};
+        if (media->thumbnail.id) {
+            Texture2D t = media->thumbnail;
+            DrawTexturePro(t, (Rectangle){0, 0, (float)t.width, (float)t.height}, thumb, (Vector2){0, 0}, 0.f, WHITE);
+        } else GradRR(thumb, 7, (Color){92, 112, 166, 255}, (Color){53, 82, 139, 255});
+        StrokeRR(thumb, 7, 1.f, (Color){255, 255, 255, 28});
+        char label[96];                       /* room for the "..." appended to a 63-char name */
+        snprintf(label, 64, "%s", media->name);
+        const float size = 15.f, maxW = cw - pad * 2.f - thumbW - 10.f - 6.f;
+        size_t n = strlen(label);
+        if (TxtW(0, label, size) > maxW) {
+            while (n > 1 && TxtW(0, label, size) > maxW) {
+                n--;
+                while (n > 1 && ((unsigned char)label[n] & 0xC0) == 0x80) n--;
+                label[n] = 0;
+                strcat(label, "...");
+                if (TxtW(0, label, size) <= maxW) break;
+                label[n] = 0;
+            }
+        }
+        TxtAt(0, label, thumb.x + thumbW + 10.f, card.y + (ch - size) * .5f - 1.f, size, (Color){236, 236, 240, 255});
+    }
+    DrawGrabHand(m);
+}
+
 static void ApplyScissor(void) {
     if (gScisN > 0) {
         Rectangle s = gScis[gScisN - 1];
@@ -1652,16 +1774,27 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
                                  (Color){205, 225, 247, 220});
             }
         }
-        if (button->applied || overBadge) {
-            /* White badge with a black transition (bow-tie) glyph. Always shown on an
-               applied transition so it visibly sits on the join of both clips. */
-            DrawCircleV(centre, radius + 1.5f, (Color){0, 0, 0, 80});
-            DrawCircleV(centre, radius, overBadge ? (Color){255, 255, 255, 255} : (Color){238, 240, 243, 255});
-            Color ink = {14, 15, 18, 255};
-            Tri((Vector2){centre.x - 5.6f, centre.y - 4.6f}, (Vector2){centre.x - 5.6f, centre.y + 4.6f},
-                (Vector2){centre.x - .8f, centre.y}, ink);
-            Tri((Vector2){centre.x + 5.6f, centre.y - 4.6f}, (Vector2){centre.x + 5.6f, centre.y + 4.6f},
-                (Vector2){centre.x + .8f, centre.y}, ink);
+        {
+            /* Unapplied joins show a plus; once a transition is applied it becomes the
+               hollow bow-tie. Both are outline-only (no disc fill) with a soft glow. */
+            bool on = button->applied;
+            float k = overBadge ? 1.f : (on ? .85f : .6f);
+            Color ink = {236, 238, 243, U8(255.f * k)};
+            for (int g = 0; g < 5; g++)
+                DrawRing(centre, radius + g, radius + g + 1.f, 0, 360, 40,
+                         (Color){200, 215, 240, U8((on ? 34.f : 18.f) * (overBadge ? 1.5f : 1.f) * (1.f - g / 5.f))});
+            DrawCircleV(centre, radius, (Color){0, 0, 0, 70});
+            DrawRing(centre, radius - 1.2f, radius, 0, 360, 40, ink);
+            if (on) {
+                float h = 4.6f, w = 5.6f;
+                Vector2 a1 = {centre.x - w, centre.y - h}, a2 = {centre.x - w, centre.y + h}, a3 = {centre.x - .8f, centre.y};
+                Vector2 b1 = {centre.x + w, centre.y - h}, b2 = {centre.x + w, centre.y + h}, b3 = {centre.x + .8f, centre.y};
+                DrawLineEx(a1, a2, 1.4f, ink); DrawLineEx(a1, a3, 1.4f, ink); DrawLineEx(a2, a3, 1.4f, ink);
+                DrawLineEx(b1, b2, 1.4f, ink); DrawLineEx(b1, b3, 1.4f, ink); DrawLineEx(b2, b3, 1.4f, ink);
+            } else {
+                DrawLineEx((Vector2){centre.x - 5.f, centre.y}, (Vector2){centre.x + 5.f, centre.y}, 1.5f, ink);
+                DrawLineEx((Vector2){centre.x, centre.y - 5.f}, (Vector2){centre.x, centre.y + 5.f}, 1.5f, ink);
+            }
         }
     }
     if (gLFadeA > 2.f && gLFadeR.width > 0.f)

@@ -511,21 +511,18 @@ static void AudioView(void) {
                 }
             }
         } else {
-            /* Compact diamond: volume over treble down the centre, pan and bass
-               tucked at the sides between them (no dead corners). Keep the original control IDs and
-               value handlers so automation and audio parameters are unchanged. */
-            CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, FIT}, .padding = {4, 4, 2, 0},
-                                     .childGap = 14, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
-                /* Pan and Bass sit pulled in against the centre column, level with the gap
-                   between Volume and Treble. */
+            /* Knob diamond takes the free height and sits centred in it; the fades sit at the
+               bottom, so nothing is left as dead space. Control IDs and handlers are unchanged. */
+            CLAY_AUTO_ID({.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .sizing = {GROW, GROW}, .padding = {4, 4, 0, 0},
+                                     .childGap = 14, .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}}}) {
                 CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .padding = {0, 0, 48, 0}}}) { KnobGroup(1, "Pan"); }
-                CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 2, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
+                CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 18, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
                     KnobGroup(0, "Volume");
                     KnobGroup(3, "Treble");
                 }
                 CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .padding = {0, 0, 48, 0}}}) { KnobGroup(2, "Bass"); }
             }
-            CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .padding = {4, 4, 10, 2}, .childGap = 12}}) {
+            CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .padding = {4, 4, 10, 18}, .childGap = 22}}) {
                 DurRow(40, "Fade In Duration");
                 DurRow(41, "Fade Out Duration");
             }
@@ -611,8 +608,7 @@ static void LeftPanel(void) {
             Bs b = Interact(imp);
             if (b.clicked) PlutoRequestMediaImport();
             CLAY(imp, {.layout = {.sizing = {FIT, FIX(32)}, .padding = {13, 15, 0, 0}, .childGap = 6, .childAlignment = AL_Y},
-                       .backgroundColor = BtnBg(RGB(28, 29, 34), RGB(40, 42, 48), b), .cornerRadius = CLAY_CORNER_RADIUS(9),
-                       .border = {.color = Mix(RGB(38, 40, 46), RGB(66, 68, 76), b.hover), .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                       .cornerRadius = CLAY_CORNER_RADIUS(9), .custom = {.customData = RaisedBtn(b, 9)}}) {
                 Icon(I_PLUS, 14, C_DIM);
                 LeftPanelTx("Import", 15.5f, C_TEXT, 0);
             }

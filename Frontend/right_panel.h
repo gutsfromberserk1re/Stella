@@ -63,7 +63,7 @@ static bool gVfxOpen = false, gFiltOpen = false;
 /* Accordion expansion is view state, not clip-property state. Remember the
    selected clip so a property refresh does not close its currently open card. */
 static char gEffectAccordionClipId[64] = {0};
-static const char *gExtraFxNames[] = {"Gaussian Blur", "Grain", "Sharpen", "Scanlines", "Camera Shake", "Film Burn", "Halftone", "Posterize", "Light Leak", "Mirror", "Sine Waves", "CRT", "Halation"};
+static const char *gExtraFxNames[] = {"Blur", "Grain", "Sharpen", "Scanlines", "Camera Shake", "Film Burn", "Halftone", "Posterize", "Light Leak", "Mirror", "Sine Waves", "CRT", "Halation"};
 static const char *gExtraFxKeys[] = {"blur", "grain", "sharpen", "scanlines", "shake", "filmBurn", "halftone", "posterize", "lightLeak", "mirror", "sineWaves", "crt", "halation"};
 #define EXTRA_FX_COUNT 13
 typedef struct { const char *label, *field, *suffix; float min, max, initial; } ExtraFxParamDef;
@@ -1346,8 +1346,8 @@ static void AccHeader(int idx, const char *title, int icon, float openAnim, bool
                   .cornerRadius = CLAY_CORNER_RADIUS(18),
                   .border = {.color = Mix(Mix(C_RCARDB, RGB(62, 64, 72), openAnim), RGB(84, 87, 96), b.hover * 0.7f),
                              .width = CLAY_BORDER_OUTSIDE(1)}}) {
-            Icon(icon, 22, C_ICON);
-            RightPanelTx(title, 18, C_TEXT, 0);
+            Icon(icon, gSectionChevron ? 20 : 22, C_ICON);
+            RightPanelTx(title, gSectionChevron ? 16 : 18, C_TEXT, gSectionChevron ? 1 : 0);
             HSPACE
             if (modified) {
                 CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}}, .backgroundColor = C_TEXT, .cornerRadius = CLAY_CORNER_RADIUS(3)}) {}
@@ -1559,10 +1559,10 @@ static void FilterThumb(int i) {
         gFilterIntensity = gFilterIntensitySent = 1.f;
         PlutoTimelineSetPropertiesJson(TextFormat("[{\"path\":\"props.effects.preset.id\",\"value\":\"%s\"},{\"path\":\"props.effects.preset.intensity\",\"value\":100}]", kFilterIds[i]));
     }
-    CLAY(id, {.layout = {COLM, .sizing = {GROW, FIX(78)}, .padding = {7, 7, 6, 6}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}},
-              .custom = {.customData = NC(K_FILTER, kFilters[i].a, kFilters[i].b, kFilters[i].sun, 0, b.hover, gFilter == i)}}) {
-        CLAY_AUTO_ID({.layout = {.sizing = {GROW, GROW}}}) {}
-        RightPanelTx(kFilterNames[i], 13, C_TEXT, 1);
+    CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIX(92)}, .childGap = 7, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
+        CLAY(id, {.layout = {.sizing = {GROW, FIX(70)}},
+                  .custom = {.customData = NC(K_FILTER, kFilters[i].a, kFilters[i].b, kFilters[i].sun, 0, b.hover, gFilter == i)}}) {}
+        RightPanelTx(kFilterNames[i], 13, gFilter == i ? C_TEXT : C_DIM, gFilter == i ? 1 : 0);
     }
 }
 
@@ -1628,10 +1628,8 @@ static void FxParam(int i, int p, const char *label) {
 }
 
 static void FxBody(int i) {
-    CLAY(CLAY_IDI("FxBody", i), {.layout = {COLM, .sizing = {GROW, FIT}, .padding = {14, 12, 12, 12}, .childGap = 9},
-                                 .backgroundColor = C_RCARD,
-                                 .cornerRadius = {0.f, 0.f, 18.f, 18.f}}) {
-        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
+    CLAY(CLAY_IDI("FxBody", i), {.layout = {COLM, .sizing = {GROW, FIT}, .padding = {14, 14, 12, 12}, .childGap = 10},
+                                 .custom = {.customData = NC(K_RAISED, RGB(22, 23, 27), RGB(26, 27, 31), C_RCARDB, 16.f, 0.f, 0)}}) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(26)}, .childAlignment = AL_Y}}) {
             Clay_ElementId swid = CLAY_IDI("FxSw", i);
             Bs sb = Interact(swid);
@@ -1722,7 +1720,7 @@ static void ExtraFxParam(int i, int p) {
             HSPACE
             float displayValue = actual;
             if (ValBoxTyped(CLAY_IDI("FxExtraValue", i * 4 + p), &displayValue,
-                            def->suffix, 72, 22, 13.f, 11.f, 10, def->min, def->max, 0)) {
+                            i == 0 ? "" : def->suffix, 72, 22, 13.f, 11.f, 10, def->min, def->max, 0)) {
                 *value = fmaxf(0.f, fminf(1.f, (displayValue - def->min) / (def->max - def->min)));
                 char path[160]; snprintf(path, sizeof(path), "props.effects.%s.%s", gExtraFxKeys[i], def->field);
                 PlutoTimelineSetProperty(path, def->min + *value * (def->max - def->min));
@@ -1746,10 +1744,8 @@ static void ExtraFxParam(int i, int p) {
 }
 
 static void ExtraFxBody(int i) {
-    CLAY(CLAY_IDI("FxExtraBody", i), {.layout = {COLM, .sizing = {GROW, FIT}, .padding = {14, 12, 12, 12}, .childGap = 10},
-                                      .backgroundColor = C_RCARD,
-                                      .cornerRadius = {0.f, 0.f, 18.f, 18.f}}) {
-        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
+    CLAY(CLAY_IDI("FxExtraBody", i), {.layout = {COLM, .sizing = {GROW, FIT}, .padding = {14, 14, 12, 12}, .childGap = 10},
+                                      .custom = {.customData = NC(K_RAISED, RGB(22, 23, 27), RGB(26, 27, 31), C_RCARDB, 16.f, 0.f, 0)}}) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(26)}, .childAlignment = AL_Y}}) {
             Clay_ElementId swid = CLAY_IDI("FxExtraEnabled", i);
             Bs sb = Interact(swid);
@@ -1764,10 +1760,31 @@ static void ExtraFxBody(int i) {
                                                           sb.hover - sb.press * 1.5f, 0)}}) {}
                 RightPanelTx("Enabled", 13.5f, Mix(C_MUTED, C_DIM, sb.hover), 0);
             }
-            HSPACE
+            if (i == 0) {
+                HSPACE
+                Clay_ElementId rid = CLAY_IDI("FxExtraReset", i);
+                Bs rb = Interact(rid);
+                Clay_Color rc = Mix(RGB(140, 142, 150), C_TEXT, rb.hover);
+                CLAY(rid, {.layout = {.sizing = {FIT, FIT}, .childGap = 5, .childAlignment = AL_Y}}) {
+                    ResetIcon(rid, I_RESET, 14, rc, rb.clicked);
+                    RightPanelTx("Reset", 13.5f, rc, 0);
+                }
+                if (rb.clicked) {
+                    gExtraFxResetDisableAtEnd[i] = true;
+                    gExtraFxResetElapsed[i] = 0.f;
+                    gExtraFxResetActive[i] = true;
+                    for (int p = 0; p < gExtraFxParamCount[i]; p++) {
+                        const ExtraFxParamDef *def = &gExtraFxParams[i][p];
+                        gExtraFxResetFrom[i][p] = gExtraFxV[i][p];
+                        gExtraFxResetTo[i][p] = fmaxf(0.f, fminf(1.f, (def->initial - def->min) / fmaxf(.0001f, def->max - def->min)));
+                    }
+                }
+            }
         }
         if (i == 0) {
-            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(34)}, .childGap = 5}}) {
+            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(40)}, .padding = {4, 4, 4, 4}, .childGap = 3},
+                          .backgroundColor = RGB(15, 16, 19), .cornerRadius = CLAY_CORNER_RADIUS(11),
+                          .border = {.color = RGB(36, 37, 42), .width = CLAY_BORDER_OUTSIDE(1)}}) {
                 const char *modes[3] = {"Gaussian", "Motion", "Zoom"};
                 for (int mode = 0; mode < 3; mode++) {
                     Clay_ElementId modeId = CLAY_IDI("BlurMode", mode);
@@ -1779,10 +1796,11 @@ static void ExtraFxBody(int i) {
                         snprintf(updates, sizeof(updates), "[{\"path\":\"props.effects.blur.mode\",\"value\":\"%s\"}]", stored);
                         PlutoTimelineSetPropertiesJson(updates);
                     }
+                    float sel = Anim(modeId.id + 3u, gBlurMode == mode ? 1.f : 0.f, 30.f);
                     CLAY(modeId, {.layout = {.sizing = {GROW, GROW}, .childAlignment = AL_C},
-                                  .backgroundColor = gBlurMode == mode ? RGB(37, 38, 43) : RGB(19, 20, 23),
+                                  .backgroundColor = Mix(Mix(RGBA(0, 0, 0, 0), RGB(30, 31, 36), modeButton.hover * .6f), RGB(44, 45, 51), sel),
                                   .cornerRadius = CLAY_CORNER_RADIUS(8)}) {
-                        RightPanelTx(modes[mode], 12.5f, gBlurMode == mode ? C_TEXT : C_MUTED, 0);
+                        RightPanelTx(modes[mode], 13.f, Mix(C_MUTED, C_TEXT, sel), sel > .5f ? 1 : 0);
                     }
                 }
             }
@@ -1792,7 +1810,7 @@ static void ExtraFxBody(int i) {
         } else {
             for (int p = 0; p < gExtraFxParamCount[i]; p++) ExtraFxParam(i, p);
         }
-        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(24)}, .childAlignment = AL_Y}}) {
+        if (i != 0) CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(24)}, .childAlignment = AL_Y}}) {
             HSPACE
             Clay_ElementId rid = CLAY_IDI("FxExtraReset", i);
             Bs rb = Interact(rid);
@@ -1823,17 +1841,15 @@ static void ExtraFxRow(int i) {
     float openAnim = EaseIO(AnimLin(header.id + 0x319u, targetOpen ? 1.f : 0.f, 0.2f));
     float measured = Clay_GetElementData(CLAY_IDI("FxExtraBody", i)).boundingBox.height;
     if (measured > 1.f) gExtraFxBodyHeight[i] = measured;
-    float wrapHeight = roundf(openAnim * gExtraFxBodyHeight[i]);
-    CLAY(CLAY_IDI("FxExtraItem", i), {.layout = {COLM, .sizing = {GROW, FIT}},
-                                      .backgroundColor = C_RCARD,
-                                      .cornerRadius = CLAY_CORNER_RADIUS(16),
-                                      .border = {.color = C_RCARDB, .width = CLAY_BORDER_OUTSIDE(1)}}) {
-        if (EffectsSectionHeader(header, gExtraFxNames[i], I_SPARKLE,
-                                 targetOpen, gExtraFxOn[i], true))
+    float wrapHeight = roundf(openAnim * (gExtraFxBodyHeight[i] + 8.f));
+    CLAY(CLAY_IDI("FxExtraItem", i), {.layout = {COLM, .sizing = {GROW, FIT}}}) {
+        if (EffectsSectionHeader(header, gExtraFxNames[i], i == 0 ? I_BLUR : I_SPARKLE,
+                                 targetOpen, gExtraFxOn[i], false))
             gExtraFxOpen = targetOpen ? -1 : i;
         if (wrapHeight >= 1.f) {
             CLAY(CLAY_IDI("FxExtraBodyWrap", i), {.layout = {COLM, .sizing = {GROW, FIX(wrapHeight)}},
                                                    .clip = {.vertical = true}}) {
+                CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(8)}}}) {}
                 ExtraFxBody(i);
             }
         }
@@ -1843,13 +1859,14 @@ static void ExtraFxRow(int i) {
 /* Effect rows use the same 48px accordion card as the Colors panel. */
 static bool FxHeader(int i, float open) {
     Clay_ElementId id = CLAY_IDI("FxHdr", i);
-    return EffectsSectionHeader(id, kFx[i].name, I_SPARKLE, open > 0.5f, gFxOn[i], true);
+    return EffectsSectionHeader(id, kFx[i].name, I_SPARKLE, open > 0.5f, gFxOn[i], false);
 }
 
 static float gEffectSectionHeight[3] = {96.f, 286.f, 1220.f};
 static float gFxBodyHeight[VIDEO_FX_COUNT] = {230.f, 180.f};
 static bool gTransitionBodyMeasured;
 
+static bool gSectionChevron;   /* top-level sections: chevron instead of +/- circle */
 static bool EffectsSectionHeader(Clay_ElementId id, const char *title, int icon, bool open, bool modified, bool connected) {
     Bs b = Interact(id);
     float openAnim = EaseIO(AnimLin(id.id + 0x173u, open ? 1.f : 0.f, 0.2f));
@@ -1862,21 +1879,27 @@ static bool EffectsSectionHeader(Clay_ElementId id, const char *title, int icon,
     CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(48)},
                               .padding = {connected ? 0 : inset, connected ? 0 : inset,
                                           connected ? 0 : verticalInset, connected ? 0 : verticalInset}}}) {
+        Clay_Color hdrTop = Mix(Mix(RGB(34, 35, 40), RGB(27, 28, 32), openAnim), RGB(45, 46, 53), b.hover * 0.6f);
+        Clay_Color hdrBot = Mix(Mix(RGB(25, 26, 30), RGB(22, 23, 26), openAnim), RGB(33, 34, 39), b.hover * 0.6f);
+        Clay_Color hdrLine = Mix(C_RCARDB, RGB(62, 64, 72), b.hover * 0.48f);
         CLAY(id, {.layout = {.sizing = {GROW, GROW}, .padding = {16, 14, 0, 0}, .childGap = 12, .childAlignment = AL_Y},
-                  .backgroundColor = Mix(Mix(base, RGB(33, 34, 38), openAnim), hoverBase, b.hover * 0.55f),
+                  .backgroundColor = connected ? (gSectionChevron ? RGBA(255, 255, 255, (uint8_t)(10.f * b.hover)) : Mix(Mix(base, RGB(33, 34, 38), openAnim), hoverBase, b.hover * 0.55f)) : RGBA(0, 0, 0, 0),
                   .cornerRadius = connected ? (Clay_CornerRadius){18.f, 18.f, 18.f * (1.f - openAnim), 18.f * (1.f - openAnim)}
                                             : CLAY_CORNER_RADIUS(18),
-                  .border = {.color = connected ? RGBA(0, 0, 0, 0) :
-                                  Mix(C_RCARDB, RGB(62, 64, 72), b.hover * 0.48f),
-                             .width = CLAY_BORDER_OUTSIDE(connected ? 0 : 1)}}) {
+                  .border = {.color = connected ? RGBA(0, 0, 0, 0) : RGBA(0, 0, 0, 0), .width = CLAY_BORDER_OUTSIDE(0)},
+                  .custom = connected ? (Clay_CustomElementConfig){0}
+                                      : (Clay_CustomElementConfig){.customData = NC(K_RAISED, hdrTop, hdrBot, hdrLine, 18.f, b.hover, 0)}}) {
             Icon(icon, 22, C_ICON);
             RightPanelTx(title, 18, C_TEXT, 0);
             HSPACE
             if (modified) {
-                CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}}, .backgroundColor = C_TEXT,
-                              .cornerRadius = CLAY_CORNER_RADIUS(3)}) {}
+                CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}},
+                              .custom = {.customData = NC(K_BLIP, C_TEXT, C_TEXT, C_TEXT, 0, 0, 0)}}) {}
                 GAPX(2)
             }
+            if (gSectionChevron) {
+                IconV(open ? I_CHEV_DN : I_CHEV_R, 16, Mix(C_DIM, C_TEXT, b.hover), 1.f);
+            } else
             CLAY_AUTO_ID({.layout = {.sizing = {FIX(20), FIX(20)}, .childAlignment = AL_C},
                           .cornerRadius = CLAY_CORNER_RADIUS(10),
                           .backgroundColor = RGBA(0, 0, 0, 0),
@@ -1966,9 +1989,10 @@ static void EffectsView(void) {
     int next = TransitionNextClip(from);
     /* The two-column transition picker uses genuinely square tiles. Its size
        follows the inspector width so resizing never stretches previews. */
-    float transitionTileSize = fmaxf(112.f, (gRightW - 59.f) * .5f);
-    float transitionPreviewSize = fmaxf(72.f, transitionTileSize - 38.f);
-    float transitionBodyEstimate = transitionTileSize * 5.f + 240.f;
+    float transitionTileW = fmaxf(48.f, (gRightW - 73.f) * .25f);
+    float transitionPreviewSize = fmaxf(34.f, transitionTileW - 14.f);
+    float transitionTileSize = transitionPreviewSize + 34.f;
+    float transitionBodyEstimate = transitionTileSize * 3.f + 190.f;
 
     /* Let the Effects page share the exact content width supplied by InspContent.
        A second, manually calculated width used to add the inspector padding twice
@@ -1984,7 +2008,7 @@ static void EffectsView(void) {
     CLAY(CLAY_ID("EffectsRoot"), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 10}}) {
         /* Transitions: a measured-height wrapper animates the content just
            like the Colors accordions, with the same 1px border and radius. */
-        CLAY(CLAY_ID("TransCol"), {.layout = {COLM, .sizing = {GROW, FIT}}}) {
+        CLAY(CLAY_ID("TransCol"), {.layout = {COLM, .sizing = {GROW, FIT}}, .custom = {.customData = NC(K_RAISED, RGB(30, 31, 36), RGB(24, 25, 29), C_RCARDB, 18.f, 0.f, 0)}}) {
         Clay_ElementId transId = CLAY_ID("TransHdr");
         float transOpen = EaseIO(AnimLin(transId.id, gTransOpen ? 1.f : 0.f, 0.2f));
         float transMeasured = Clay_GetElementData(CLAY_ID("TransBody")).boundingBox.height;
@@ -1994,16 +2018,18 @@ static void EffectsView(void) {
         } else if (!gTransitionBodyMeasured) {
             gEffectSectionHeight[0] = next < 0 ? 96.f : transitionBodyEstimate;
         }
-        float transWrapHeight = roundf(transOpen * (gEffectSectionHeight[0] + 10.f));
+        float transWrapHeight = roundf(transOpen * (gEffectSectionHeight[0] + 1.f));
         bool transitionModified = strcmp(gTransitionType, "none") != 0;
-        if (EffectsSectionHeader(transId, "Transitions", I_BOWTIE, gTransOpen,
-                                 transitionModified, false)) gTransOpen = !gTransOpen;
+        gSectionChevron = true;
+        bool transClicked = EffectsSectionHeader(transId, "Transitions", I_BOWTIE, gTransOpen, transitionModified, true);
+        gSectionChevron = false;
+        if (transClicked) gTransOpen = !gTransOpen;
         if (transWrapHeight >= 1.f) {
             CLAY(CLAY_ID("TransWrap"), {.layout = {COLM, .sizing = {GROW, FIX(transWrapHeight)}},
                                         .clip = {.vertical = true}}) {
-                CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(10)}}}) {}
+                CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
                 CLAY(CLAY_ID("TransBody"), {.layout = {COLM, .sizing = {GROW, FIT},
-                                                  .padding = {13, 13, 13, 14}, .childGap = 9}, RCARD}) {
+                                                  .padding = {13, 13, 13, 14}, .childGap = 9}}) {
                     if (next < 0) {
                         CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 2}}) {
                             /* Keep the hint deliberately short and split into lines so its
@@ -2017,30 +2043,30 @@ static void EffectsView(void) {
                             RightPanelTxWrap(Fmt("%.26s", gTimelineClips[from].label), 13, C_TEXT, 0);
                             RightPanelTxWrap(Fmt("to %.26s", gTimelineClips[next].label), 13, C_MUTED, 0);
                         }
-                        const char *names[10] = {"None", "Cross dissolve", "Dip to black", "Wipe", "Iris", "Slide", "Zoom", "Spin", "Blur", "Checkerboard"};
+                        const char *names[10] = {"None", "Dissolve", "Dip", "Wipe", "Iris", "Slide", "Zoom", "Spin", "Blur", "Checker"};
                         const char *keys[10] = {"none", "crossfade", "dip", "wipe", "iris", "slide", "zoom", "spin", "blur", "checker"};
-                        for (int row = 0; row < 5; row++) {
+                        for (int row = 0; row < 3; row++) {
                             CLAY(CLAY_IDI("TransitionChoiceRow", row),
                                  {.layout = {.sizing = {GROW, FIX(transitionTileSize)}, .childGap = 7}}) {
-                                for (int col = 0; col < 2; col++) {
-                                    int i = row * 2 + col;
-                                    if (i >= 10) continue;
+                                for (int col = 0; col < 4; col++) {
+                                    int i = row * 4 + col;
+                                    if (i >= 10) { CLAY_AUTO_ID({.layout = {.sizing = {GROW, GROW}}}) {} continue; }
                                     Clay_ElementId cid = CLAY_IDI("TransitionChoice", i);
                                     Bs cb = Interact(cid);
                                     bool selected = strcmp(gTransitionType, keys[i]) == 0;
                                     float selT = Anim(cid.id + 3u, selected ? 1.f : 0.f, 30.f);
                                     float previewTime = cb.hover > 0.05f ? fmodf((float)GetTime() * 0.8f, 1.f) : 0.34f;
                                     if (cb.clicked) { strcpy(gTransitionType, keys[i]); CommitTransition(); }
-                                    CLAY(cid, {.layout = {COLM, .sizing = {GROW, GROW}, .padding = {6, 6, 6, 6}, .childGap = 4,
+                                    CLAY(cid, {.layout = {COLM, .sizing = {GROW, GROW}, .padding = {5, 5, 5, 4}, .childGap = 3,
                                                             .childAlignment = {.x = CLAY_ALIGN_X_CENTER}},
                                                   .backgroundColor = Mix(BtnBg(C_RFIELD, RGB(46, 47, 54), cb), RGB(52, 54, 62), selT),
-                                                  .cornerRadius = CLAY_CORNER_RADIUS(11),
+                                                  .cornerRadius = CLAY_CORNER_RADIUS(9),
                                                   .border = {.color = Mix(Mix(C_RCARDB, RGB(84, 87, 96), cb.hover * .5f), RGB(104, 108, 120), selT),
                                                              .width = CLAY_BORDER_OUTSIDE(1)}}) {
                                         CLAY_AUTO_ID({.layout = {.sizing = {FIX(transitionPreviewSize), FIX(transitionPreviewSize)}},
                                                       .custom = {.customData = NC(K_TRANSITION, C_RFIELD, RGB(245, 245, 248), RGB(20, 21, 25), previewTime, selT, i)}}) {}
-                                        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(19)}, .childAlignment = AL_C}}) {
-                                            RightPanelTxWrap(names[i], 12.5f, Mix(C_DIM, C_TEXT, selT), 0);
+                                        CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(15)}, .childAlignment = AL_C}}) {
+                                            RightPanelTxWrap(names[i], 11.f, Mix(C_DIM, C_TEXT, selT), 0);
                                         }
                                     }
                                 }
@@ -2112,20 +2138,22 @@ static void EffectsView(void) {
         }
 
         /* Filters: eight practical presets, no category pills or hidden rows. */
-        CLAY(CLAY_ID("FiltersCol"), {.layout = {COLM, .sizing = {GROW, FIT}}}) {
+        CLAY(CLAY_ID("FiltersCol"), {.layout = {COLM, .sizing = {GROW, FIT}}, .custom = {.customData = NC(K_RAISED, RGB(30, 31, 36), RGB(24, 25, 29), C_RCARDB, 18.f, 0.f, 0)}}) {
         Clay_ElementId filtersId = CLAY_ID("FiltersHdr");
         float filtersOpen = EaseIO(AnimLin(filtersId.id, gFiltOpen ? 1.f : 0.f, 0.2f));
         float filtersMeasured = Clay_GetElementData(CLAY_ID("FiltBody")).boundingBox.height;
         if (filtersMeasured > 1.f) gEffectSectionHeight[1] = filtersMeasured;
-        float filtersWrapHeight = roundf(filtersOpen * (gEffectSectionHeight[1] + 10.f));
-        if (EffectsSectionHeader(filtersId, "Filters", I_SPARKLE, gFiltOpen,
-                                 gFilter != 0, false)) gFiltOpen = !gFiltOpen;
+        float filtersWrapHeight = roundf(filtersOpen * (gEffectSectionHeight[1] + 1.f));
+        gSectionChevron = true;
+        bool filtClicked = EffectsSectionHeader(filtersId, "Filters", I_SPARKLE, gFiltOpen, gFilter != 0, true);
+        gSectionChevron = false;
+        if (filtClicked) gFiltOpen = !gFiltOpen;
         if (filtersWrapHeight >= 1.f) {
             CLAY(CLAY_ID("FiltersWrap"), {.layout = {COLM, .sizing = {GROW, FIX(filtersWrapHeight)}},
                                           .clip = {.vertical = true}}) {
-                CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(10)}}}) {}
+                CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
                 CLAY(CLAY_ID("FiltBody"), {.layout = {COLM, .sizing = {GROW, FIT},
-                                                 .padding = {12, 12, 10, 10}, .childGap = 10}, RCARD}) {
+                                                 .padding = {12, 12, 10, 10}, .childGap = 10}}) {
                     CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(22)}, .childAlignment = AL_Y}}) {
                         RightPanelTx("Looks", 14, C_TEXT, 0);
                         HSPACE
@@ -2143,7 +2171,7 @@ static void EffectsView(void) {
                         }
                     }
                     for (int row = 0; row < 2; row++) {
-                        CLAY(CLAY_IDI("FltRow", row), {.layout = {.sizing = {GROW, FIX(78)}, .childGap = 7}}) {
+                        CLAY(CLAY_IDI("FltRow", row), {.layout = {.sizing = {GROW, FIX(92)}, .childGap = 8}}) {
                             for (int col = 0; col < 4; col++) FilterThumb(row * 4 + col);
                         }
                     }
@@ -2161,35 +2189,35 @@ static void EffectsView(void) {
         bool anyVideoEffect = false;
         for (int i = 0; i < VIDEO_FX_COUNT; i++) anyVideoEffect = anyVideoEffect || gFxOn[i];
         for (int i = 2; i < EXTRA_FX_COUNT; i++) anyVideoEffect = anyVideoEffect || gExtraFxOn[i];
-        CLAY(CLAY_ID("VfxCol"), {.layout = {COLM, .sizing = {GROW, FIT}}}) {
+        CLAY(CLAY_ID("VfxCol"), {.layout = {COLM, .sizing = {GROW, FIT}}, .custom = {.customData = NC(K_RAISED, RGB(30, 31, 36), RGB(24, 25, 29), C_RCARDB, 18.f, 0.f, 0)}}) {
         Clay_ElementId vfxId = CLAY_ID("VfxHdr");
         float vfxOpen = EaseIO(AnimLin(vfxId.id, gVfxOpen ? 1.f : 0.f, 0.2f));
         float vfxMeasured = Clay_GetElementData(CLAY_ID("VfxBody")).boundingBox.height;
         if (vfxMeasured > 1.f) gEffectSectionHeight[2] = vfxMeasured;
-        float vfxWrapHeight = roundf(vfxOpen * (gEffectSectionHeight[2] + 10.f));
-        if (EffectsSectionHeader(vfxId, "Video Effects", I_FILM, gVfxOpen,
-                                 anyVideoEffect, false)) gVfxOpen = !gVfxOpen;
+        float vfxWrapHeight = roundf(vfxOpen * (gEffectSectionHeight[2] + 1.f));
+        gSectionChevron = true;
+        bool vfxClicked = EffectsSectionHeader(vfxId, "Video Effects", I_FILM, gVfxOpen, anyVideoEffect, true);
+        gSectionChevron = false;
+        if (vfxClicked) gVfxOpen = !gVfxOpen;
         if (vfxWrapHeight >= 1.f) {
             CLAY(CLAY_ID("VfxWrap"), {.layout = {COLM, .sizing = {GROW, FIX(vfxWrapHeight)}},
                                       .clip = {.vertical = true}}) {
-                CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(10)}}}) {}
+                CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
                 CLAY(CLAY_ID("VfxBody"), {.layout = {COLM, .sizing = {GROW, FIT},
-                                               .padding = {10, 10, 10, 10}, .childGap = 8}, RCARD}) {
+                                               .padding = {10, 10, 10, 10}, .childGap = 8}}) {
                     for (int i = 0; i < VIDEO_FX_COUNT; i++) {
                         Clay_ElementId fxId = CLAY_IDI("FxHdr", i);
                         float fxOpen = EaseIO(AnimLin(fxId.id, gFxOpen == i ? 1.f : 0.f, 0.2f));
                         float fxMeasured = Clay_GetElementData(CLAY_IDI("FxBody", i)).boundingBox.height;
                         if (fxMeasured > 1.f) gFxBodyHeight[i] = fxMeasured;
-                        float fxWrapHeight = roundf(fxOpen * gFxBodyHeight[i]);
-                        CLAY(CLAY_IDI("FxItem", i), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 0},
-                                                       .backgroundColor = C_RCARD,
-                                                       .cornerRadius = CLAY_CORNER_RADIUS(18),
-                                                       .border = {.color = C_RCARDB, .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                        float fxWrapHeight = roundf(fxOpen * (gFxBodyHeight[i] + 8.f));
+                        CLAY(CLAY_IDI("FxItem", i), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 0}}) {
                             if (FxHeader(i, gFxOpen == i ? 1.f : 0.f))
                                 gFxOpen = (gFxOpen == i) ? -1 : i;
                             if (fxWrapHeight >= 1.f) {
                                 CLAY(CLAY_IDI("FxBodyWrap", i),
-                                     {.layout = {COLM, .sizing = {GROW, FIX(fxWrapHeight)}}}) {
+                                     {.layout = {COLM, .sizing = {GROW, FIX(fxWrapHeight)}}, .clip = {.vertical = true}}) {
+                                    CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(8)}}}) {}
                                     FxBody(i);
                                 }
                             }
