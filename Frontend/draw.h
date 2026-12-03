@@ -1522,10 +1522,12 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         /* Raised button: soft drop shadow, top-lit gradient body, bright inner top edge, 1px outline.
            a = top colour, b = bottom colour, c = outline (alpha 0 = none), v = corner radius, f = hover 0..1. */
         float rad = cu->v;
-        FillRR((Rectangle){r.x, r.y + 2.f, r.width, r.height}, rad, (Color){0, 0, 0, 70});
+        FillRR((Rectangle){r.x, r.y + 3.f, r.width, r.height}, rad, (Color){0, 0, 0, 60});
+        FillRR((Rectangle){r.x, r.y + 2.f, r.width, r.height}, rad, (Color){0, 0, 0, 110});
         GradRR(r, rad, RC(cu->a), RC(cu->b));
+        GradRR((Rectangle){r.x, r.y + r.height * .6f, r.width, r.height * .4f}, rad, (Color){0, 0, 0, 0}, (Color){0, 0, 0, 40});
         DrawRectangle((int)(r.x + rad * .6f), (int)r.y + 1, (int)fmaxf(1.f, r.width - rad * 1.2f), 1,
-                      (Color){255, 255, 255, U8(24 + 16 * cu->f)});
+                      (Color){255, 255, 255, U8(46 + 20 * cu->f)});
         StrokeRR(r, rad, 1, RC(cu->c));
     } break;
 

@@ -1346,8 +1346,8 @@ static void AccHeader(int idx, const char *title, int icon, float openAnim, bool
                   .cornerRadius = CLAY_CORNER_RADIUS(18),
                   .border = {.color = Mix(Mix(C_RCARDB, RGB(62, 64, 72), openAnim), RGB(84, 87, 96), b.hover * 0.7f),
                              .width = CLAY_BORDER_OUTSIDE(1)}}) {
-            Icon(icon, gSectionChevron ? 20 : 22, C_ICON);
-            RightPanelTx(title, gSectionChevron ? 16 : 18, C_TEXT, gSectionChevron ? 1 : 0);
+            Icon(icon, 22, C_ICON);
+            RightPanelTx(title, 18, C_TEXT, 0);
             HSPACE
             if (modified) {
                 CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}}, .backgroundColor = C_TEXT, .cornerRadius = CLAY_CORNER_RADIUS(3)}) {}
@@ -1889,8 +1889,8 @@ static bool EffectsSectionHeader(Clay_ElementId id, const char *title, int icon,
                   .border = {.color = connected ? RGBA(0, 0, 0, 0) : RGBA(0, 0, 0, 0), .width = CLAY_BORDER_OUTSIDE(0)},
                   .custom = connected ? (Clay_CustomElementConfig){0}
                                       : (Clay_CustomElementConfig){.customData = NC(K_RAISED, hdrTop, hdrBot, hdrLine, 18.f, b.hover, 0)}}) {
-            Icon(icon, 22, C_ICON);
-            RightPanelTx(title, 18, C_TEXT, 0);
+            Icon(icon, gSectionChevron ? 20 : 22, C_ICON);
+            RightPanelTx(title, gSectionChevron ? 16 : 18, C_TEXT, gSectionChevron ? 1 : 0);
             HSPACE
             if (modified) {
                 CLAY_AUTO_ID({.layout = {.sizing = {FIX(6), FIX(6)}},

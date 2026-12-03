@@ -936,10 +936,9 @@ static void TopBar(void) {
         Bs b = Interact(ex);
         if (b.clicked) PlutoRequestExport();
         CLAY(ex, {.layout = {.sizing = {FIT, FIX(32)}, .padding = {12, 14, 0, 0}, .childGap = 8, .childAlignment = AL_Y},
-                  .backgroundColor = BtnBg(RGB(27, 28, 33), RGB(38, 40, 46), b), .cornerRadius = CLAY_CORNER_RADIUS(9),
-                  .border = {.color = Mix(RGB(54, 56, 62), RGB(86, 89, 98), b.hover), .width = CLAY_BORDER_OUTSIDE(1)}}) {
-            Icon(I_EXPORT, 14, C_TEXT);
-            Tx("Export", 14, C_TEXT, 0);
+                  .cornerRadius = CLAY_CORNER_RADIUS(9), .custom = {.customData = RaisedBtn(b, 9)}}) {
+            Icon(I_EXPORT, 14, RGB(250, 250, 252));
+            Tx("Export", 14, RGB(250, 250, 252), 1);
         }
         if (gBackendMessage[0]) {
             GAPX(10)
@@ -1545,6 +1544,7 @@ int main(void) {
         DrawTimelineContextMenu();
         DrawTimelineBlendModeMenu();
         DrawMediaContextMenu();
+        DrawMediaDragCard();
         DrawSubtitleTranscribePopup();
         DrawPerfOverlay();
         DrawExportPanel();
