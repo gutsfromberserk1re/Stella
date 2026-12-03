@@ -1431,7 +1431,22 @@ static bool PlutoWhisperCaptureSelectedSource(void) {
 }
 
 static uint64_t PlutoWhisperTranscribeStart(int index) {
-    if (index < 0 || index >= 3 || !gBackend.submit || !gSubtitleSourceValid || !gWhisperModels[index].installed) return 0;
+    if (index < 0 || index >= 3) {
+        snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail), "Choose a transcription quality first.");
+        return 0;
+    }
+    if (!gBackend.submit) {
+        snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail), "The transcription backend is unavailable. Restart Stella and try again.");
+        return 0;
+    }
+    if (!gSubtitleSourceValid) {
+        snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail), "Select an audio clip or a video clip containing audio.");
+        return 0;
+    }
+    if (!gWhisperModels[index].installed) {
+        snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail), "Download the selected model before transcribing.");
+        return 0;
+    }
     char escapedId[512], escapedPath[6144], request[8192];
     PlutoJsonEscape(gSubtitleSourceClipId, escapedId, sizeof(escapedId));
     PlutoJsonEscape(gSubtitleSourcePath, escapedPath, sizeof(escapedPath));
@@ -1440,7 +1455,10 @@ static uint64_t PlutoWhisperTranscribeStart(int index) {
         PlutoWhisperTierName(index), escapedId, escapedPath,
         (double)gSubtitleSourceStart, (double)gSubtitleSourceDuration,
         (double)gSubtitleSourceOffset, (double)gSubtitleSourceSpeed);
-    if (n <= 0 || (size_t)n >= sizeof(request)) return 0;
+    if (n <= 0 || (size_t)n >= sizeof(request)) {
+        snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail), "The transcription request is too large.");
+        return 0;
+    }
     uint64_t id = gBackend.submit(request);
     if (id) {
         gSubtitleTranscriptionRequestId = id;
@@ -1448,6 +1466,9 @@ static uint64_t PlutoWhisperTranscribeStart(int index) {
         gSubtitleTranscriptionProgress = 0.f;
         gSubtitleTranscriptionJson[0] = 0;
         snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail), "Preparing audio…");
+    } else {
+        snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail),
+                 "The transcription worker could not accept the job. Restart Stella and try again.");
     }
     return id;
 }

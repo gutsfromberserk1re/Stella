@@ -44,7 +44,7 @@
 #include "clay.h"
 #include "raylib.h"
 
-/* Modal input shield. While the export drawer is open or animating, everything BEHIND it must see
+/* Modal input shield. While a modal, menu, or export drawer is active, the UI behind it must see
    no pointer at all: no clicks, no drags, no wheel, no hover. These wrappers sit over raylib's mouse
    API for every file included below. The drawer itself calls the real functions by writing the name
    in parentheses, e.g. (GetMousePosition)(), which bypasses these function-like macros. */
@@ -879,6 +879,49 @@ static const char *ProjectNameFit(const char *text, float size, float maxW, bool
     return out;
 }
 
+/* Top-bar status is a transient hint, not a permanent extra label. Sanitize backend
+   strings before handing them to Clay so embedded control bytes/newlines cannot paint
+   stray glyphs beside Export. Keep the full message in gBackendMessage for the owning UI. */
+static bool TopBarBackendStatus(char *out, size_t capacity) {
+    static char observed[sizeof(gBackendMessage)];
+    static double changedAt;
+    if (!out || capacity < 2) return false;
+    out[0] = 0;
+    if (!gBackendMessage[0]) {
+        observed[0] = 0;
+        changedAt = 0.0;
+        return false;
+    }
+    if (strcmp(observed, gBackendMessage) != 0) {
+        snprintf(observed, sizeof(observed), "%s", gBackendMessage);
+        changedAt = GetTime();
+    }
+    if (GetTime() - changedAt > 4.5) return false;
+
+    size_t used = 0;
+    bool pendingSpace = false;
+    int visibleGlyphs = 0;
+    const unsigned char *p = (const unsigned char *)gBackendMessage;
+    while (*p && used + 1 < capacity) {
+        unsigned char c = *p++;
+        if (c < 0x20 || c == 0x7f) {
+            if (used) pendingSpace = true;
+            continue;
+        }
+        if (pendingSpace && used + 1 < capacity) {
+            out[used++] = ' ';
+            pendingSpace = false;
+        }
+        out[used++] = (char)c;
+        if ((c & 0xC0u) != 0x80u) visibleGlyphs++;
+    }
+    while (used && out[used - 1] == ' ') used--;
+    out[used] = 0;
+    /* A single stray character (the persistent “C” seen beside Export) is not a
+       useful status. Real status messages are descriptive and have several glyphs. */
+    return visibleGlyphs >= 3;
+}
+
 static void TopBar(void) {
     Clay_ElementId logoId = CLAY_ID("Logo");
     bool logoHovered = Clay_PointerOver(logoId);
@@ -940,10 +983,9 @@ static void TopBar(void) {
             Icon(I_EXPORT, 14, RGB(250, 250, 252));
             Tx("Export", 14, RGB(250, 250, 252), 1);
         }
-        if (gBackendMessage[0]) {
+        char status[sizeof(gBackendMessage)];
+        if (TopBarBackendStatus(status, sizeof(status))) {
             GAPX(10)
-            char status[sizeof(gBackendMessage)];
-            snprintf(status, sizeof(status), "%s", gBackendMessage);
             bool statusTruncated = false;
             while (strlen(status) > 3 && TxtW(0, status, 12.f) > 264.f) {
                 size_t n = strlen(status) - 1;
@@ -992,17 +1034,20 @@ static void DrawRecoveryPrompt(void) {
 
     float cx = card.x + width * .5f;
     const char *title = "Restore previous session?";
-    float titleSize = 21.f * scale;
+    float titleSize = 24.15f * scale;
     TxtAt(1, title, cx - TxtW(1, title, titleSize) * .5f, card.y + height * .075f, titleSize, (Color){236, 236, 238, 255});
 
-    const char *line1 = "Stella found an autosaved project from your previous";
-    const char *line2 = "session.";
-    const char *hint = "Media files must still be available at their original locations.";
-    float bodySize = 15.f * scale, hintSize = 13.5f * scale;
-    float line1Y = card.y + height * .325f;
+    const char *line1 = "Stella found an autosaved project from your";
+    const char *line2 = "previous session.";
+    const char *hint1 = "Media files must still be available at their";
+    const char *hint2 = "original locations.";
+    float bodySize = 17.25f * scale, hintSize = 15.525f * scale;
+    float line1Y = card.y + height * .315f;
     TxtAt(0, line1, cx - TxtW(0, line1, bodySize) * .5f, line1Y, bodySize, (Color){226, 226, 229, 255});
-    TxtAt(0, line2, cx - TxtW(0, line2, bodySize) * .5f, line1Y + 22.f * scale, bodySize, (Color){226, 226, 229, 255});
-    TxtAt(0, hint, cx - TxtW(0, hint, hintSize) * .5f, card.y + height * .515f, hintSize, (Color){110, 111, 117, 255});
+    TxtAt(0, line2, cx - TxtW(0, line2, bodySize) * .5f, line1Y + 25.3f * scale, bodySize, (Color){226, 226, 229, 255});
+    float hintY = card.y + height * .535f;
+    TxtAt(0, hint1, cx - TxtW(0, hint1, hintSize) * .5f, hintY, hintSize, (Color){142, 143, 149, 255});
+    TxtAt(0, hint2, cx - TxtW(0, hint2, hintSize) * .5f, hintY + 19.f * scale, hintSize, (Color){142, 143, 149, 255});
 
     const float margin = width * .055f, gap = width * .027f;
     const float btnH = height * .127f;
@@ -1012,8 +1057,8 @@ static void DrawRecoveryPrompt(void) {
     if (gStellaRecoveryPromptStatus[0]) {
         char statusLine[192];
         PlutoWhisperFitLabel(statusLine, sizeof(statusLine), gStellaRecoveryPromptStatus,
-                             card.width - 2.f * margin, 12.f * scale);
-        TxtAt(0, statusLine, card.x + margin, buttonY - 22.f * scale, 12.f * scale, (Color){224, 157, 137, 255});
+                             card.width - 2.f * margin, 13.8f * scale);
+        TxtAt(0, statusLine, card.x + margin, buttonY - 25.3f * scale, 13.8f * scale, (Color){224, 157, 137, 255});
     }
 
     Rectangle discard = {card.x + margin, buttonY, btnW, btnH};
@@ -1029,7 +1074,7 @@ static void DrawRecoveryPrompt(void) {
 
     const char *discardText = "Discard";
     const char *restoreText = "Restore session";
-    float fs = 17.f * scale;
+    float fs = 19.55f * scale;
     float textY = buttonY + (btnH - fs) * .5f - 2.f * scale;
     TxtAt(0, discardText, discard.x + (discard.width - TxtW(0, discardText, fs)) * .5f, textY, fs, (Color){190, 191, 195, 255});
     TxtAt(0, restoreText, restore.x + (restore.width - TxtW(0, restoreText, fs)) * .5f, textY, fs, (Color){18, 18, 20, 255});
@@ -1357,14 +1402,15 @@ int main(void) {
         /* Block until the drawer has fully faded out, so the click that closes it can't land underneath. */
         {
             static bool exportHoldGuard;
-            bool panelBlocking = gExportPanelOpen || gExportPanelT > .02f || gStellaRecoveryPromptOpen;
+            bool panelBlocking = gExportPanelOpen || gExportPanelT > .02f || gStellaRecoveryPromptOpen ||
+                                 gSubtitleTranscribePopupOpen || gTextFontMenuOpen;
             bool realDown = (IsMouseButtonDown)(MOUSE_BUTTON_LEFT);
             /* A button still held from a click inside the drawer must not become a drag/press behind it
                once the drawer finishes fading out; keep blocking until that button is released. */
             if (panelBlocking && realDown) exportHoldGuard = true;
             else if (!realDown) exportHoldGuard = false;
             gMouseBlocked = panelBlocking || exportHoldGuard;
-            gKeyboardBlocked = gStellaRecoveryPromptOpen;
+            gKeyboardBlocked = gStellaRecoveryPromptOpen || gSubtitleTranscribePopupOpen || gTextFontMenuOpen;
         }
         UpdateExportPanel();
         if (gPreviewRes != observedPreviewRes) {
@@ -1388,7 +1434,8 @@ int main(void) {
                 gPreviewDebounce = 1.f;
             }
         }
-        bool textEntryOwnsKeyboard = StellaKeyboardInputCaptured();
+        bool textEntryOwnsKeyboard = !gSubtitleTranscribePopupOpen && !gTextFontMenuOpen &&
+                                     StellaKeyboardInputCaptured();
         /* Nothing owns the keyboard: discard queued characters so they can't leak into a field opened later. */
         if (!textEntryOwnsKeyboard) while (GetCharPressed() != 0) {}
         if (IsKeyPressed(KEY_SPACE) && gEditValueId == 0 && !textEntryOwnsKeyboard) PlutoTogglePlayback();
@@ -1515,15 +1562,24 @@ int main(void) {
         if (fabsf(currentDpiScale - gDpiScale) > 0.01f) gDpiScale = currentDpiScale;
         Clay_SetLayoutDimensions((Clay_Dimensions){(float)GetScreenWidth(), (float)GetScreenHeight()});
         Vector2 m = GetMousePosition();
-        /* Modal subtitle transcription owns pointer input; do not click-through to Clay. */
-        Clay_SetPointerState((Clay_Vector2){m.x, m.y}, !gSubtitleTranscribePopupOpen && !gExportPanelOpen &&
-                             !gStellaRecoveryPromptOpen && gExportPanelT < .02f && IsMouseButtonDown(MOUSE_BUTTON_LEFT));
+        /* Modal overlays and the font menu own pointer input. The floating text-colour
+           editor is interactive itself, but clicks outside it must not reach controls
+           underneath while the outside-click handler closes it. */
+        bool clayPointerAllowed = !gSubtitleTranscribePopupOpen && !gExportPanelOpen &&
+                                  !gStellaRecoveryPromptOpen && !gTextFontMenuOpen &&
+                                  gExportPanelT < .02f;
+        if (clayPointerAllowed && gTextColorEditorOpen && !TextColorPopoverPointerAllowed(m)) {
+            m = (Vector2){-10000.f, -10000.f};
+            clayPointerAllowed = false;
+        }
+        Clay_SetPointerState((Clay_Vector2){m.x, m.y}, clayPointerAllowed && IsMouseButtonDown(MOUSE_BUTTON_LEFT));
         Clay_BoundingBox timeBodyForWheel = Clay_GetElementData(CLAY_ID("TimeBody")).boundingBox;
         bool shiftTimelineWheel = gShiftDown && !gCtrlDown && timeBodyForWheel.width > 0.f &&
             CheckCollisionPointRec(m, (Rectangle){timeBodyForWheel.x, timeBodyForWheel.y,
                                                   timeBodyForWheel.width, timeBodyForWheel.height});
         bool overFontMenu = gTextFontMenuOpen && CheckCollisionPointRec(m, gTextFontMenuRect);
-        Clay_UpdateScrollContainers(false, (Clay_Vector2){0, (gExportPanelOpen || gExportPanelT > .02f || gCtrlDown || shiftTimelineWheel || overFontMenu) ? 0.f : gWheelDelta * 28.f}, gDt);
+        Clay_UpdateScrollContainers(false, (Clay_Vector2){0, (gExportPanelOpen || gExportPanelT > .02f ||
+            gCtrlDown || shiftTimelineWheel || overFontMenu || gTextColorEditorOpen) ? 0.f : gWheelDelta * 28.f}, gDt);
 
         if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) gDragId = 0;
         PlutoPollBackend();

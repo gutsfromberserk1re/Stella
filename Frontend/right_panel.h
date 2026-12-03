@@ -2725,7 +2725,7 @@ static bool PlutoTextWriteImage(char *outPath, size_t pathCapacity, bool forceNe
     int fontSize = (int)Clampf((float)gTextFontSize, 8.f, 180.f);
     char lines[STELLA_TEXT_MAX_LINES][STELLA_TEXT_MAX] = {{0}};
     int lineCount = 1;
-    float lineHeight = 0.f, blockHeight = 0.f, maxLineWidth = 0.f;
+    float lineHeight = 0.f, blockHeight = 0.f;
     if (gTextAutoFit) {
         uint64_t fitSignature = PlutoTextFitSignature();
         if (fitSignature == gTextFitCacheSignature &&
@@ -2756,9 +2756,18 @@ static bool PlutoTextWriteImage(char *outPath, size_t pathCapacity, bool forceNe
     lineCount = PlutoTextBuildLines(font, fontSize, availableW, lines);
     lineHeight = (float)fontSize * 1.18f;
     blockHeight = (float)lineCount * lineHeight;
+    float lineWidths[STELLA_TEXT_MAX_LINES] = {0};
+    float lineXs[STELLA_TEXT_MAX_LINES] = {0};
+    float inkLeft = boxW, inkRight = 0.f;
     for (int i = 0; i < lineCount; i++) {
-        float w = MeasureTextEx(font, lines[i], (float)fontSize, 0.f).x;
-        if (w > maxLineWidth) maxLineWidth = w;
+        lineWidths[i] = MeasureTextEx(font, lines[i], (float)fontSize, 0.f).x;
+        lineXs[i] = gTextAlign == 0 ? padX :
+                    gTextAlign == 1 ? (boxW - lineWidths[i]) * .5f : boxW - padX - lineWidths[i];
+        lineXs[i] = Clampf(lineXs[i], 0.f, fmaxf(0.f, boxW - lineWidths[i]));
+        if (lines[i][0]) {
+            inkLeft = fminf(inkLeft, lineXs[i]);
+            inkRight = fmaxf(inkRight, lineXs[i] + lineWidths[i]);
+        }
     }
     gTextFontSize = fontSize;
 
@@ -2770,10 +2779,15 @@ static bool PlutoTextWriteImage(char *outPath, size_t pathCapacity, bool forceNe
     Image *glyphTarget = glyphLayer.data ? &glyphLayer : &textLayer;
 
     float firstY = fmaxf(padY, (boxH - blockHeight) * .5f);
-    if (gTextBackground && gTextContent[0]) {
-        Rectangle plate = {padX * .5f, firstY - padY * .45f,
-                           fmaxf(1.f, fminf(boxW - padX, maxLineWidth + padX)),
-                           fminf(boxH - (firstY - padY * .45f), blockHeight + padY * .9f)};
+    if (gTextBackground && gTextContent[0] && inkRight > inkLeft) {
+        /* The plate shares the rendered glyph bounds, not the text-box origin. This
+           keeps it attached when alignment changes or wrapped lines have different widths. */
+        float plateLeft = fmaxf(0.f, inkLeft - padX * .5f);
+        float plateRight = fminf(boxW, inkRight + padX * .5f);
+        float plateTop = fmaxf(0.f, firstY - padY * .45f);
+        float plateBottom = fminf(boxH, firstY + blockHeight + padY * .45f);
+        Rectangle plate = {plateLeft, plateTop, fmaxf(1.f, plateRight - plateLeft),
+                           fmaxf(1.f, plateBottom - plateTop)};
         ImageDrawRectangleRec(&textLayer, plate, gTextAppearance[3]);
     }
     /* A blurred shadow is drawn on its own layer, softened, then slid underneath the glyphs. */
@@ -2784,11 +2798,7 @@ static bool PlutoTextWriteImage(char *outPath, size_t pathCapacity, bool forceNe
         if (!shadowLayer.data) blurredShadow = false;
     }
     for (int i = 0; i < lineCount && gTextContent[0]; i++) {
-        float textWidth = MeasureTextEx(font, lines[i], (float)fontSize, 0.f).x;
-        float drawX = gTextAlign == 0 ? padX :
-                      gTextAlign == 1 ? (boxW - textWidth) * .5f : boxW - padX - textWidth;
-        drawX = Clampf(drawX, 0.f, fmaxf(0.f, boxW - textWidth));
-        Vector2 position = {drawX, firstY + (float)i * lineHeight};
+        Vector2 position = {lineXs[i], firstY + (float)i * lineHeight};
         if (gTextShadow) {
             Vector2 shadow = {position.x + gTextShadowOff * .75f, position.y + gTextShadowOff};
             ImageDrawTextEx(blurredShadow ? &shadowLayer : glyphTarget, font, lines[i], shadow, (float)fontSize, 0.f, gTextAppearance[2]);
@@ -3814,7 +3824,7 @@ static void TextPosGrid(void) {
 static void DrawTextFontMenuOverlay(void) {
     if (!gTextFontMenuOpen || gTextFontMenuRect.width <= 0.f) return;
     Rectangle menu = gTextFontMenuRect;
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = (GetMousePosition)();
     const float rowHeight = 29.f, innerTop = menu.y + 4.f;
     FillRR(menu, 10.f, (Color){25, 26, 30, 252});
     StrokeRR(menu, 10.f, 1.f, (Color){64, 67, 76, 255});
@@ -3864,21 +3874,24 @@ static void DrawSubtitleTranscribePopup(void) {
     if (!gSubtitleTranscribePopupOpen) return;
 
     static const char *tierNames[3] = {"Performance", "Balanced", "Quality"};
-    static const char *tierTags[3] = {"FASTEST", "RECOMMENDED", "ACCURACY"};
+    static const char *tierTags[3] = {"FASTEST", "RECOMMENDED", "QUALITY"};
     static const char *modelNames[3] = {"Base Q8_0", "Small Q8_0", "Medium Q5_0"};
     static const char *modelSizes[3] = {"78 MiB", "252 MiB", "514 MiB"};
 
     const int screenW = GetScreenWidth();
     const int screenH = GetScreenHeight();
-    const float scale = fminf(1.f, fminf((screenW - 32.f) / 520.f, (screenH - 32.f) / 404.f));
+    const float scale = fminf(1.f, fminf((screenW - 32.f) / 560.f, (screenH - 32.f) / 420.f));
     const float s = fmaxf(.72f, scale);
-    const float width = fminf(520.f * s, (float)screenW - 32.f);
-    const float height = fminf(404.f * s, (float)screenH - 32.f);
+    const float width = fminf(560.f * s, (float)screenW - 32.f);
+    const float height = fminf(420.f * s, (float)screenH - 32.f);
     Rectangle card = {(screenW - width) * .5f, (screenH - height) * .5f, width, height};
     const float pad = 24.f * s;
     const float innerW = width - pad * 2.f;
-    const float fontScale = s;
-    Vector2 mouse = GetMousePosition();
+    /* RightPanelTxtAt uses TxtAt/FontPx: per-DPI glyph atlases are rasterised at
+       the requested pixel size and mipmapped with trilinear filtering. The 1.20
+       scale therefore creates sharper glyphs instead of enlarging a small bitmap. */
+    const float fontScale = 1.20f * s;
+    Vector2 mouse = (GetMousePosition)();
 
     const bool transcribing = gSubtitleTranscriptionState == 1 && gSubtitleTranscriptionRequestId != 0;
     const int selected = gSubtitleSelectedTier < 0 || gSubtitleSelectedTier > 2 ? 1 : gSubtitleSelectedTier;
@@ -3917,7 +3930,7 @@ static void DrawSubtitleTranscribePopup(void) {
     StrokeRR(closeRect, 10.f * s, 1.f * s, (Color){38, 39, 45, 255});
     RightPanelTxtAt(0, "×", closeRect.x + 10.f * s, closeRect.y + 5.f * s,
           18.f * fontScale, (Color){201, 202, 208, 255});
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && closeHover) {
+    if ((IsMouseButtonPressed)(MOUSE_BUTTON_LEFT) && closeHover) {
         gSubtitleTranscribePopupOpen = false;
         return;
     }
@@ -3928,25 +3941,30 @@ static void DrawSubtitleTranscribePopup(void) {
     FillRR(tabBar, 15.f * s, (Color){14, 15, 18, 255});
     StrokeRR(tabBar, 15.f * s, 1.f * s, (Color){32, 33, 38, 255});
     const float segmentW = tabBar.width / 3.f;
+    const float indicatorIndex = Anim(0x57E11A2u, (float)selected, 19.f);
+    Rectangle selectedSegment = {tabBar.x + segmentW * indicatorIndex + 4.f * s,
+                                 tabBar.y + 4.f * s, segmentW - 8.f * s, tabBar.height - 8.f * s};
+    FillRR(selectedSegment, 11.f * s, (Color){38, 39, 45, 255});
+    StrokeRR(selectedSegment, 11.f * s, 1.f * s, (Color){58, 59, 67, 255});
     for (int i = 0; i < 3; i++) {
         Rectangle segment = {tabBar.x + segmentW * i + 4.f * s, tabBar.y + 4.f * s,
                              segmentW - 8.f * s, tabBar.height - 8.f * s};
         bool active = i == selected;
         bool hover = CheckCollisionPointRec(mouse, segment) && !transcribing;
-        if (active) {
-            FillRR(segment, 11.f * s, (Color){38, 39, 45, 255});
-            StrokeRR(segment, 11.f * s, 1.f * s, (Color){58, 59, 67, 255});
-        } else if (hover) {
-            FillRR(segment, 11.f * s, (Color){27, 28, 33, 255});
-        }
+        if (!active && hover) FillRR(segment, 11.f * s, (Color){27, 28, 33, 255});
+        float emphasis = Clampf(1.f - fabsf(indicatorIndex - (float)i), 0.f, 1.f);
+        Color labelColor = (Color){(unsigned char)(190.f + 52.f * emphasis),
+                                   (unsigned char)(192.f + 50.f * emphasis),
+                                   (unsigned char)(200.f + 44.f * emphasis), 255};
+        Color tagColor = (Color){(unsigned char)(133.f + 69.f * emphasis),
+                                 (unsigned char)(136.f + 66.f * emphasis),
+                                 (unsigned char)(145.f + 76.f * emphasis), 255};
         RightPanelTxtAt(0, tierNames[i], segment.x + 10.f * s, segment.y + 11.f * s,
-              12.5f * fontScale, active ? (Color){242, 242, 244, 255} :
-              (Color){190, 192, 200, 255});
+              15.f * fontScale / 1.20f, labelColor);
         const char *tag = active ? "SELECTED" : tierTags[i];
         RightPanelTxtAt(0, tag, segment.x + 10.f * s, segment.y + 34.f * s,
-              8.5f * fontScale, active ? (Color){190, 202, 221, 255} :
-              (Color){133, 136, 145, 255});
-        if (!transcribing && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && hover)
+              10.2f * fontScale / 1.20f, tagColor);
+        if (!transcribing && (IsMouseButtonPressed)(MOUSE_BUTTON_LEFT) && hover)
             gSubtitleSelectedTier = i;
     }
 
@@ -4071,11 +4089,11 @@ static void DrawSubtitleTranscribePopup(void) {
           action.y + 14.f * s, actionTextSize,
           actionEnabled ? (Color){242, 242, 244, 255} : (Color){133, 136, 145, 255});
 
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, cancelRect)) {
+    if ((IsMouseButtonPressed)(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, cancelRect)) {
         gSubtitleTranscribePopupOpen = false;
         return;
     }
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && actionHover) {
+    if ((IsMouseButtonPressed)(MOUSE_BUTTON_LEFT) && actionHover) {
         if (transcribing) {
             PlutoWhisperTranscribeCancel();
         } else if (downloading) {
@@ -4083,18 +4101,19 @@ static void DrawSubtitleTranscribePopup(void) {
         } else if (model->installed && gSubtitleSourceValid) {
             if (!PlutoWhisperTranscribeStart(tier)) {
                 gSubtitleTranscriptionState = 4;
-                snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail),
-                         "Could not start transcription. Check the selected clip and model.");
+                if (!gSubtitleTranscriptionDetail[0])
+                    snprintf(gSubtitleTranscriptionDetail, sizeof(gSubtitleTranscriptionDetail),
+                             "Could not queue transcription. Restart Stella and try again.");
             }
         } else if (!model->installed) {
             PlutoWhisperModelStart(tier);
         }
     }
 
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+    if ((IsMouseButtonPressed)(MOUSE_BUTTON_LEFT) &&
         !CheckCollisionPointRec(mouse, card) && GetTime() - gSubtitlePopupOpenedAt > .12)
         gSubtitleTranscribePopupOpen = false;
-    if (IsKeyPressed(KEY_ESCAPE)) gSubtitleTranscribePopupOpen = false;
+    if ((IsKeyPressed)(KEY_ESCAPE)) gSubtitleTranscribePopupOpen = false;
 }
 
 /* Section card used by the Text tab: same RCARD surface, icon + 19px title and
@@ -4112,14 +4131,64 @@ static void DrawSubtitleTranscribePopup(void) {
    width. Clay gives non-wrapping text a minimum width equal to the full line, which otherwise pushed every card
    in the Text tab past the right edge when the panel was at its narrowest. `reserve` = width used by siblings. */
 static void TextDescLine(const char *text, float size, Clay_Color color, float reserve) {
-    float avail = gRightW - 26.f /* inspector padding */ - 26.f /* card padding */ - reserve - 8.f;
+    float avail = fmaxf(80.f, gRightW - 26.f /* inspector padding */ - 26.f /* card padding */ - reserve - 8.f);
     int fs = (int)(size * 1.02f + 4.f);
     for (; fs > 12; fs--) {
         Clay_TextElementConfig cfg = {.fontId = 0, .fontSize = (uint16_t)fs};
         Clay_StringSlice slice = {.length = (int32_t)strlen(text), .chars = text};
         if (MeasureTxt(slice, &cfg, NULL).width <= avail) break;
     }
-    CLAY_TEXT(S(text), CLAY_TEXT_CONFIG({.fontId = 0, .fontSize = (uint16_t)fs, .textColor = color, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+    /* A narrow inspector must never let a caption establish a wider intrinsic
+       width. Keep each call's scratch string in a small ring until Clay finishes
+       building this frame's command array. */
+    static char fitted[8][256];
+    static unsigned nextBuffer;
+    char *label = fitted[nextBuffer++ & 7u];
+    char original[256];
+    snprintf(original, sizeof(original), "%s", text ? text : "");
+    snprintf(label, 256, "%s", original);
+    Clay_TextElementConfig cfg = {.fontId = 0, .fontSize = (uint16_t)fs};
+    size_t length = strlen(original);
+    while (length > 3) {
+        Clay_StringSlice slice = {.length = (int32_t)strlen(label), .chars = label};
+        if (MeasureTxt(slice, &cfg, NULL).width <= avail) break;
+        length--;
+        while (length > 0 && (((unsigned char)original[length] & 0xC0u) == 0x80u)) length--;
+        snprintf(label, 256, "%.*s...", (int)length, original);
+    }
+    CLAY_TEXT(S(label), CLAY_TEXT_CONFIG({.fontId = 0, .fontSize = (uint16_t)fs, .textColor = color, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+}
+
+static bool TextColorPopoverPointerAllowed(Vector2 mouse) {
+    if (!gTextColorEditorOpen || gRightTab != 3) return true;
+    Clay_BoundingBox pop = Clay_GetElementData(CLAY_ID("TextColorPopover")).boundingBox;
+    if (pop.width > 0.f && pop.height > 0.f &&
+        CheckCollisionPointRec(mouse, (Rectangle){pop.x, pop.y, pop.width, pop.height})) return true;
+    for (int i = 0; i < 4; i++) {
+        Clay_BoundingBox orb = Clay_GetElementData(CLAY_IDI("TextOrb", i)).boundingBox;
+        if (orb.width > 0.f && orb.height > 0.f &&
+            CheckCollisionPointRec(mouse, (Rectangle){orb.x, orb.y, orb.width, orb.height})) return true;
+    }
+    return false;
+}
+
+/* While the floating colour picker is open, only controls geometrically contained
+   by the picker (plus its four anchor swatches) may receive pointer hits. Clay can
+   report multiple overlapping boxes as hovered, so a pointer-position shield alone
+   is not sufficient for a floating control that overlaps the inspector. */
+static bool StellaTextPopupAllowsElement(Clay_ElementId id) {
+    if (!gTextColorEditorOpen || gRightTab != 3) return true;
+    for (int i = 0; i < 4; i++)
+        if (id.id == CLAY_IDI("TextOrb", i).id) return true;
+
+    Clay_BoundingBox popup = Clay_GetElementData(CLAY_ID("TextColorPopover")).boundingBox;
+    Clay_BoundingBox element = Clay_GetElementData(id).boundingBox;
+    if (popup.width <= 0.f || popup.height <= 0.f || element.width <= 0.f || element.height <= 0.f)
+        return false;
+    const float epsilon = 1.0f;
+    return element.x >= popup.x - epsilon && element.y >= popup.y - epsilon &&
+           element.x + element.width <= popup.x + popup.width + epsilon &&
+           element.y + element.height <= popup.y + popup.height + epsilon;
 }
 
 static void TextView(void) {
@@ -4161,6 +4230,8 @@ static void TextView(void) {
                 Bs addHover = Interact(addSubtitle);
                 if (addHover.clicked) {
                     gSubtitleTranscribePopupOpen = true;
+                    gMouseBlocked = true;
+                    gKeyboardBlocked = true;
                     gSubtitlePopupOpenedAt = GetTime();
                     if (gSubtitleTranscriptionRequestId == 0) {
                         gSubtitleTranscriptionState = 0;
@@ -4341,20 +4412,23 @@ static void TextView(void) {
             if (menuY < edge) menuY = edge;
             gTextFontMenuRect = (Rectangle){menuX, menuY, menuW, menuH};
         }
-        if (gTextFontMenuOpen && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            Vector2 menuMouse = GetMousePosition();
+        if (gTextFontMenuOpen && (IsMouseButtonPressed)(MOUSE_BUTTON_LEFT)) {
+            Vector2 menuMouse = (GetMousePosition)();
             if (CheckCollisionPointRec(menuMouse, gTextFontMenuRect)) {
                 int option = (int)floorf((menuMouse.y - gTextFontMenuRect.y - 4.f + gTextFontMenuScroll) / 29.f);
                 if (option == 0) {
                     gTextFontFamily = 0; gTextFontPath[0] = 0;
                     snprintf(gTextFontName, sizeof(gTextFontName), "System");
+                    gTextFontMenuScroll = 0.f;
+                    gTextFontMenuOpen = false;
                 } else if (option > 0 && option <= gSystemFontCount) {
                     gTextFontFamily = 0;
                     snprintf(gTextFontPath, sizeof(gTextFontPath), "%s", gSystemFonts[option - 1].path);
                     snprintf(gTextFontName, sizeof(gTextFontName), "%s", gSystemFonts[option - 1].name);
+                    gTextFontMenuScroll = 0.f;
+                    gTextFontMenuOpen = false;
                 }
-                gTextFontMenuScroll = 0.f;
-                gTextFontMenuOpen = false;
+                /* Clicks in unused/blank menu space are consumed, not treated as outside. */
             } else if (!CheckCollisionPointRec(menuMouse, gTextFontPickerRect)) gTextFontMenuOpen = false;
         }
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 6}}) {
@@ -4382,10 +4456,8 @@ static void TextView(void) {
     /* Appearance: color swatches open a compact hex editor; style rows stay flat. */
     TEXT_CARD_BEGIN("TextLookCard", "Appearance", I_PALETTE, ) 
         /* Click outside the picker (and not on an orb) closes it. */
-        if (gTextColorEditorOpen && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
-            !Clay_PointerOver(CLAY_ID("TextColorPopover")) &&
-            !Clay_PointerOver(CLAY_IDI("TextOrb", 0)) && !Clay_PointerOver(CLAY_IDI("TextOrb", 1)) &&
-            !Clay_PointerOver(CLAY_IDI("TextOrb", 2)) && !Clay_PointerOver(CLAY_IDI("TextOrb", 3))) {
+        if (gTextColorEditorOpen && (IsMouseButtonPressed)(MOUSE_BUTTON_LEFT) &&
+            !TextColorPopoverPointerAllowed((GetMousePosition)())) {
             gTextColorEditorOpen = false;
             gTextColorHexFocused = false;
             gTextColorHexInvalid = false;
@@ -4427,7 +4499,7 @@ static void TextView(void) {
                 TextParamRow(1, "Blur", 76, &gTextShadowBlur, 0.f, 24.f, "px", 1, 66, gTextShadow ? 1.f : .5f);
             }
             CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 10, .childAlignment = AL_Y}}) {
-                CLAY_AUTO_ID({.layout = {.sizing = {FIX(0), FIX(1)}}}) {}
+                CLAY_AUTO_ID({.layout = {.sizing = {FIX(53), FIX(1)}}}) {}
                 TextParamRow(2, "Offset", 76, &gTextShadowOff, 0.f, 24.f, "px", 1, 66, gTextShadow ? 1.f : .5f);
             }
         }
@@ -4474,13 +4546,16 @@ static void UpdateInspScroll(void) {
     }
     gFadeA = 0.f;   /* the old cross-fade overlay is no longer used */
     float maxS = fmaxf(0.f, cb.height - bb.height);
-    float wh = gWheelDelta;
-    Vector2 m = GetMousePosition();
-    if (gTextFontMenuOpen && CheckCollisionPointRec(m, gTextFontMenuRect) && fabsf(wh) > .001f) {
-        float rows = (float)(gSystemFontCount + 1) * 29.f;
-        gTextFontMenuScroll = Clampf(gTextFontMenuScroll - wh * 34.f, 0.f,
-                                     fmaxf(0.f, rows - (gTextFontMenuRect.height - 8.f)));
-        wh = 0.f;
+    float wh = gTextFontMenuOpen ? gExportWheelDelta : gWheelDelta;
+    Vector2 m = gTextFontMenuOpen ? (GetMousePosition)() : GetMousePosition();
+    if (gTextColorEditorOpen) wh = 0.f;
+    if (gTextFontMenuOpen) {
+        if (CheckCollisionPointRec(m, gTextFontMenuRect) && fabsf(wh) > .001f) {
+            float rows = (float)(gSystemFontCount + 1) * 29.f;
+            gTextFontMenuScroll = Clampf(gTextFontMenuScroll - wh * 34.f, 0.f,
+                                         fmaxf(0.f, rows - (gTextFontMenuRect.height - 8.f)));
+        }
+        wh = 0.f; /* never scroll the inspector behind an open font menu */
     }
     if (wh != 0.f && m.x >= bb.x && m.x <= bb.x + bb.width && m.y >= bb.y && m.y <= bb.y + bb.height) {
         gScrollT -= wh * 60.f;

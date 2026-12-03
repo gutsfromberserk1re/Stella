@@ -79,8 +79,12 @@ static Cust *NC(int k, Clay_Color a, Clay_Color b, Clay_Color c, float v, float 
    requires the cursor to be inside it. */
 static bool gPointerClipActive;
 static Rectangle gPointerClipRect;
+/* Implemented in right_panel.h after the Text colour-picker state is declared.
+   It prevents controls underneath a floating picker from also receiving hits. */
+static bool StellaTextPopupAllowsElement(Clay_ElementId id);
 static bool StellaPointerOver(Clay_ElementId id) {
     if (!Clay_PointerOver(id)) return false;
+    if (!StellaTextPopupAllowsElement(id)) return false;
     if (gPointerClipActive) {
         Vector2 m = GetMousePosition();
         if (!CheckCollisionPointRec(m, gPointerClipRect)) return false;

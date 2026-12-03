@@ -310,16 +310,6 @@ fn to_software<'a>(decoded: &'a frame::Video, scratch: &'a mut frame::Video) -> 
     Ok(&*scratch)
 }
 
-/// Every clip owns its own decoder. FFmpeg's default (count = 0) gives each one
-/// one thread per core, so 6 software-decoded clips spawn ~6 x cores threads and
-/// starve the UI, the WGPU submit thread and each other. Cap per-decoder threads.
-fn decoder_threading() -> ffmpeg::threading::Config {
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let mut config = ffmpeg::threading::Config::kind(ffmpeg::threading::Type::Frame);
-    config.count = (cores / 4).clamp(2, 4);
-    config
-}
-
 impl VideoDecoder {
     fn open(path: &str, max_width: u32) -> Result<Self, String> {
         Self::open_with(path, max_width, true)
@@ -347,7 +337,7 @@ impl VideoDecoder {
             let mut context = codec::context::Context::from_parameters(stream.parameters())
                 .map_err(|error| format!("Could not read video stream parameters: {error}"))?;
             // Frame-threaded decode lets FFmpeg parallelise H.264/HEVC across cores.
-            context.set_threading(decoder_threading());
+            context.set_threading(ffmpeg::threading::Config::kind(ffmpeg::threading::Type::Frame));
             let (coded_width, coded_height, stream_color_space, stream_color_range) = unsafe {
                 let codec_context = &*context.as_ptr();
                 (codec_context.width.max(0) as u32, codec_context.height.max(0) as u32,
@@ -367,7 +357,7 @@ impl VideoDecoder {
                     hw_callback_state = None;
                     let mut fallback = codec::context::Context::from_parameters(stream.parameters())
                         .map_err(|error| format!("Could not read video stream parameters: {error}"))?;
-                    fallback.set_threading(decoder_threading());
+                    fallback.set_threading(ffmpeg::threading::Config::kind(ffmpeg::threading::Type::Frame));
                     fallback.decoder().video()
                         .map_err(|error| format!("Could not initialize video decoder: {error}"))?
                 }

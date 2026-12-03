@@ -314,9 +314,7 @@ impl DecodeAheadWorker {
         Self {
             workers: HashMap::new(),
             worker_order: VecDeque::new(),
-            // 6 full-canvas 1080p layers x (current + 3 prefetched) = ~24 frames (~200 MB).
-            // 128 MiB (~16 frames) evicted prefetched frames before use and thrashed.
-            shared_cache: DecoderPool::new_shared_cache(768 * 1024 * 1024),
+            shared_cache: DecoderPool::new_shared_cache(128 * 1024 * 1024),
         }
     }
 
@@ -2292,9 +2290,6 @@ fn layer_fully_covers_canvas(frame: &DecodedFrame, uniforms: LayerUniforms, tw: 
     let epsilon = 0.0001_f32;
     if uniforms.geo0[3] < 0.9999
         || uniforms.transition[3].round() != 0.0
-        // A non-Normal blend mode reads the backdrop (the layers below). Culling
-        // them would blend against black, so such a layer never "covers" the canvas.
-        || uniforms.fx2[1].round() != 0.0
         || uniforms.crop.iter().any(|value| value.abs() > epsilon)
         || uniforms.distort.iter().any(|value| value.abs() > epsilon)
         || uniforms.geo0[..3].iter().any(|value| !value.is_finite())
@@ -3304,13 +3299,9 @@ pub unsafe extern "C" fn pluto_backend_submit(input: *const c_char) -> u64 {
             return 0;
         }
         if command == "transcribe_clip" {
-            let tier = request["tier"].as_str().unwrap_or_default();
-            if models::model_for_tier(tier).is_none() || models::model_path_for_tier(tier).is_err() { return 0; }
-            let source_id = request["sourceClipId"].as_str().unwrap_or_default();
-            let source_path = request["sourcePath"].as_str().unwrap_or_default();
-            let duration = request["clipDuration"].as_f64().unwrap_or(0.0);
-            if source_id.is_empty() || source_path.is_empty() || !std::path::Path::new(source_path).is_file()
-                || !duration.is_finite() || duration <= 0.0 { return 0; }
+            /* Always hand a well-formed command to the transcription worker. It owns
+               model/file/audio validation and emits a detailed failure event. Rejecting
+               these conditions here returned task id 0, hiding the actual cause in C. */
             let id = backend.next_task.fetch_add(1, Ordering::Relaxed);
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             if let Ok(mut active) = backend.model_cancellations.lock() {
@@ -3927,9 +3918,6 @@ mod tests {
         assert!(!layer_fully_covers_canvas(&frame, uniforms, 1280, 720));
         uniforms = LayerUniforms::identity();
         uniforms.crop[0] = 0.01;
-        assert!(!layer_fully_covers_canvas(&frame, uniforms, 1280, 720));
-        uniforms = LayerUniforms::identity();
-        uniforms.fx2[1] = 3.0; // non-Normal blend mode needs the layers below it
         assert!(!layer_fully_covers_canvas(&frame, uniforms, 1280, 720));
 
         let transparent = DecodedFrame { opaque: false, ..frame };
