@@ -2419,29 +2419,9 @@ impl PreviewEngine {
             }
         }
 
-        // A gap is a valid native frame and should not start an FFmpeg process.
-        if active.is_empty() {
-            self.stream = None;
-            let publish_started = Instant::now();
-            publish_black_frame(request_id, width, height, frame_at)?;
-            PREVIEW_PUBLISH_US.with(|value| value.set(publish_started.elapsed().as_micros() as u64));
-            return Ok(Some(PreviewRenderResult::Published {
-                width, height, at: frame_at, decode_ms: *decode_ms, ring_depth: *ring_depth,
-            }));
-        }
-
         // Keep compositing order stable for every layer. Within one track, the
         // incoming clip must sit above the outgoing clip during its transition.
         active.sort_by(composite_clip_order);
-
-        // Video keyframes and still-image layers both use the same WGPU
-        // uniforms/compositor. Still images are loaded once by the decode worker.
-        for clip in &active {
-            let source = clip.extra.get("path").and_then(Value::as_str).unwrap_or_default();
-            if source.is_empty() {
-                return note_wgpu_preview_failure(4, format!("visual clip '{}' has no source path", clip.id));
-            }
-        }
 
         // Resolution-aware source sizing. Decode enough pixels to keep the
         // selected preview crisp without paying 1080p conversion/upload costs
@@ -2455,36 +2435,18 @@ impl PreviewEngine {
             _ => 1920,        // 1080p output: 1920x1080
         };
 
-        // Several timeline layers may intentionally reference the same source
-        // frame (for example, stacked copies with different transforms/opacity).
-        // Decode that source/time only once, then fan the shared Arc pixel buffer
-        // back out to every layer. Keep each layer's own index so compositing order
-        // and per-layer uniforms remain unchanged.
-        let mut sources: Vec<DecodeSource> = Vec::with_capacity(active.len());
-        let mut source_indices = Vec::with_capacity(active.len());
+        // Resolve animation and adjustment properties before scheduling source
+        // work. A layer with zero resolved opacity contributes no pixels, so it
+        // can be omitted from decoding, prefetch, upload, and compositing.
+        let mut visible_active = Vec::with_capacity(active.len());
         let mut layer_uniforms = Vec::with_capacity(active.len());
-        let mut source_lookup: HashMap<(String, i64), usize> = HashMap::new();
-        for clip in &active {
-            let source = preview_source_path(clip);
-            if !std::path::Path::new(&source).is_file() {
-                return note_wgpu_preview_failure(4, format!("source media is missing: {source}"));
-            }
-            let source_offset = clip.extra.get("sourceOffset").and_then(Value::as_f64).unwrap_or(0.0);
+        let mut source_speeds = Vec::with_capacity(active.len());
+        for clip in active.iter().copied() {
             let props = effective_props_for_clip(clip, &timeline.clips, frame_at);
             let base_props = clip.extra.get("props").unwrap_or(&Value::Null);
             let adjustment_mask = adjustment_mask_for_clip(clip, &timeline.clips, frame_at);
             let speed = props.pointer("/transform/speed").and_then(Value::as_f64)
                 .unwrap_or(1.0).clamp(0.25, 10.0);
-            let source_time = if let Some(duration) = transition_source_context.get(&clip.id) {
-                if frame_at < clip.start {
-                    transition_preroll_source_time(source_offset, *duration * speed, (frame_at - (clip.start - duration)) * speed)
-                } else {
-                    transition_postroll_source_offset(source_offset, *duration * speed) + (frame_at - clip.start).max(0.0) * speed
-                }
-            } else {
-                (source_offset + (frame_at - clip.start) * speed).max(0.0)
-            };
-            let remaining = (clip.end() - frame_at).max(0.0) * speed;
             let keyframes = clip.extra.get("keyframes").unwrap_or(&Value::Null);
             let transition = incoming_transitions.get(&clip.id).map(|(kind, duration)| {
                 (kind.as_str(), ((frame_at - (clip.start - duration)) / duration.max(1e-9)) as f32)
@@ -2495,16 +2457,62 @@ impl PreviewEngine {
             let uniforms = LayerUniforms::from_props_with_keyframes_and_transitions_and_adjustment_mask(
                 &props, base_props, &adjustment_mask, frame_at, keyframes, transition, transition_out,
             );
+            if uniforms.opacity() <= 0.0 {
+                continue;
+            }
+            visible_active.push(clip);
+            layer_uniforms.push(uniforms);
+            source_speeds.push(speed);
+        }
+        active = visible_active;
+
+        // A gap or an entirely transparent stack is a valid black frame and
+        // should not start an FFmpeg process.
+        if active.is_empty() {
+            self.stream = None;
+            let publish_started = Instant::now();
+            publish_black_frame(request_id, width, height, frame_at)?;
+            PREVIEW_PUBLISH_US.with(|value| value.set(publish_started.elapsed().as_micros() as u64));
+            return Ok(Some(PreviewRenderResult::Published {
+                width, height, at: frame_at, decode_ms: *decode_ms, ring_depth: *ring_depth,
+            }));
+        }
+
+        // Several timeline layers may intentionally reference the same source
+        // frame (for example, stacked copies with different transforms/opacity).
+        // Decode that source/time only once, then fan the shared Arc pixel buffer
+        // back out to every layer. Keep each layer's own index so compositing order
+        // and per-layer uniforms remain unchanged.
+        let mut sources: Vec<DecodeSource> = Vec::with_capacity(active.len());
+        let mut source_indices = Vec::with_capacity(active.len());
+        let mut source_lookup: HashMap<(String, i64), usize> = HashMap::new();
+        for (layer_index, clip) in active.iter().enumerate() {
+            let source = preview_source_path(clip);
+            if source.is_empty() {
+                return note_wgpu_preview_failure(4, format!("visual clip '{}' has an empty source path", clip.id));
+            }
+            if !std::path::Path::new(&source).is_file() {
+                return note_wgpu_preview_failure(4, format!("source media is missing: {source}"));
+            }
+            let source_offset = clip.extra.get("sourceOffset").and_then(Value::as_f64).unwrap_or(0.0);
+            let speed = source_speeds[layer_index];
+            let source_time = if let Some(duration) = transition_source_context.get(&clip.id) {
+                if frame_at < clip.start {
+                    transition_preroll_source_time(source_offset, *duration * speed, (frame_at - (clip.start - duration)) * speed)
+                } else {
+                    transition_postroll_source_offset(source_offset, *duration * speed) + (frame_at - clip.start).max(0.0) * speed
+                }
+            } else {
+                (source_offset + (frame_at - clip.start) * speed).max(0.0)
+            };
+            let remaining = (clip.end() - frame_at).max(0.0) * speed;
+            let uniforms = layer_uniforms[layer_index];
             // Decode close to the layer's displayed pixel size. A 15% picture-in-picture
             // clip needs far fewer source pixels than a full-canvas background. Keep a
             // 160px floor for motion/detail and use the largest scale axis for rotation.
             let layer_scale = uniforms.geo0[0].max(uniforms.geo0[1]).clamp(0.01, 10.0);
             let layer_max_width = ((max_source_width as f32 * layer_scale).ceil() as u32)
                 .clamp(160, max_source_width);
-            layer_uniforms.push(uniforms);
-            if source.is_empty() {
-                return note_wgpu_preview_failure(4, format!("visual clip '{}' has an empty source path", clip.id));
-            }
             // Microsecond identity is deliberately finer than a video frame:
             // it merges duplicate layer requests without merging neighbouring
             // source frames from high-frame-rate footage.

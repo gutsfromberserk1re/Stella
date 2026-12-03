@@ -2007,7 +2007,7 @@ static void Timeline(void) {
             bool curveEnabled = gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount &&
                                 gTimelineClips[gTimelineSelected].keyframeCount > 0;
             Bs curveState = Interact(curveId);
-            Color curveBg = gCurveEditorOpen ? (Color){46,49,57,255} : (Color){24,25,29,255};
+            Clay_Color curveBg = gCurveEditorOpen ? RGB(46,49,57) : RGB(24,25,29);
             CLAY(curveId, {.layout = {.sizing = {FIX(34), FIX(32)}, .childAlignment = AL_C},
                            .backgroundColor = curveEnabled ? Mix(curveBg, RGB(47,50,59),curveState.hover*.35f) : RGB(24,25,29),
                            .cornerRadius = CLAY_CORNER_RADIUS(8),
