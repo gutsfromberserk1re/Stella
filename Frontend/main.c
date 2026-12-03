@@ -1334,7 +1334,25 @@ int main(void) {
     float navigationRepeat = 0.f;
     bool transportWasPlaying = gTimelinePlaying;
     double transportLastTickAt = GetTime();
+    int previousWindowPowerState = -1; /* 0 foreground, 1 unfocused, 2 minimized */
     while (!WindowShouldClose() && !gWantQuit) {
+        /* Do not let an unfocused editor render at the monitor's full refresh rate.
+           A minimized window is handled below without rebuilding or drawing the UI. */
+        const bool windowMinimized = IsWindowState(FLAG_WINDOW_MINIMIZED);
+        const bool windowFocused = IsWindowFocused();
+        const int windowPowerState = windowMinimized ? 2 : (windowFocused ? 0 : 1);
+        if (windowPowerState != previousWindowPowerState) {
+            if (windowPowerState == 0) SetTargetFPS(0);  /* foreground: keep VSync behaviour */
+            else if (windowPowerState == 1) SetTargetFPS(15); /* background: low refresh */
+            else SetTargetFPS(10); /* minimized: maintenance/event-pump only */
+            previousWindowPowerState = windowPowerState;
+            if (windowPowerState == 0) {
+                /* Rebuild the preview after a long background/minimized interval. */
+                gPreviewDirty = true;
+                gPreviewDebounce = 1.f;
+            }
+        }
+
         gDt = GetFrameTime(); if (gDt > 0.05f) gDt = 0.05f;
         /* Block until the drawer has fully faded out, so the click that closes it can't land underneath. */
         {
@@ -1512,6 +1530,16 @@ int main(void) {
         PlutoAutosaveQueueRecoveryImports();
         PlutoWhisperApplyTranscriptionResult();
         PlutoAutosaveTick();
+        if (windowMinimized) {
+            /* Keep backend completions, audio recovery, transport timing, and autosave
+               alive, but avoid Clay layout, preview submission, and GPU drawing while
+               Windows has the window minimized. On restore we request a fresh frame. */
+            PlutoTextAutoUpdateTick();
+            /* EndDrawing still pumps OS/window events so restoring the window works. */
+            BeginDrawing();
+            EndDrawing();
+            continue;
+        }
         gCustN = 0; gHand = false; gCross = false; gResize = 0; gScrubCursor = false; gOverTransitionButton = false;
         gMediaHoverName[0] = 0;
         Clay_RenderCommandArray cmds = BuildUI();

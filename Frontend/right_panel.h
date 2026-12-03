@@ -3563,10 +3563,10 @@ static void TextOrbButton(int index) {
               .cornerRadius = CLAY_CORNER_RADIUS(15),
               .border = {.color = Mix(RGB(58, 60, 68), RGB(120, 124, 134), b.hover * .5f + (active ? .5f : 0.f)),
                          .width = CLAY_BORDER_OUTSIDE(1)}}) {
-        CLAY_AUTO_ID({.layout = {.sizing = {FIX(20), FIX(20)}},
-                      .backgroundColor = (Clay_Color){color.r, color.g, color.b, 255},
-                      .cornerRadius = CLAY_CORNER_RADIUS(10),
-                      .border = {.color = RGB(236, 238, 243), .width = CLAY_BORDER_OUTSIDE(1)}}) {}
+        CLAY_AUTO_ID({.layout = {.sizing = {FIX(22), FIX(22)}},
+                      .custom = {.customData = NC(K_TEXT_SWATCH,
+                          (Clay_Color){color.r, color.g, color.b, 255},
+                          RGB(244, 246, 250), RGB(244, 246, 250), 0.f, 0.f, 0)}}) {}
         IconV(active ? I_CHEV_UP : I_CHEV_DN, 12, C_DIM, 1.f);
     }
 }
@@ -3587,7 +3587,12 @@ static void TextParamRow(int n, const char *label, float labelW, float *value, f
                          const char *unit, int decimals, float boxW, float dim) {
     float norm = hi > lo ? Clampf((*value - lo) / (hi - lo), 0.f, 1.f) : 0.f;
     CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(28)}, .childGap = 10, .childAlignment = AL_Y}}) {
-        CLAY_AUTO_ID({.layout = {.sizing = {FIX(labelW), FIT}}}) { RightPanelTx(label, 13.5f, TextFade(C_MUTED, dim), 0); }
+        /* Use one readable contrast level for every parameter name. The switch
+           already communicates enabled/disabled state; fading these labels made
+           the rows look inconsistent and too close in tone to the dark field. */
+        (void)dim;
+        Clay_Color labelColor = RGB(218, 221, 228);
+        CLAY_AUTO_ID({.layout = {.sizing = {FIX(labelW), FIT}}}) { RightPanelTx(label, 14.f, labelColor, 0); }
         Clay_ElementId sid = CLAY_IDI("TextParamSlider", n);
         Bs sb = Interact(sid);
         static bool dragging[8];
@@ -4403,7 +4408,7 @@ static void TextView(void) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .padding = {8, 8, 8, 8}, .childGap = 10, .childAlignment = AL_Y},
                       .backgroundColor = C_RFIELD, .cornerRadius = CLAY_CORNER_RADIUS(12)}) {
             TextOrbButton(1);
-            TextParamRow(0, "Thickness", 66, &gTextOutlineW, .5f, 12.f, "px", 1, 66, gTextOutline ? 1.f : .5f);
+            TextParamRow(0, "Thickness", 76, &gTextOutlineW, .5f, 12.f, "px", 1, 66, gTextOutline ? 1.f : .5f);
         }
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
         /* Shadow */
@@ -4419,11 +4424,11 @@ static void TextView(void) {
                       .backgroundColor = C_RFIELD, .cornerRadius = CLAY_CORNER_RADIUS(12)}) {
             CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 10, .childAlignment = AL_Y}}) {
                 TextOrbButton(2);
-                TextParamRow(1, "Blur", 66, &gTextShadowBlur, 0.f, 24.f, "px", 1, 66, gTextShadow ? 1.f : .5f);
+                TextParamRow(1, "Blur", 76, &gTextShadowBlur, 0.f, 24.f, "px", 1, 66, gTextShadow ? 1.f : .5f);
             }
             CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 10, .childAlignment = AL_Y}}) {
                 CLAY_AUTO_ID({.layout = {.sizing = {FIX(0), FIX(1)}}}) {}
-                TextParamRow(2, "Offset", 66, &gTextShadowOff, 0.f, 24.f, "px", 1, 66, gTextShadow ? 1.f : .5f);
+                TextParamRow(2, "Offset", 76, &gTextShadowOff, 0.f, 24.f, "px", 1, 66, gTextShadow ? 1.f : .5f);
             }
         }
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
@@ -4441,7 +4446,7 @@ static void TextView(void) {
             TextOrbButton(3);
             float opacity = gTextAppearance[3].a * 100.f / 255.f;
             float before = opacity;
-            TextParamRow(3, "Opacity", 66, &opacity, 0.f, 100.f, "%", 0, 66, gTextBackground ? 1.f : .5f);
+            TextParamRow(3, "Opacity", 76, &opacity, 0.f, 100.f, "%", 0, 66, gTextBackground ? 1.f : .5f);
             if (fabsf(opacity - before) > .01f) gTextAppearance[3].a = (unsigned char)roundf(Clampf(opacity, 0.f, 100.f) * 2.55f);
         }
         TextColorPopover(CLAY_ID("TextLookCard"), textColorEditorT);

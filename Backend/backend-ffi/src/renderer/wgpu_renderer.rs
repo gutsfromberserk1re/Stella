@@ -446,31 +446,28 @@ fn init_state() -> Result<RendererState, String> {
 
         // Native wgpu backends require Device::poll to drive map_async callbacks.
         // Maintain::Wait is never used (it would block queue submission on the GPU).
-        // The poller sleeps until a frame is submitted, then polls at a fine cadence
-        // only while GPU work is still pending, so mapped frames are delivered within
-        // a fraction of a millisecond of completing and an idle preview costs no CPU.
+        // The poller sleeps while no readback is outstanding on every backend; the
+        // 8 ms timeout is only a safety net if a wake-up is missed. This keeps an
+        // idle editor from waking a GPU driver hundreds of times per second.
         let poll_device = Arc::clone(&device);
-        // Only the GL backend touches WGL on poll; D3D12/Vulkan keep the original cadence.
-        let skip_idle_poll = info.backend == wgpu::Backend::Gl;
         let (poll_wake, wake_rx) = mpsc::channel::<()>();
         thread::Builder::new()
             .name("stella-wgpu-readback-poller".into())
             .spawn(move || loop {
-                // The timeout is a safety net in case a wake-up is ever missed.
-                if let Err(mpsc::RecvTimeoutError::Disconnected) = wake_rx.recv_timeout(Duration::from_millis(8)) {
+                // Check more often only while a map callback is outstanding. The
+                // normal idle path sleeps for 8 ms and performs no device polling.
+                let timeout = if PENDING_READBACKS.load(Ordering::Acquire) == 0 {
+                    Duration::from_millis(8)
+                } else {
+                    Duration::from_millis(2)
+                };
+                if let Err(mpsc::RecvTimeoutError::Disconnected) = wake_rx.recv_timeout(timeout) {
                     break;
                 }
                 while wake_rx.try_recv().is_ok() {}
-                // Never poll while idle. On the GL backend every poll takes the WGL
-                // context lock (wglMakeCurrent on this thread), which races the host's
-                // WGL/SwapBuffers calls and crashes AMD's driver. Only poll when a
-                // readback is actually outstanding.
-                if skip_idle_poll && PENDING_READBACKS.load(Ordering::Acquire) == 0 { continue; }
-                // Poll while mapped readbacks are outstanding; bounded so a stuck frame cannot spin forever.
-                poll_device.poll(wgpu::Maintain::Poll);
-                for _ in 0..5000 {
-                    if PENDING_READBACKS.load(Ordering::Acquire) == 0 { break; }
-                    thread::sleep(Duration::from_micros(200));
+                if PENDING_READBACKS.load(Ordering::Acquire) != 0 {
+                    // A single poll per wake/timeout prevents a stalled or sleeping
+                    // GPU from trapping this helper in a long busy-poll burst.
                     poll_device.poll(wgpu::Maintain::Poll);
                 }
             })

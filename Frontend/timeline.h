@@ -849,8 +849,14 @@ static void DrawTimelineBlendModeMenu(void) {
         bool over = CheckCollisionPointRec(mouse, row);
         if (over || i == gBlendModeSelected)
             FillRR(row, 5.f, i == gBlendModeSelected ? (Color){49, 53, 63, 255} : (Color){39, 41, 48, 255});
-        TxtAt(0, gBlendModeNames[i], row.x + 9.f, row.y + 5.f, 12.5f,
-              i == gBlendModeSelected ? (Color){242, 243, 247, 255} : (Color){190, 193, 201, 255});
+        const float labelSize = 14.5f;
+        float labelWidth = TxtW(0, gBlendModeNames[i], labelSize);
+        int labelPx = PxOf(0, (float)(int)(labelSize + 2.25f));
+        float labelDrawSize = (float)labelPx / fmaxf(1.f, gDpiScale);
+        float labelHeight = MeasureTextEx(FontPx(0, labelPx), gBlendModeNames[i], labelDrawSize, 0.f).y;
+        TxtAt(0, gBlendModeNames[i], row.x + (row.width - labelWidth) * .5f,
+              row.y + (row.height - labelHeight) * .5f, labelSize,
+              i == gBlendModeSelected ? (Color){242, 243, 247, 255} : (Color){204, 207, 215, 255});
         if (i == gBlendModeSelected)
             TxtAt(0, "✓", row.x + row.width - 18.f, row.y + 4.f, 13.f, (Color){222, 225, 233, 255});
     }

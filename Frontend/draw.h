@@ -616,8 +616,16 @@ static void DrawIcon(int k, Rectangle r, Color c, float v) {
                     FillRR((Rectangle){x + .58f * w, y + .2f * h, .16f * w, .6f * h}, 1.f, c); break;
     case I_LOOP:    LN(.25, .35, .75, .35); LN(.75, .35, .75, .48); LN(.75, .65, .25, .65); LN(.25, .65, .25, .52);
                     LN(.66, .24, .78, .35); LN(.78, .35, .66, .46); LN(.34, .54, .22, .65); LN(.22, .65, .34, .76); break;
-    case I_GRID:    StrokeRR((Rectangle){x + .14f * w, y + .14f * h, .72f * w, .72f * h}, .08f * w, t, c);
-                    LN(.38, .14, .38, .86); LN(.62, .14, .62, .86); LN(.14, .38, .86, .38); LN(.14, .62, .86, .62); break;
+    case I_GRID: {
+                    /* Minimal 2 x 2 layout glyph: independent rounded cells stay
+                       distinct at small toolbar sizes and avoid the noisy 3 x 3 box. */
+                    float cw = .29f * w, ch = .29f * h;
+                    float cr = .065f * fminf(w, h);
+                    StrokeRR((Rectangle){x + .16f * w, y + .16f * h, cw, ch}, cr, t, c);
+                    StrokeRR((Rectangle){x + .55f * w, y + .16f * h, cw, ch}, cr, t, c);
+                    StrokeRR((Rectangle){x + .16f * w, y + .55f * h, cw, ch}, cr, t, c);
+                    StrokeRR((Rectangle){x + .55f * w, y + .55f * h, cw, ch}, cr, t, c);
+                } break;
     case I_POINTER: LN(.28, .1, .28, .8); LN(.28, .8, .45, .64); LN(.45, .64, .7, .64); LN(.7, .64, .28, .1); break;
     case I_HAND:    StrokeRR((Rectangle){x + .28f * w, y + .42f * h, .44f * w, .42f * h}, .1f * w, t, c);
                     LN(.34, .42, .34, .16); LN(.45, .42, .45, .1); LN(.56, .42, .56, .16); LN(.66, .42, .66, .26); break;
@@ -932,6 +940,26 @@ static void DrawCustom(Cust *cu, Rectangle r) {
         /* Only K_APP_LOGO carries the animated sweep; ordinary icons remain
            crisp and steady on hover. */
         DrawToolbarIconArtwork(cu->i, r, RC(cu->a));
+    } break;
+
+    case K_TEXT_SWATCH: {
+        /* Text-colour swatches are inset vector circles, not scaled bitmaps.
+           Leave a physical-pixel safety margin around the antialiased rim so it
+           cannot be clipped by the 22px Clay box at fractional Windows DPI scales. */
+        float dpi = fmaxf(1.f, gDpiScale);
+        float minSide = fminf(r.width, r.height);
+        Vector2 centre = {
+            roundf((r.x + r.width * .5f) * dpi) / dpi,
+            roundf((r.y + r.height * .5f) * dpi) / dpi
+        };
+        float radiusPx = fmaxf(2.f, roundf((minSide * .5f - .9f / dpi) * dpi));
+        float radius = radiusPx / dpi;
+        float rimPx = 1.35f;
+        float innerRadius = fmaxf(0.f, radius - rimPx / dpi);
+        Color fill = RC(cu->a);
+        Color rim = RC(cu->b);
+        DrawCircleSector(centre, innerRadius + .15f / dpi, 0.f, 360.f, 256, fill);
+        DrawRing(centre, innerRadius, radius, 0.f, 360.f, 256, rim);
     } break;
 
     case K_MEDIA_FOLDER: {
