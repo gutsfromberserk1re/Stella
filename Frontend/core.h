@@ -443,10 +443,17 @@ static uint32_t gDragId;                              /* active drag target (sli
 static int   gDragWheel = -1;
 static uint32_t gEditValueId, gLastValueClickId, gValueDragId;
 
+/* Project title shown in the top bar. Double-click it to rename. */
+static char   gProjectName[128] = "Untitled Project";
+static char   gProjectNameDraft[128];
+static bool   gProjectNameEditing, gProjectNameSelectAll;
+static double gProjectNameCaretT, gProjectNameClickT, gProjectNameBackspaceAt;
+
 /* Prevent editor-wide shortcuts from consuming characters while any text-like
    input or modal text workflow owns the keyboard. */
 static bool StellaKeyboardInputCaptured(void) {
-    return gTextInputFocused || gTextColorHexFocused || gSubtitleTranscribePopupOpen || gExportPanelOpen || gEditValueId != 0;
+    return gTextInputFocused || gTextColorHexFocused || gSubtitleTranscribePopupOpen || gExportPanelOpen ||
+           gEditValueId != 0 || gProjectNameEditing;
 }
 /* Smart limits for the text anchor (0..1 across the frame, before the clip Transform offset).
    The preview draws the box centre at gTextPos + Transform/1920|1080, so the on-screen centre may

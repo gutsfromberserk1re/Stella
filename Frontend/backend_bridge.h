@@ -1880,7 +1880,8 @@ static void PlutoRequestExport(void) {
 }
 
 static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool includeAudio,
-                              const char *folder, const char *baseName) {
+                              const char *folder, const char *baseName,
+                              const char *format, double atSeconds, bool transparent, bool keepMetadata) {
     if (!gBackend.submit) {
         strcpy(gBackendMessage, "Rust backend DLL is unavailable");
         return false;
@@ -1890,6 +1891,19 @@ static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool 
     wchar_t folderWide[2048] = {0};
     wchar_t nameWide[256] = L"Untitled Project";
     wchar_t path[32768] = {0};
+    wchar_t extWide[16] = L"mp4";
+    char formatSafe[16] = "mp4";
+    if (format && format[0]) {
+        size_t n = 0;
+        for (; format[n] && n < sizeof(formatSafe) - 1; ++n) {
+            char c = format[n];
+            formatSafe[n] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+            if (!((formatSafe[n] >= 'a' && formatSafe[n] <= 'z') || (formatSafe[n] >= '0' && formatSafe[n] <= '9')))
+                formatSafe[n] = 'x';
+            extWide[n] = (wchar_t)formatSafe[n];
+        }
+        formatSafe[n] = 0; extWide[n] = 0;
+    }
 
     if (folder && folder[0]) {
         int converted = MultiByteToWideChar(CP_UTF8, 0, folder, -1,
@@ -1950,8 +1964,8 @@ static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool 
     bool pathReady = false;
     for (unsigned int suffix = 1; suffix < 10000; ++suffix) {
         int written = suffix == 1
-            ? swprintf(path, sizeof(path) / sizeof(path[0]), L"%ls\\%ls.mp4", folderWide, nameWide)
-            : swprintf(path, sizeof(path) / sizeof(path[0]), L"%ls\\%ls (%u).mp4", folderWide, nameWide, suffix);
+            ? swprintf(path, sizeof(path) / sizeof(path[0]), L"%ls\\%ls.%ls", folderWide, nameWide, extWide)
+            : swprintf(path, sizeof(path) / sizeof(path[0]), L"%ls\\%ls (%u).%ls", folderWide, nameWide, suffix, extWide);
         if (written < 0 || (size_t)written >= sizeof(path) / sizeof(path[0])) {
             strcpy(gBackendMessage, "Export path is too long");
             return false;
@@ -1992,8 +2006,9 @@ static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool 
     }
     PlutoJsonEscape(utf8, escaped, escapedCapacity);
     int written = snprintf(request, requestCapacity,
-        "{\"command\":\"export_project\",\"path\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d,\"quality\":%d,\"includeAudio\":%s}",
-        escaped, width, height, fps, quality, includeAudio ? "true" : "false");
+        "{\"command\":\"export_project\",\"path\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d,\"quality\":%d,\"includeAudio\":%s,\"format\":\"%s\",\"at\":%.6f,\"transparent\":%s,\"metadata\":%s}",
+        escaped, width, height, fps, quality, includeAudio ? "true" : "false",
+        formatSafe, atSeconds, transparent ? "true" : "false", keepMetadata ? "true" : "false");
     uint64_t task = written > 0 && (size_t)written < requestCapacity ? gBackend.submit(request) : 0;
     gExportRequestId = task;
     if (task) snprintf(gBackendMessage, sizeof(gBackendMessage), "Export queued: %.180s", utf8);
@@ -2649,9 +2664,10 @@ static bool PlutoTimelineSetStringProperty(const char *path, const char *value) 
 static uint64_t PlutoRequestPreview(void) { return 0; }
 static void PlutoRequestExport(void) { gExportPanelOpen = true; gMouseBlocked = true; gExportPanelOpenedAt = GetTime(); }
 static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool includeAudio,
-                              const char *folder, const char *baseName) {
+                              const char *folder, const char *baseName,
+                              const char *format, double atSeconds, bool transparent, bool keepMetadata) {
     (void)width; (void)height; (void)fps; (void)quality; (void)includeAudio;
-    (void)folder; (void)baseName;
+    (void)folder; (void)baseName; (void)format; (void)atSeconds; (void)transparent; (void)keepMetadata;
     strcpy(gBackendMessage, "The export backend is unavailable on this platform");
     return false;
 }

@@ -792,6 +792,93 @@ static void AudioPlaybackMonitor(void) {
 static float gAppLogoShinePhase = -1.f;
 static bool gAppLogoShineWasHovered;
 
+/* ---- editable project title (double-click to rename) ---- */
+static void ProjectNameBegin(void) {
+    snprintf(gProjectNameDraft, sizeof(gProjectNameDraft), "%s", gProjectName);
+    gProjectNameEditing = true;
+    gProjectNameSelectAll = true;               /* typing replaces the whole name, like a rename in Explorer */
+    gProjectNameCaretT = GetTime();
+    while (GetCharPressed() != 0) {}            /* drop anything typed before the field opened */
+}
+static void ProjectNameFinish(bool apply) {
+    if (apply) {
+        char *start = gProjectNameDraft;
+        while (*start == ' ') start++;
+        size_t n = strlen(start);
+        while (n > 0 && start[n - 1] == ' ') start[--n] = 0;
+        if (n > 0) snprintf(gProjectName, sizeof(gProjectName), "%s", start);   /* an empty name keeps the old one */
+    }
+    gProjectNameEditing = false;
+    gProjectNameSelectAll = false;
+}
+static void ProjectNameEraseLast(void) {
+    size_t n = strlen(gProjectNameDraft);
+    if (n == 0) return;
+    while (n > 1 && ((unsigned char)gProjectNameDraft[n - 1] & 0xC0) == 0x80) n--;   /* whole UTF-8 character */
+    gProjectNameDraft[n - 1] = 0;
+}
+static void ProjectNameAppend(const char *text) {
+    if (gProjectNameSelectAll) { gProjectNameDraft[0] = 0; gProjectNameSelectAll = false; }
+    size_t n = strlen(gProjectNameDraft), add = strlen(text);
+    if (n + add >= 60 || n + add >= sizeof(gProjectNameDraft)) return;
+    memcpy(gProjectNameDraft + n, text, add + 1);
+}
+static void ProjectNameUpdateInput(bool over) {
+    if (!gProjectNameEditing) return;
+    if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) { ProjectNameFinish(true); return; }
+    if (IsKeyPressed(KEY_ESCAPE)) { ProjectNameFinish(false); return; }
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !over) { ProjectNameFinish(true); return; }
+    bool typed = false;
+    bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+    if (ctrl && IsKeyPressed(KEY_A)) { gProjectNameSelectAll = true; typed = true; }
+    if (ctrl && IsKeyPressed(KEY_V)) {
+        const char *clip = GetClipboardText();
+        if (clip) {
+            char line[64]; size_t n = 0;
+            while (clip[n] && clip[n] != '\r' && clip[n] != '\n' && n < sizeof(line) - 1) { line[n] = clip[n]; n++; }
+            line[n] = 0;
+            ProjectNameAppend(line); typed = true;
+        }
+    }
+    int ch;
+    while ((ch = GetCharPressed()) != 0) {
+        if (ch < 32 || ch == 127 || ctrl) continue;
+        int bytes = 0; const char *utf8 = CodepointToUTF8(ch, &bytes);
+        char one[8] = {0}; memcpy(one, utf8, (size_t)(bytes > 0 && bytes < 8 ? bytes : 0));
+        ProjectNameAppend(one); typed = true;
+    }
+    /* Backspace with hold-to-repeat */
+    double now = GetTime();
+    if (IsKeyPressed(KEY_BACKSPACE)) {
+        if (gProjectNameSelectAll) { gProjectNameDraft[0] = 0; gProjectNameSelectAll = false; }
+        else ProjectNameEraseLast();
+        gProjectNameBackspaceAt = now + .4; typed = true;
+    } else if (IsKeyDown(KEY_BACKSPACE) && now >= gProjectNameBackspaceAt) {
+        ProjectNameEraseLast(); gProjectNameBackspaceAt = now + .035; typed = true;
+    }
+    if (typed) gProjectNameCaretT = now;
+}
+/* Fit `text` into maxW. Display: cut the end with "...". Editing: keep the tail so the caret stays visible. */
+static const char *ProjectNameFit(const char *text, float size, float maxW, bool keepTail) {
+    static char out[160];
+    snprintf(out, sizeof(out), "%s", text);
+    if (TxtW(0, out, size) <= maxW) return out;
+    if (keepTail) {
+        const char *p = text;
+        while (*p && TxtW(0, p, size) > maxW) { p++; while (((unsigned char)*p & 0xC0) == 0x80) p++; }
+        snprintf(out, sizeof(out), "%s", p);
+        return out;
+    }
+    size_t n = strlen(out);
+    while (n > 1) {
+        n--; while (n > 0 && ((unsigned char)out[n] & 0xC0) == 0x80) n--;
+        out[n] = 0;
+        char cand[170]; snprintf(cand, sizeof(cand), "%s...", out);
+        if (TxtW(0, cand, size) <= maxW) { snprintf(out, sizeof(out), "%s", cand); break; }
+    }
+    return out;
+}
+
 static void TopBar(void) {
     Clay_ElementId logoId = CLAY_ID("Logo");
     bool logoHovered = Clay_PointerOver(logoId);
@@ -814,7 +901,36 @@ static void TopBar(void) {
             GAPX(14)
             Tx("Stella", 18.7f, C_TEXT, 0);
             GAPX(40)
-            Tx("Untitled Project", 16.9f, C_DIM, 0);
+            Clay_ElementId nameId = CLAY_ID("ProjectName");
+            ProjectNameUpdateInput(Clay_PointerOver(nameId));
+            Bs nameState = Interact(nameId);
+            if (!gProjectNameEditing && nameState.clicked) {
+                double now = GetTime();
+                if (now - gProjectNameClickT < .38) { ProjectNameBegin(); gProjectNameClickT = 0.0; }
+                else gProjectNameClickT = now;
+            }
+            if (gProjectNameEditing) {
+                static char shown[160];
+                snprintf(shown, sizeof(shown), "%s", ProjectNameFit(gProjectNameDraft, 16.9f, 136.f, true));
+                bool caretOn = fmod(GetTime() - gProjectNameCaretT, 1.0) < .55;
+                CLAY(nameId, {.layout = {.sizing = {FIX(160), FIX(32)}, .padding = {10, 8, 0, 0}, .childGap = 1, .childAlignment = AL_Y},
+                              .backgroundColor = RGB(27, 28, 33), .cornerRadius = CLAY_CORNER_RADIUS(9),
+                              .border = {.color = C_ACCENT, .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                    CLAY_AUTO_ID({.layout = {.sizing = {FIT, FIT}},
+                                  .backgroundColor = gProjectNameSelectAll ? (Clay_Color){70, 120, 230, 120} : (Clay_Color){0, 0, 0, 0}}) {
+                        Tx(shown, 16.9f, C_TEXT, 0);
+                    }
+                    CLAY_AUTO_ID({.layout = {.sizing = {FIX(2), FIX(18)}},
+                                  .backgroundColor = (caretOn && !gProjectNameSelectAll) ? C_TEXT : (Clay_Color){0, 0, 0, 0},
+                                  .cornerRadius = CLAY_CORNER_RADIUS(1)}) {}
+                }
+            } else {
+                static char shown[160];
+                snprintf(shown, sizeof(shown), "%s", ProjectNameFit(gProjectName, 16.9f, 170.f, false));
+                CLAY(nameId, {.layout = {.sizing = {FIT, FIX(32)}, .childAlignment = AL_Y}}) {
+                    Tx(shown, 16.9f, Mix(C_DIM, C_TEXT, nameState.hover * .6f), 0);
+                }
+            }
         }
         Clay_ElementId ex = CLAY_ID("Export");
         Bs b = Interact(ex);

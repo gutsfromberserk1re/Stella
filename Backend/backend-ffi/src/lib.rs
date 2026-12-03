@@ -1914,6 +1914,22 @@ fn preflight_wgpu_export(
     Ok((first_frame, decoder_pool))
 }
 
+/// True when this FFmpeg build lists `name` among its encoders (checked once per name).
+fn ffmpeg_has_encoder(ffmpeg: &std::path::Path, name: &str) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(known) = cache.lock().ok().and_then(|map| map.get(name).copied()) { return known; }
+    let found = media_command(ffmpeg)
+        .args(["-hide_banner", "-encoders"])
+        .stdin(Stdio::null()).stderr(Stdio::null())
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).split_whitespace().any(|word| word == name))
+        .unwrap_or(false);
+    if let Ok(mut map) = cache.lock() { map.insert(name.to_owned(), found); }
+    found
+}
+
 static EXPORT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn export_project_wgpu(
@@ -1930,8 +1946,10 @@ fn export_project_wgpu(
     mut frame_pixels: Vec<u8>,
     include_audio: bool,
     crf: u32,
+    format: &str,
     report_progress: &mut dyn FnMut(f64),
 ) -> Result<Value, String> {
+    let is_avi = format == "avi";
     let (audio_inputs, audio_indices) = if include_audio {
         export_audio_inputs(timeline, inputs, indices)
     } else {
@@ -1966,11 +1984,23 @@ fn export_project_wgpu(
         "-c:v", "libx264", "-preset", "veryfast", "-crf", &crf.to_string(), "-pix_fmt", "yuv420p",
     ]);
     if has_audio {
-        command.args(["-c:a", "aac", "-b:a", "192k"]);
+        // AVI's classic audio codec is MP3, which every AVI player handles; AAC is the fallback.
+        if is_avi && ffmpeg_has_encoder(&ffmpeg, "libmp3lame") {
+            command.args(["-c:a", "libmp3lame", "-b:a", "192k"]);
+        } else {
+            command.args(["-c:a", "aac", "-b:a", "192k"]);
+        }
     } else {
         command.arg("-an");
     }
-    command.args(["-movflags", "+faststart", "-y"]).arg(output_path)
+    if is_avi {
+        // AVI has no moov atom, so there is nothing to move to the front.
+        command.arg("-y");
+    } else {
+        // MP4 and MOV (QuickTime) share the same H.264 + AAC streams.
+        command.args(["-movflags", "+faststart", "-y"]);
+    }
+    command.arg(output_path)
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
 
     let mut child = command.spawn().map_err(|error| {
@@ -2068,11 +2098,24 @@ fn export_project(request: &Value, id: u64, report_progress: &mut dyn FnMut(f64)
     let quality = request["quality"].as_u64().unwrap_or(2).min(3) as usize;
     let crf = [28u32, 23u32, 18u32, 15u32][quality];
     let include_audio = request["includeAudio"].as_bool().unwrap_or(true);
+    let format = request["format"].as_str().unwrap_or("mp4").to_ascii_lowercase();
     let duration = project_duration(&timeline);
     if duration <= 0.0 { return Err("Add at least one clip before exporting".into()); }
 
     let (inputs, indices) = render_inputs(&timeline, true)?;
     ensure_export_does_not_overwrite_input(output_path, &inputs)?;
+
+    if matches!(format.as_str(), "png" | "jpg" | "jpeg" | "webp" | "avif") {
+        let at = request["at"].as_f64().unwrap_or(0.0).clamp(0.0, (duration - 1.0 / 120.0).max(0.0));
+        let transparent = request["transparent"].as_bool().unwrap_or(false);
+        let keep_metadata = request["metadata"].as_bool().unwrap_or(true);
+        return export_still_image(
+            &timeline, output_path, width, height, quality, &format, at, transparent, keep_metadata, report_progress,
+        );
+    }
+    if !matches!(format.as_str(), "mp4" | "mov" | "avi") {
+        return Err(format!("Unsupported video format: {format}"));
+    }
 
     // WGPU is the sole video renderer for export. FFmpeg receives already
     // composited RGBA frames and handles audio filtering, encoding, and muxing.
@@ -2083,8 +2126,106 @@ fn export_project(request: &Value, id: u64, report_progress: &mut dyn FnMut(f64)
     export_project_wgpu(
         &timeline, output_path, width, height, fps, id,
         &inputs, &indices, duration, &mut decoder_pool, first_frame,
-        include_audio, crf, report_progress,
+        include_audio, crf, &format, report_progress,
     )
+}
+
+/// Renders one WGPU frame at `at` seconds (the playhead) and encodes it with FFmpeg.
+fn export_still_image(
+    timeline: &Timeline,
+    output_path: &str,
+    width: u32,
+    height: u32,
+    quality: usize,
+    format: &str,
+    at: f64,
+    transparent: bool,
+    keep_metadata: bool,
+    report_progress: &mut dyn FnMut(f64),
+) -> Result<Value, String> {
+    report_progress(0.0);
+    let mut pool = DecoderPool::default();
+    let mut pixels = Vec::new();
+    render_wgpu_export_frame(timeline, at, width, height, &mut pool, &mut pixels)
+        .map_err(|error| format!("WGPU image render failed: {error}"))?;
+    if pixels.len() != (width as usize) * (height as usize) * 4 {
+        return Err("Rendered frame has an unexpected size".into());
+    }
+    report_progress(0.6);
+
+    let ffmpeg = multimedia_binary("ffmpeg");
+    // Encoder argument sets to try in order; the first one this FFmpeg build accepts wins.
+    let strings = |items: &[&str]| -> Vec<String> { items.iter().map(|item| item.to_string()).collect() };
+    let candidates: Vec<Vec<String>> = match format {
+        "png" => vec![strings(&["-c:v", "png", "-pix_fmt", if transparent { "rgba" } else { "rgb24" }])],
+        "jpg" | "jpeg" => {
+            let q = ["9", "5", "3", "1"][quality];
+            vec![
+                strings(&["-c:v", "mjpeg", "-q:v", q, "-pix_fmt", "yuvj420p"]),
+                strings(&["-c:v", "mjpeg", "-q:v", q, "-strict", "unofficial", "-pix_fmt", "yuv420p"]),
+            ]
+        }
+        "webp" => {
+            let mut args = strings(&["-c:v", "libwebp"]);
+            if quality == 3 { args.extend(strings(&["-lossless", "1"])); }
+            else { args.extend(strings(&["-quality", ["60", "80", "92", "100"][quality]])); }
+            if !transparent { args.extend(strings(&["-pix_fmt", "yuv420p"])); }
+            vec![args]
+        }
+        "avif" => vec![
+            strings(&["-c:v", "libaom-av1", "-still-picture", "1", "-cpu-used", "6",
+                      "-crf", ["42", "32", "24", "12"][quality], "-b:v", "0", "-pix_fmt", "yuv420p"]),
+            strings(&["-c:v", "libsvtav1", "-crf", ["52", "42", "32", "18"][quality], "-pix_fmt", "yuv420p"]),
+        ],
+        other => return Err(format!("Unsupported image format: {other}")),
+    };
+
+    let mut last_error = String::new();
+    for encoder_args in &candidates {
+        let mut command = media_command(&ffmpeg);
+        command.args([
+            "-hide_banner", "-loglevel", "error",
+            "-f", "rawvideo", "-pixel_format", "rgba",
+            "-video_size", &format!("{width}x{height}"), "-i", "pipe:0",
+            "-frames:v", "1",
+        ]);
+        if !keep_metadata { command.args(["-map_metadata", "-1"]); }
+        command.args(encoder_args).arg("-y").arg(output_path)
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => return Err(format!("Could not start FFmpeg encoder: {error}")),
+        };
+        let stderr_reader = child.stderr.take().map(|mut stderr| thread::spawn(move || {
+            let mut captured = Vec::new();
+            let _ = stderr.read_to_end(&mut captured);
+            captured
+        }));
+        if let Some(mut stdin) = child.stdin.take() {
+            // A write error just means FFmpeg exited early; its status and stderr explain why.
+            let _ = stdin.write_all(&pixels);
+        }
+        let status = child.wait().map_err(|error| format!("Could not wait for FFmpeg encoder: {error}"))?;
+        let stderr = stderr_reader.and_then(|reader| reader.join().ok()).unwrap_or_default();
+        let wrote_file = std::fs::metadata(output_path).map(|meta| meta.len() > 0).unwrap_or(false);
+        if status.success() && wrote_file {
+            last_error.clear();
+            break;
+        }
+        let _ = std::fs::remove_file(output_path);
+        last_error = String::from_utf8_lossy(&stderr).trim().to_owned();
+        if last_error.is_empty() {
+            last_error = format!("FFmpeg could not encode the {} image", format.to_ascii_uppercase());
+        }
+    }
+    if !last_error.is_empty() {
+        let hint = if matches!(format, "webp" | "avif") {
+            format!("This FFmpeg build may not include a {} encoder. {}", format.to_ascii_uppercase(), last_error)
+        } else { last_error };
+        return Err(hint.chars().take(320).collect());
+    }
+    report_progress(1.0);
+    Ok(json!({"outputPath": output_path, "width": width, "height": height, "renderBackend": "wgpu"}))
 }
 
 #[allow(dead_code)] // Legacy FFmpeg stream identity helper; WGPU requests use request ids.

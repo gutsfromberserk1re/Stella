@@ -18,7 +18,7 @@ static int gExportImageFormat = 0;          /* PNG, JPG, WebP, AVIF */
 static int gExportColorSpace = 0;           /* sRGB, Display P3 */
 static bool gExportTransparent = false;
 static bool gExportMetadata = true;
-static int gExportVideoFormat = 0;          /* MP4, WebM, GIF */
+static int gExportVideoFormat = 0;          /* MP4, MOV, AVI */
 static int gExportFpsIndex = 1;             /* 30 fps */
 static int gExportQuality = 2;              /* High */
 static bool gExportAudio = true;
@@ -32,8 +32,8 @@ static char gExportFeedback[192];
 
 static const char *gExportImageLabels[] = {"PNG", "JPG", "WebP", "AVIF"};
 static const char *gExportImageExts[] = {"png", "jpg", "webp", "avif"};
-static const char *gExportVideoLabels[] = {"MP4", "WebM", "GIF"};
-static const char *gExportVideoExts[] = {"mp4", "webm", "gif"};
+static const char *gExportVideoLabels[] = {"MP4", "MOV", "AVI"};
+static const char *gExportVideoExts[] = {"mp4", "mov", "avi"};
 static const int gExportFpsValues[] = {24, 30, 60};
 static const char *gExportQualityLabels[] = {"Low", "Medium", "High", "Max"};
 static const char *gExportPresetLabels[] = {"Original", "4K", "1080p", "720p", "Custom"};
@@ -265,7 +265,7 @@ static void ExportDrawFormatCard(Rectangle card, float s) {
         y += 56.f * s;
         ExportToggle((Rectangle){x, y, w, 36.f * s}, "Include metadata", &gExportMetadata, 16.f * s, s);
     } else {
-        const char *const formats[] = {"MP4", "WebM", "GIF"};
+        const char *const formats[] = {"MP4", "MOV", "AVI"};
         const char *const fps[] = {"24", "30", "60"};
         ExportSegmented((Rectangle){x, y, w, seg}, formats, 3, &gExportVideoFormat, font, s);
         y += 56.f * s;
@@ -319,19 +319,11 @@ static void ExportDrawSizeCard(Rectangle card, float s) {
     if (gExportPreset < 4) ExportApplyPreset(gExportPreset);
 
     y += 56.f * s;
-    float fieldGap = 5.f * s, lockW = 36.f * s, fieldH = 42.f * s;
-    float fieldW = (w - lockW - fieldGap * 2.f) * .5f;
+    float fieldGap = 10.f * s, fieldH = 42.f * s;
+    float fieldW = (w - fieldGap) * .5f;
+    /* Width and height always keep the project's 16:9 ratio, so there is no separate lock switch. */
     ExportDrawDimensionField((Rectangle){x, y, fieldW, fieldH}, "W", gExportWidth, true, s);
-    Rectangle lock = {x + fieldW + fieldGap, y + 3.f * s, lockW, fieldH - 6.f * s};
-    bool lockHover = ExportHover(lock);
-    if (lockHover && ExportPressed()) gExportAspectLock = !gExportAspectLock;
-    float lockOn = ExportAnimTo(&gExportAspectLock, gExportAspectLock ? 1.f : 0.f, 22.f);
-    FillRR(lock, 11.f * s, (Color){59, 130, 246, (unsigned char)(38.f * lockOn)});
-    float li = 18.f * s;
-    DrawIcon(I_LINK, (Rectangle){lock.x + (lock.width - li) * .5f, lock.y + (lock.height - li) * .5f, li, li},
-             ExportMix(EXPORT_C_MUTED, (Color){59, 130, 246, 255}, lockOn), 0.f);
-    ExportDrawDimensionField((Rectangle){x + fieldW + fieldGap * 2.f + lockW, y, fieldW, fieldH}, "H",
-                             gExportHeight, false, s);
+    ExportDrawDimensionField((Rectangle){x + fieldW + fieldGap, y, fieldW, fieldH}, "H", gExportHeight, false, s);
 }
 
 static void ExportPickFolder(void) {
@@ -485,21 +477,18 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
     ExportText(summary, innerX + 2.f * s, footer.y + 1.f * s, summarySize,
                (failed || gExportFeedback[0]) ? (Color){231, 171, 107, 255} : (Color){151, 155, 164, 255});
 
-    const bool hasVideoFormat = gExportTab == 1 && gExportVideoFormat == 0;
     const bool busy = ExportBusy();
     const bool done = gExportState == EXPORT_DONE;
-    const bool canExport = hasVideoFormat && duration > 0.0 && ExportBackendAvailable() && !busy && !done;
+    const bool canExport = duration > 0.0 && ExportBackendAvailable() && !busy && !done;
     char buttonText[64];
     if (busy) {
         /* The fill already shows progress, so the label is the action. */
         snprintf(buttonText, sizeof(buttonText), "Cancel export");
     } else if (done) snprintf(buttonText, sizeof(buttonText), "Export complete");
     else snprintf(buttonText, sizeof(buttonText), "%s",
-                  gExportTab == 0 ? "Image export coming soon" :
-                  gExportVideoFormat != 0 ? "Format export coming soon" :
                   duration <= 0.0 ? "Add a clip to export" :
                   !ExportBackendAvailable() ? "Export backend unavailable" :
-                  failed ? "Retry export" : "Export");
+                  failed ? "Retry export" : gExportTab == 0 ? "Export image" : "Export");
 
     Rectangle button = {innerX, footer.y + 30.f * s, innerW, 58.f * s};
     const float radius = 22.f * s;
@@ -537,8 +526,11 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
     if (hover && busy && ExportPressed()) {
         PlutoCancelExport();
     } else if (hover && ExportPressed()) {
+        const char *ext = gExportTab == 0 ? gExportImageExts[gExportImageFormat]
+                                          : gExportVideoExts[gExportVideoFormat];
         bool ok = PlutoSubmitExport(gExportWidth, gExportHeight, gExportFpsValues[gExportFpsIndex],
-                                    gExportQuality, gExportAudio, gExportFolder, gExportName);
+                                    gExportQuality, gExportAudio, gExportFolder, gExportName,
+                                    ext, (double)gPlayhead, gExportTransparent, gExportMetadata);
         if (ok) {
             /* Stay open: the button now reports the real export. Progress events arrive from the backend. */
             gExportFeedback[0] = 0;
@@ -554,6 +546,8 @@ static void ExportDrawFooter(Rectangle footer, float s, double duration) {
 
 static void DrawExportPanel(void) {
     if (gExportPanelT < .005f) return;
+    /* The saved file takes the project's name (rename it by double-clicking the title). */
+    snprintf(gExportName, sizeof(gExportName), "%s", gProjectName);
 
     const int screenW = GetScreenWidth();
     const int screenH = GetScreenHeight();
