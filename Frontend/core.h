@@ -73,6 +73,22 @@ static Cust *NC(int k, Clay_Color a, Clay_Color b, Clay_Color c, float v, float 
     return p;
 }
 
+/* Clay only tests a hovered element against its NEAREST clipping ancestor. The inspector's content column is
+   taller than its visible body, so controls scrolled out of view (e.g. the Video Effects headers) still saw
+   the pointer when it sat over the timeline below. While a clip rect is active, every pointer test also
+   requires the cursor to be inside it. */
+static bool gPointerClipActive;
+static Rectangle gPointerClipRect;
+static bool StellaPointerOver(Clay_ElementId id) {
+    if (!Clay_PointerOver(id)) return false;
+    if (gPointerClipActive) {
+        Vector2 m = GetMousePosition();
+        if (!CheckCollisionPointRec(m, gPointerClipRect)) return false;
+    }
+    return true;
+}
+#define Clay_PointerOver(id) StellaPointerOver(id)
+
 /* ------------------------------------------------------------------ */
 /* globals / state                                                     */
 /* ------------------------------------------------------------------ */
@@ -303,6 +319,7 @@ static bool gTextOutline;
 static bool gTextShadow = true;
 static float gTextOutlineW = 2.f, gTextShadowBlur = 0.f, gTextShadowOff = 4.f;   /* px at 1080p raster */
 static bool gTextBackground;
+static Texture2D gFilterPreviewTex;       /* selected media thumbnail for hover filter previews */
 static bool gTextInputFocused;
 static bool gTextColorHexFocused;
 static bool gTextTitleSelected;
@@ -754,7 +771,7 @@ static Font FontPx(int slot, int px) {
     if (gFCN >= (int)(sizeof(gFC) / sizeof(gFC[0]))) return GetFontDefault();
     Font f = LoadFontEx(gFontPath[slot], px, gFcps, gFcpN);
     if (f.texture.id == 0) { gFontOK[slot] = false; return GetFontDefault(); }
-    SetTextureFilter(f.texture, TEXTURE_FILTER_BILINEAR);
+    GenTextureMipmaps(&f.texture); SetTextureFilter(f.texture, TEXTURE_FILTER_TRILINEAR);
     gFC[gFCN].slot = slot; gFC[gFCN].px = px; gFC[gFCN].custom = false;
     gFC[gFCN].path[0] = 0; gFC[gFCN].f = f;
     return gFC[gFCN++].f;
@@ -767,7 +784,7 @@ static Font FontPxFromPath(const char *path, int px) {
     if (gFCN >= (int)(sizeof(gFC) / sizeof(gFC[0]))) return GetFontDefault();
     Font f = LoadFontEx(path, px, gFcps, gFcpN);
     if (f.texture.id == 0) return GetFontDefault();
-    SetTextureFilter(f.texture, TEXTURE_FILTER_BILINEAR);
+    GenTextureMipmaps(&f.texture); SetTextureFilter(f.texture, TEXTURE_FILTER_TRILINEAR);
     gFC[gFCN].slot = -1; gFC[gFCN].px = px; gFC[gFCN].custom = true;
     strncpy(gFC[gFCN].path, path, sizeof(gFC[gFCN].path) - 1);
     gFC[gFCN].path[sizeof(gFC[gFCN].path) - 1] = 0;
@@ -853,8 +870,9 @@ static Clay_Color BtnBg(Clay_Color base, Clay_Color hov, Bs b) { return Mix(base
    Use as `.custom = {.customData = RaisedBtn(b, radius)}` in place of a flat backgroundColor + border. */
 static Cust *RaisedBtn(Bs b, float rad) {
     float h = b.hover * 0.75f;
-    return NC(K_RAISED, Mix(RGB(42, 44, 51), RGB(52, 54, 62), h), Mix(RGB(26, 27, 32), RGB(33, 35, 41), h),
-              Mix(RGB(58, 60, 68), RGB(92, 96, 106), h), rad, b.hover, 0);
+    /* Flat card (i = 1): hairline gradient + outline, no drop shadow or top highlight. */
+    return NC(K_RAISED, Mix(RGB(31, 32, 37), RGB(40, 41, 47), h), Mix(RGB(27, 28, 33), RGB(36, 37, 43), h),
+              Mix(RGB(52, 54, 61), RGB(78, 81, 90), h), rad, b.hover, 1);
 }
 
 /* ------------------------------------------------------------------ */

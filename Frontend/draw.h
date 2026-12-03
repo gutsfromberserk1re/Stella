@@ -35,7 +35,7 @@ static void FillRR(Rectangle r, float rad, Color c) {
         DrawCircleV((Vector2){r.x + r.width * .5f, r.y + r.height * .5f}, rad, c);
         return;
     }
-    int seg = rad < 6.f ? 24 : 48;
+    int seg = rad < 6.f ? 48 : 128;
     DrawRectangleRec((Rectangle){r.x + rad, r.y, r.width - 2.f * rad, r.height}, c);
     DrawRectangleRec((Rectangle){r.x, r.y + rad, rad, r.height - 2.f * rad}, c);
     DrawRectangleRec((Rectangle){r.x + r.width - rad, r.y + rad, rad, r.height - 2.f * rad}, c);
@@ -83,13 +83,30 @@ static void DrawDottedRect(Rectangle r, float dash, float gap, float thickness, 
     DottedLine(bl, tl, dash, gap, thickness, color);
 }
 static void GradRR(Rectangle r, float rad, Color top, Color bot) {
+    if (r.width <= 0.f || r.height <= 0.f) return;
     rad = fminf(rad, fminf(r.width, r.height) / 2.f);
-    int h = (int)r.height;
-    for (int i = 0; i < h; i++) {
-        float y = i + 0.5f, inset = 0;
-        if (y < rad)                 { float dy = rad - y;               inset = rad - sqrtf(fmaxf(0, rad * rad - dy * dy)); }
-        else if (y > r.height - rad) { float dy = y - (r.height - rad);  inset = rad - sqrtf(fmaxf(0, rad * rad - dy * dy)); }
-        DrawRectangle((int)(r.x + inset), (int)(r.y + i), (int)(r.width - 2 * inset), 1, LerpC(top, bot, (float)i / fmaxf(1, h - 1)));
+    float H = fmaxf(1.f, r.height - 1.f);
+    /* Straight middle band: full-width 1px rows. */
+    float y0 = rad, y1 = r.height - rad;
+    if (y1 > y0) {
+        for (float y = y0; y < y1; y += 1.f) {
+            float hgt = fminf(1.f, y1 - y);
+            DrawRectangleRec((Rectangle){r.x, r.y + y, r.width, hgt}, LerpC(top, bot, fminf(1.f, y / H)));
+        }
+    }
+    /* Corner bands: half-pixel rows with fractional insets, so the arc is smoothed by MSAA
+       instead of stepping a whole pixel at a time. */
+    for (int band = 0; band < 2; band++) {
+        float from = band == 0 ? 0.f : r.height - rad, to = band == 0 ? rad : r.height;
+        if (rad <= 0.f) break;
+        for (float y = from; y < to; y += .5f) {
+            float yc = fminf(to, y + .25f);
+            float dy = band == 0 ? rad - yc : yc - (r.height - rad);
+            float inset = rad - sqrtf(fmaxf(0.f, rad * rad - dy * dy));
+            float hgt = fminf(.5f, to - y);
+            DrawRectangleRec((Rectangle){r.x + inset, r.y + y, r.width - 2.f * inset, hgt},
+                             LerpC(top, bot, fminf(1.f, yc / H)));
+        }
     }
 }
 static void FilledCapsule(Vector2 a, Vector2 b, float w, Color col) {
@@ -350,7 +367,7 @@ static Texture2D WheelUpload(int N, bool (*fill)(unsigned char *, int, float), f
     if (!img.data) return tex;
     if (fill((unsigned char *)img.data, N, k)) {
         tex = LoadTextureFromImage(img);
-        if (tex.id) SetTextureFilter(tex, TEXTURE_FILTER_BILINEAR);
+        if (tex.id) { GenTextureMipmaps(&tex); SetTextureFilter(tex, TEXTURE_FILTER_TRILINEAR); }
     }
     UnloadImage(img);
     return tex;
@@ -493,8 +510,7 @@ static void LoadUiIcons(void) {
         if (!FileExists(path)) path = TextFormat("Icons/Tools/%s", gToolIconFiles[i]);
         if (FileExists(path)) {
             gToolIcons[i] = LoadToolIconIco(path);
-            if (gToolIcons[i].id) SetTextureFilter(gToolIcons[i], TEXTURE_FILTER_BILINEAR);
-            if (gToolIcons[i].id && (i == 1 || i == 6 || i == 7 || i == 8 || i == 9)) {   /* High-resolution monochrome tool ICOs. */
+            if (gToolIcons[i].id) {   /* Mipmaps + trilinear keep every downscaled icon crisp. */
                 GenTextureMipmaps(&gToolIcons[i]);
                 SetTextureFilter(gToolIcons[i], TEXTURE_FILTER_TRILINEAR);
             }
@@ -504,14 +520,14 @@ static void LoadUiIcons(void) {
     if (!FileExists(filmPath)) filmPath = "Icons/Tools/film-roll.ico";
     if (FileExists(filmPath)) {
         gFilmRollIcon = LoadToolIconIco(filmPath);
-        if (gFilmRollIcon.id) SetTextureFilter(gFilmRollIcon, TEXTURE_FILTER_BILINEAR);
+        if (gFilmRollIcon.id) { GenTextureMipmaps(&gFilmRollIcon); SetTextureFilter(gFilmRollIcon, TEXTURE_FILTER_TRILINEAR); }
     }
     const char *logoPath = TextFormat("%sIcons/Logo/Stella.ico", appDir);
     if (!FileExists(logoPath)) logoPath = "Icons/Logo/Stella.ico";
     if (FileExists(logoPath)) {
         gAppLogo = LoadAppLogoIco(logoPath);
-        if (gAppLogo.id) SetTextureFilter(gAppLogo, TEXTURE_FILTER_BILINEAR);
-        if (gAppLogoShine.id) SetTextureFilter(gAppLogoShine, TEXTURE_FILTER_BILINEAR);
+        if (gAppLogo.id) { GenTextureMipmaps(&gAppLogo); SetTextureFilter(gAppLogo, TEXTURE_FILTER_TRILINEAR); }
+        if (gAppLogoShine.id) { GenTextureMipmaps(&gAppLogoShine); SetTextureFilter(gAppLogoShine, TEXTURE_FILTER_TRILINEAR); }
     }
 }
 
@@ -617,8 +633,8 @@ static void DrawIcon(int k, Rectangle r, Color c, float v) {
     case I_KF_NEXT: LN(.38, .2, .66, .5); LN(.66, .5, .38, .8); break;
     case I_KF_DIAMOND:
     case I_KF_DIAMOND_MINUS:
-                    LN(.5, .1, .88, .5); LN(.88, .5, .5, .9);
-                    LN(.5, .9, .12, .5); LN(.12, .5, .5, .1); break;
+                    LN(.5, .0, .86, .5); LN(.86, .5, .5, 1.0);
+                    LN(.5, 1.0, .14, .5); LN(.14, .5, .5, .0); break;
     case I_ZOOM_OUT:Ring(P(.44, .44), .3f * w, t, c); LN(.66, .66, .9, .9); LN(.3, .44, .58, .44); break;
     case I_ZOOM_IN: Ring(P(.44, .44), .3f * w, t, c); LN(.66, .66, .9, .9); LN(.3, .44, .58, .44); LN(.44, .3, .44, .58); break;
     case I_MAGNET:  {
@@ -793,6 +809,74 @@ static void DrawClipCornerMask(Rectangle r, float radius, Color background) {
             previous = next;
         }
     }
+}
+
+
+/* ---- hover filter preview: tiny colour-grade shader, with a tint fallback if it cannot compile ---- */
+static Shader gFilterShader;
+static int gFilterShaderState;            /* 0 = not tried, 1 = ready, -1 = unavailable */
+static int gFsSat, gFsCon, gFsBri, gFsMul, gFsAdd, gFsVig;
+typedef struct { float sat, con, bri, mul[3], add[3], vig; } FilterGrade;
+static const FilterGrade kFilterGrades[8] = {
+    {1.00f, 1.00f,  0.00f, {1.00f, 1.00f, 1.00f}, {0.000f, 0.000f, 0.000f}, 0.00f},   /* none   */
+    {1.45f, 1.12f,  0.02f, {1.02f, 1.00f, 1.00f}, {0.000f, 0.000f, 0.000f}, 0.00f},   /* vivid  */
+    {0.00f, 1.25f, -0.02f, {1.00f, 1.00f, 1.00f}, {0.000f, 0.000f, 0.000f}, 0.18f},   /* noir   */
+    {0.72f, 0.82f,  0.06f, {1.00f, 1.00f, 1.02f}, {0.030f, 0.030f, 0.045f}, 0.00f},   /* fade   */
+    {1.06f, 1.02f,  0.01f, {1.10f, 1.00f, 0.86f}, {0.000f, 0.000f, 0.000f}, 0.00f},   /* warm   */
+    {1.04f, 1.02f,  0.00f, {0.88f, 1.00f, 1.12f}, {0.000f, 0.000f, 0.000f}, 0.00f},   /* cool   */
+    {0.90f, 1.20f, -0.02f, {1.07f, 1.00f, 0.92f}, {0.000f, 0.015f, 0.035f}, 0.22f},   /* cinema */
+    {0.68f, 0.92f,  0.02f, {1.09f, 0.98f, 0.84f}, {0.035f, 0.018f, 0.000f}, 0.14f},   /* retro  */
+};
+static void StellaFilterShaderInit(void) {
+    if (gFilterShaderState) return;
+    static const char *fs =
+        "#version 330\n"
+        "in vec2 fragTexCoord; in vec4 fragColor; out vec4 finalColor;\n"
+        "uniform sampler2D texture0; uniform vec4 colDiffuse;\n"
+        "uniform float uSat, uCon, uBri, uVig; uniform vec3 uMul, uAdd;\n"
+        "void main(){ vec4 t = texture(texture0, fragTexCoord); vec3 c = t.rgb;\n"
+        "  float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); c = mix(vec3(l), c, uSat);\n"
+        "  c = (c - 0.5) * uCon + 0.5 + uBri; c = c * uMul + uAdd;\n"
+        "  vec2 d = fragTexCoord - 0.5; c *= 1.0 - uVig * smoothstep(0.25, 0.75, length(d) * 1.35);\n"
+        "  finalColor = vec4(clamp(c, 0.0, 1.0), t.a) * colDiffuse * fragColor; }\n";
+    gFilterShader = LoadShaderFromMemory(NULL, fs);
+    gFsSat = GetShaderLocation(gFilterShader, "uSat");
+    gFsCon = GetShaderLocation(gFilterShader, "uCon");
+    gFsBri = GetShaderLocation(gFilterShader, "uBri");
+    gFsMul = GetShaderLocation(gFilterShader, "uMul");
+    gFsAdd = GetShaderLocation(gFilterShader, "uAdd");
+    gFsVig = GetShaderLocation(gFilterShader, "uVig");
+    gFilterShaderState = (gFsSat >= 0 && gFsCon >= 0 && gFsMul >= 0) ? 1 : -1;
+}
+/* Draw the selected media thumbnail "cover"-fitted inside r with rounded corners and look idx applied. */
+static void StellaFilterThumbDraw(Rectangle r, float rad, int idx, float alpha) {
+    Texture2D tex = gFilterPreviewTex;
+    if (!tex.id || tex.width <= 0 || tex.height <= 0) return;
+    if (idx < 0 || idx > 7) idx = 0;
+    const FilterGrade *g = &kFilterGrades[idx];
+    float ta = (float)tex.width / (float)tex.height, ra = r.width / r.height;
+    Rectangle src = {0, 0, (float)tex.width, (float)tex.height};
+    if (ta > ra) { src.width = tex.height * ra; src.x = (tex.width - src.width) * .5f; }
+    else         { src.height = tex.width / ra; src.y = (tex.height - src.height) * .5f; }
+    Color tint = (Color){255, 255, 255, U8(255.f * alpha)};
+    StellaFilterShaderInit();
+    if (gFilterShaderState == 1) {
+        SetShaderValue(gFilterShader, gFsSat, &g->sat, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(gFilterShader, gFsCon, &g->con, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(gFilterShader, gFsBri, &g->bri, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(gFilterShader, gFsVig, &g->vig, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(gFilterShader, gFsMul, g->mul, SHADER_UNIFORM_VEC3);
+        SetShaderValue(gFilterShader, gFsAdd, g->add, SHADER_UNIFORM_VEC3);
+        BeginShaderMode(gFilterShader);
+        DrawTexturePro(tex, src, r, (Vector2){0, 0}, 0.f, tint);
+        EndShaderMode();
+    } else {
+        /* Fallback: approximate the look with a multiplicative tint (noir = grey). */
+        Color m = idx == 2 ? (Color){150, 150, 150, tint.a}
+                           : (Color){U8(255.f * fminf(1.f, g->mul[0])), U8(255.f * fminf(1.f, g->mul[1])), U8(255.f * fminf(1.f, g->mul[2])), tint.a};
+        DrawTexturePro(tex, src, r, (Vector2){0, 0}, 0.f, m);
+    }
+    DrawClipCornerMask(r, rad, (Color){25, 26, 30, 255});
 }
 
 static Color TimelineClipLaneBackground(int track) {
@@ -1057,6 +1141,19 @@ static void DrawCustom(Cust *cu, Rectangle r) {
                                                  frame.width / cols + 1.f, frame.height / rows + 1.f},
                                      (Color){20, 21, 25, 255});
             }
+        }
+        if (kind == 10) {
+            /* Push: the incoming frame shoves the outgoing one out to the left. */
+            float edge = frame.x + frame.width * (1.f - t);
+            DrawRectangleRec((Rectangle){edge, frame.y, frame.x + frame.width - edge, frame.height}, (Color){20, 21, 25, 255});
+            DrawRectangleRec((Rectangle){edge - 1.f, frame.y, 2.f, frame.height}, (Color){120, 124, 134, 255});
+        } else if (kind == 11) {
+            /* Flash: a bright burst peaks mid-way while the incoming frame fades in. */
+            DrawRectangleRec(frame, (Color){20, 21, 25, U8(255.f * t)});
+            float burst = sinf(t * PI);
+            float cx = frame.x + frame.width * .5f, hw = frame.width * (.18f + .5f * burst);
+            DrawRectangleGradientH((int)(cx - hw), (int)frame.y, (int)hw, (int)frame.height, (Color){255, 255, 255, 0}, (Color){255, 255, 255, U8(235.f * burst)});
+            DrawRectangleGradientH((int)cx, (int)frame.y, (int)hw, (int)frame.height, (Color){255, 255, 255, U8(235.f * burst)}, (Color){255, 255, 255, 0});
         }
         if (clipped) PopDrawScissor();
         DrawClipCornerMask(frame, 6.f, RC(cu->a));
@@ -1541,16 +1638,25 @@ static void DrawCustom(Cust *cu, Rectangle r) {
     } break;
 
     case K_FILTER: {
-        /* a,b gradient, c sun colour, f hover, i selected. Raised tile: shadow, gloss, edge light, outline. */
+        /* a,b gradient, c sun colour, f hover, i = selected | (filter index << 1).
+           Hovering shows the selected media's thumbnail with the look applied; otherwise the gradient tile. */
         float rad = 13.f;
+        int sel = cu->i & 1, idx = cu->i >> 1;
+        float pv = cu->f * cu->f * (3.f - 2.f * cu->f);                  /* eased hover */
+        bool hasThumb = gFilterPreviewTex.id != 0 && pv > .01f;
         FillRR((Rectangle){r.x, r.y + 3.f, r.width, r.height}, rad, (Color){0, 0, 0, 90});
         GradRR(r, rad, RC(cu->a), RC(cu->b));
-        DrawCircleV((Vector2){r.x + r.width * .72f, r.y + r.height * .26f}, r.width * .12f, RC(cu->c));
-        GradRR((Rectangle){r.x, r.y, r.width, r.height * .5f}, rad, (Color){255, 255, 255, 30}, (Color){255, 255, 255, 0});
-        GradRR((Rectangle){r.x, r.y + r.height * .55f, r.width, r.height * .45f}, rad, (Color){0, 0, 0, 0}, (Color){0, 0, 0, 55});
-        FillRR(r, rad, (Color){255, 255, 255, U8(22 * cu->f)});
+        if (!hasThumb || pv < .99f)
+            DrawCircleV((Vector2){r.x + r.width * .72f, r.y + r.height * .26f}, r.width * .12f, RC(cu->c));
+        if (hasThumb) {
+            StellaFilterThumbDraw(r, rad, idx, pv);
+        } else {
+            GradRR((Rectangle){r.x, r.y, r.width, r.height * .5f}, rad, (Color){255, 255, 255, 30}, (Color){255, 255, 255, 0});
+            GradRR((Rectangle){r.x, r.y + r.height * .55f, r.width, r.height * .45f}, rad, (Color){0, 0, 0, 0}, (Color){0, 0, 0, 55});
+        }
+        FillRR(r, rad, (Color){255, 255, 255, U8(22 * cu->f * (hasThumb ? .25f : 1.f))});
         StrokeRR(r, rad, 1.f, (Color){255, 255, 255, 34});
-        if (cu->i) {
+        if (sel) {
             StrokeRR((Rectangle){r.x - 2, r.y - 2, r.width + 4, r.height + 4}, rad + 2.f, 2, (Color){240, 241, 245, 255});
         }
     } break;
@@ -1772,6 +1878,14 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
         float radius = r.width * .5f;
         float dx = mouse.x - centre.x, dy = mouse.y - centre.y;
         bool overBadge = dx * dx + dy * dy <= radius * radius;
+        /* Unapplied joins only reveal their plus while hovered (small grace zone + quick fade). */
+        static float plusFade[64];
+        float graceR = radius + 4.f;
+        bool nearBadge = dx * dx + dy * dy <= graceR * graceR;
+        float *fade = &plusFade[i & 63];
+        *fade += ((nearBadge ? 1.f : 0.f) - *fade) * fminf(1.f, fmaxf(0.f, gDt) * 16.f);
+        if (!button->applied && *fade < .02f) continue;
+        float reveal = button->applied ? 1.f : *fade;
         bool overBar = button->applied && CheckCollisionPointRec(mouse, button->durationRect);
         if (button->applied) {
             Rectangle span = button->durationRect;
@@ -1790,11 +1904,11 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
                hollow bow-tie. Both are outline-only (no disc fill) with a soft glow. */
             bool on = button->applied;
             float k = overBadge ? 1.f : (on ? .85f : .6f);
-            Color ink = {236, 238, 243, U8(255.f * k)};
+            Color ink = {236, 238, 243, U8(255.f * k * reveal)};
             for (int g = 0; g < 5; g++)
                 DrawRing(centre, radius + g, radius + g + 1.f, 0, 360, 40,
-                         (Color){200, 215, 240, U8((on ? 34.f : 18.f) * (overBadge ? 1.5f : 1.f) * (1.f - g / 5.f))});
-            DrawCircleV(centre, radius, (Color){0, 0, 0, 70});
+                         (Color){200, 215, 240, U8((on ? 34.f : 18.f) * (overBadge ? 1.5f : 1.f) * (1.f - g / 5.f) * reveal)});
+            DrawCircleV(centre, radius, (Color){0, 0, 0, U8(70.f * reveal)});
             DrawRing(centre, radius - 1.2f, radius, 0, 360, 40, ink);
             if (on) {
                 float h = 4.6f, w = 5.6f;
@@ -1813,16 +1927,28 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
     if (gSB) FillRR(gSBR, 2, (Color){92, 95, 104, 255});
     if (gMediaHoverName[0] && gMediaHoverRect.width > 0.f) {
         Vector2 mouse = GetMousePosition();
-        Font font = FontPx(0, PxOf(0, 13.f));
-        Vector2 text = MeasureTextEx(font, gMediaHoverName,
-                                     (float)font.baseSize / fmaxf(1.f, gDpiScale), 0.f);
-        float tw = fminf(text.x, 330.f), th = fmaxf(22.f, text.y + 8.f);
-        Rectangle tip = {mouse.x + 14.f, mouse.y + 16.f, tw + 18.f, th};
+        /* Measure with the same size TxtAt draws with, and ellipsize so the label never leaves the box. */
+        static char shown[272];
+        snprintf(shown, sizeof(shown), "%s", gMediaHoverName);
+        const float maxText = 330.f;
+        if (TxtW(0, shown, 13.f) > maxText) {
+            size_t n = strlen(shown);
+            while (n > 1) {
+                n--;
+                while (n > 0 && ((unsigned char)shown[n] & 0xC0) == 0x80) n--;
+                shown[n] = 0;
+                char probe[280];
+                snprintf(probe, sizeof(probe), "%s...", shown);
+                if (TxtW(0, probe, 13.f) <= maxText) { strcat(shown, "..."); break; }
+            }
+        }
+        float tw = TxtW(0, shown, 13.f), th = 24.f;
+        Rectangle tip = {mouse.x + 14.f, mouse.y + 16.f, tw + 22.f, th};
         if (tip.x + tip.width > GetScreenWidth() - 6.f) tip.x = mouse.x - tip.width - 12.f;
         if (tip.y + tip.height > GetScreenHeight() - 6.f) tip.y = mouse.y - tip.height - 12.f;
         FillRR(tip, 6.f, (Color){27, 28, 32, 245});
         StrokeRR(tip, 6.f, 1.f, (Color){68, 70, 78, 245});
-        TxtAt(0, gMediaHoverName, tip.x + 9.f, tip.y + 4.f, 13.f, (Color){237, 237, 240, 255});
+        TxtAt(0, shown, tip.x + 11.f, tip.y + 4.f, 13.f, (Color){237, 237, 240, 255});
     }
 }
 

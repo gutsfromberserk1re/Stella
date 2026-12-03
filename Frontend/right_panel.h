@@ -1347,7 +1347,7 @@ static void AccHeader(int idx, const char *title, int icon, float openAnim, bool
     int px = (int)roundf(sq * 4.f), py = (int)roundf(sq * 1.5f);
 
     CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(48)}, .padding = {px, px, py, py}}}) {
-        CLAY(id, {.layout = {.sizing = {GROW, GROW}, .padding = {16, 14, 0, 0}, .childGap = 12, .childAlignment = AL_Y},
+        CLAY(id, {.layout = {.sizing = {GROW, GROW}, .padding = {(uint16_t)(16 + (connected ? inset : 0)), (uint16_t)(14 + (connected ? inset : 0)), 0, 0}, .childGap = 12, .childAlignment = AL_Y},
                   /* hover only, no press flash */
                   .backgroundColor = Mix(Mix(C_RCARD, RGB(33, 34, 38), openAnim), Mix(RGB(36, 37, 43), RGB(40, 41, 47), openAnim), b.hover),
                   .cornerRadius = CLAY_CORNER_RADIUS(18),
@@ -1558,9 +1558,20 @@ static const FilterP kFilters[8] = {
 static const char *kFilterNames[8] = {"None", "Vivid", "Noir", "Fade", "Warm", "Cool", "Cinema", "Retro"};
 static const char *kFilterIds[8] = {"none", "vivid", "noir", "fade", "warm", "cool", "cinema", "retro"};
 
+/* Thumbnail of the selected clip's media; the Looks tiles show it with the filter applied on hover only. */
+static Texture2D FilterPreviewTexture(void) {
+    Texture2D none = {0};
+    int c = gTimelineSelected;
+    if (c < 0 || c >= gTimelineClipCount) return none;
+    int m = gTimelineClips[c].mediaIndex;
+    if (m < 0 || m >= gImportedCount) return none;
+    return gImported[m].thumbnail;
+}
+
 static void FilterThumb(int i) {
     Clay_ElementId id = CLAY_IDI("Flt", i);
     Bs b = Interact(id);
+    gFilterPreviewTex = FilterPreviewTexture();
     if (b.clicked) {
         gFilter = i;
         gFilterIntensity = gFilterIntensitySent = 1.f;
@@ -1568,7 +1579,7 @@ static void FilterThumb(int i) {
     }
     CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIX(92)}, .childGap = 7, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
         CLAY(id, {.layout = {.sizing = {GROW, FIX(70)}},
-                  .custom = {.customData = NC(K_FILTER, kFilters[i].a, kFilters[i].b, kFilters[i].sun, 0, b.hover, gFilter == i)}}) {}
+                  .custom = {.customData = NC(K_FILTER, kFilters[i].a, kFilters[i].b, kFilters[i].sun, 0, b.hover, (gFilter == i ? 1 : 0) | (i << 1))}}) {}
         RightPanelTx(kFilterNames[i], 13, gFilter == i ? C_TEXT : C_DIM, gFilter == i ? 1 : 0);
     }
 }
@@ -1889,8 +1900,9 @@ static bool EffectsSectionHeader(Clay_ElementId id, const char *title, int icon,
         Clay_Color hdrTop = Mix(Mix(RGB(27, 28, 32), RGB(25, 26, 30), openAnim), RGB(34, 35, 40), b.hover * 0.6f);
         Clay_Color hdrBot = Mix(Mix(RGB(25, 26, 30), RGB(23, 24, 27), openAnim), RGB(30, 31, 36), b.hover * 0.6f);
         Clay_Color hdrLine = Mix(C_RCARDB, RGB(62, 64, 72), b.hover * 0.48f);
-        CLAY(id, {.layout = {.sizing = {GROW, GROW}, .padding = {16, 14, 0, 0}, .childGap = 12, .childAlignment = AL_Y},
-                  .backgroundColor = connected ? (gSectionChevron ? RGBA(255, 255, 255, (uint8_t)(10.f * b.hover)) : Mix(Mix(base, RGB(33, 34, 38), openAnim), hoverBase, b.hover * 0.55f)) : RGBA(0, 0, 0, 0),
+        CLAY(id, {.layout = {.sizing = {GROW, GROW}, .padding = {(uint16_t)(16 + (connected ? inset : 0)), (uint16_t)(14 + (connected ? inset : 0)), 0, 0}, .childGap = 12, .childAlignment = AL_Y},
+                  .backgroundColor = connected ? (gSectionChevron ? (squash > .04f ? RGBA(0, 0, 0, (uint8_t)(58.f * Clampf(squash, 0.f, 1.f))) : RGBA(255, 255, 255, (uint8_t)(10.f * b.hover)))
+                                                              : Mix(Mix(Mix(base, RGB(33, 34, 38), openAnim), hoverBase, b.hover * 0.55f), RGB(20, 21, 24), Clampf(squash, 0.f, 1.f) * .6f)) : RGBA(0, 0, 0, 0),
                   .cornerRadius = connected ? (Clay_CornerRadius){18.f, 18.f, 18.f * (1.f - openAnim), 18.f * (1.f - openAnim)}
                                             : CLAY_CORNER_RADIUS(18),
                   .border = {.color = connected ? RGBA(0, 0, 0, 0) : RGBA(0, 0, 0, 0), .width = CLAY_BORDER_OUTSIDE(0)},
@@ -2050,14 +2062,14 @@ static void EffectsView(void) {
                             RightPanelTxWrap(Fmt("%.26s", gTimelineClips[from].label), 13, C_TEXT, 0);
                             RightPanelTxWrap(Fmt("to %.26s", gTimelineClips[next].label), 13, C_MUTED, 0);
                         }
-                        const char *names[10] = {"None", "Dissolve", "Dip", "Wipe", "Iris", "Slide", "Zoom", "Spin", "Blur", "Checker"};
-                        const char *keys[10] = {"none", "crossfade", "dip", "wipe", "iris", "slide", "zoom", "spin", "blur", "checker"};
+                        const char *names[12] = {"None", "Dissolve", "Dip", "Wipe", "Iris", "Slide", "Zoom", "Spin", "Blur", "Checker", "Push", "Flash"};
+                        const char *keys[12] = {"none", "crossfade", "dip", "wipe", "iris", "slide", "zoom", "spin", "blur", "checker", "push", "flash"};
                         for (int row = 0; row < 3; row++) {
                             CLAY(CLAY_IDI("TransitionChoiceRow", row),
                                  {.layout = {.sizing = {GROW, FIX(transitionTileSize)}, .childGap = 7}}) {
                                 for (int col = 0; col < 4; col++) {
                                     int i = row * 4 + col;
-                                    if (i >= 10) { CLAY_AUTO_ID({.layout = {.sizing = {GROW, GROW}}}) {} continue; }
+                                    if (i >= 12) { CLAY_AUTO_ID({.layout = {.sizing = {GROW, GROW}}}) {} continue; }
                                     Clay_ElementId cid = CLAY_IDI("TransitionChoice", i);
                                     Bs cb = Interact(cid);
                                     bool selected = strcmp(gTransitionType, keys[i]) == 0;
@@ -2101,7 +2113,7 @@ static void EffectsView(void) {
                                 CommitTransition();
                             }
                             CLAY(aid, {.layout = {.sizing = {GROW, FIX(26)}},
-                                       .custom = {.customData = NC(K_SLIDER, RGB(38, 39, 43), RGB(150, 152, 160), C_CARD,
+                                       .custom = {.customData = NC(K_SLIDER, RGB(60, 62, 70), RGB(205, 207, 214), C_CARD,
                                                                    (gTransitionAngle + 180.f) / 360.f,
                                                                    (angleDrag ? 1.f : Clay_PointerOver(aid)) * 1.5f, 0)}}) {}
                         } else {
@@ -2134,7 +2146,7 @@ static void EffectsView(void) {
                             CommitTransition();
                         }
                         CLAY(did, {.layout = {.sizing = {GROW, FIX(26)}},
-                                   .custom = {.customData = NC(K_SLIDER, RGB(38, 39, 43), RGB(150, 152, 160),
+                                   .custom = {.customData = NC(K_SLIDER, RGB(60, 62, 70), RGB(205, 207, 214),
                                                                C_CARD, (gTransitionDuration - transitionMin) /
                                                                fmaxf(.0001f, transitionMax - transitionMin),
                                                                (durationDrag ? 1.f : Clay_PointerOver(did)) * 1.5f, 1)}}) {}
@@ -3314,6 +3326,7 @@ static void PlutoTextAutoUpdateTick(void) {
     }
 }
 
+static void TextLightAfterWheel(int index, bool resetLightness);
 static void TextWheelLogic(int index, Clay_ElementId id) {
     static double lastClickTime[4];
     static Vector2 pressPosition[4];
@@ -3332,6 +3345,7 @@ static void TextWheelLogic(int index, Clay_ElementId id) {
             if (lastClickTime[index] > 0.0 && now - lastClickTime[index] < .38 && !pressMoved[index]) {
                 gTextWheelPuckT[index] = (Vector2){0.f, 0.f};
                 PlutoTextWheelApplyPosition(index, (Vector2){0.f, 0.f});
+                TextLightAfterWheel(index, true);
                 lastClickTime[index] = 0.0;
                 gDragTextWheel = -1;
             } else {
@@ -3353,6 +3367,7 @@ static void TextWheelLogic(int index, Clay_ElementId id) {
             if (length > .92f) { px *= .92f / length; py *= .92f / length; }
             gTextWheelPuckT[index] = (Vector2){px, py};
             PlutoTextWheelApplyPosition(index, gTextWheelPuckT[index]);
+            TextLightAfterWheel(index, false);
             gTextWheelDrag[index] = true;
         } else {
             if (pressMoved[index]) lastClickTime[index] = 0.0;
@@ -3366,6 +3381,69 @@ static bool gTextColorEditorOpen;
 static bool gTextColorHexReplaceOnType;
 static bool gTextColorHexInvalid;
 static char gTextColorHex[10] = "#F5F6F9";
+
+/* Lightness slider for the colour popover: dark <- wheel colour -> white.
+   t = 0 black, .5 the wheel colour (full brightness), 1 white. The wheel colour is remembered separately so
+   sliding back and forth never loses the hue. Any colour change we did not make (hex, preset, clip change)
+   is decomposed back into a base colour + t. */
+static Color gTextLightBase[4] = {{255,255,255,255},{255,255,255,255},{255,255,255,255},{255,255,255,255}};
+static Color gTextLightOut[4];
+static float gTextLightT[4] = {.5f, .5f, .5f, .5f};
+static bool  gTextLightInit[4];
+static Color TextLightApply(Color base, float t) {
+    t = Clampf(t, 0.f, 1.f);
+    Color o = base;
+    if (t <= .5f) {
+        float k = t / .5f;
+        o.r = (unsigned char)roundf(base.r * k); o.g = (unsigned char)roundf(base.g * k); o.b = (unsigned char)roundf(base.b * k);
+    } else {
+        float k = (t - .5f) / .5f;
+        o.r = (unsigned char)roundf(base.r + (255.f - base.r) * k);
+        o.g = (unsigned char)roundf(base.g + (255.f - base.g) * k);
+        o.b = (unsigned char)roundf(base.b + (255.f - base.b) * k);
+    }
+    return o;
+}
+static void TextLightSync(int index) {
+    if (index < 0 || index >= 4) return;
+    Color c = gTextAppearance[index], out = gTextLightOut[index];
+    if (gTextLightInit[index] && c.r == out.r && c.g == out.g && c.b == out.b) return;
+    float hi = (float)fmaxf(c.r, fmaxf(c.g, c.b));
+    if (hi < 3.f) {                                   /* black: keep the remembered hue */
+        gTextLightT[index] = 0.f;
+    } else if (hi >= 250.f) {                         /* full brightness: this is the wheel colour */
+        gTextLightBase[index] = c; gTextLightT[index] = .5f;
+    } else {                                          /* darkened: scale back up to find the wheel colour */
+        float k = 255.f / hi;
+        gTextLightBase[index] = (Color){(unsigned char)fminf(255.f, roundf(c.r * k)), (unsigned char)fminf(255.f, roundf(c.g * k)),
+                                        (unsigned char)fminf(255.f, roundf(c.b * k)), 255};
+        gTextLightT[index] = .5f * hi / 255.f;
+    }
+    gTextLightInit[index] = true;
+    gTextLightOut[index] = c;
+}
+static void TextLightSet(int index, float t) {
+    TextLightSync(index);
+    gTextLightT[index] = Clampf(t, 0.f, 1.f);
+    Color c = TextLightApply(gTextLightBase[index], gTextLightT[index]);
+    c.a = gTextAppearance[index].a;
+    gTextAppearance[index] = c;
+    gTextLightOut[index] = c;
+    snprintf(gTextColorHex, sizeof(gTextColorHex), "#%02X%02X%02X", (unsigned)c.r, (unsigned)c.g, (unsigned)c.b);
+    gTextColorHexInvalid = false;
+}
+/* The wheel just produced a full-brightness colour: make it the new base and re-apply the current lightness. */
+static void TextLightAfterWheel(int index, bool resetLightness) {
+    if (index < 0 || index >= 4) return;
+    Color c = gTextAppearance[index];
+    gTextLightBase[index] = (Color){c.r, c.g, c.b, 255};
+    gTextLightInit[index] = true;
+    if (resetLightness) { gTextLightT[index] = .5f; gTextLightOut[index] = c; return; }
+    Color o = TextLightApply(gTextLightBase[index], gTextLightT[index]);
+    o.a = c.a;
+    gTextAppearance[index] = o;
+    gTextLightOut[index] = o;
+}
 static void TextStyleToggle(const char *idName, const char *label, bool *value);
 static void TextColorHexLoad(int index) {
     if (index < 0 || index >= 4) return;
@@ -3564,6 +3642,23 @@ static void TextColorPopover(Clay_ElementId anchor, float t) {
                              (Clay_Color){puck.x, puck.y, 0, 0},
                              (Clay_Color){color.r, color.g, color.b, color.a},
                              1.f, fmaxf(wb.hover * .6f, gTextWheelDrag[index] ? 1.f : 0.f), 1)}}) {}
+        }
+        {   /* Lightness: black on the left, the wheel colour in the middle, white on the right. */
+            TextLightSync(index);
+            Clay_ElementId lid = CLAY_IDI("TextLightSlider", index);
+            Bs lb = Interact(lid);
+            static bool lightDrag[4];
+            float lt = gTextLightT[index];
+            FxSliderLogic(lid, &lt, &lightDrag[index], 8.5f);
+            if (lightDrag[index] && fabsf(lt - gTextLightT[index]) > .0005f) TextLightSet(index, lt);
+            Color bc = gTextLightBase[index];
+            CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 5}}) {
+                RightPanelTx("Lightness", 12.5f, TextFade(C_MUTED, t), 0);
+                CLAY(lid, {.layout = {.sizing = {GROW, FIX(20)}},
+                           .custom = {.customData = NC(K_SLIDER, TextFade(RGB(0, 0, 0), t), TextFade(RGB(255, 255, 255), t),
+                                                       TextFade((Clay_Color){bc.r, bc.g, bc.b, 255}, t), gTextLightT[index],
+                                                       (lb.hover + (lightDrag[index] ? 1.f : 0.f)) * 1.5f, 1 | 2 | 16)}}) {}
+            }
         }
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(34)}, .childGap = 7, .childAlignment = AL_Y}}) {
             CLAY(field, {.layout = {.sizing = {GROW, FIX(34)}, .padding = {10, 5, 0, 0}, .childAlignment = AL_Y},
@@ -4009,6 +4104,20 @@ static void DrawSubtitleTranscribePopup(void) {
             rightSide \
         }
 
+/* Single-line caption that shrinks (never below 12 px) so it cannot force the inspector wider than its minimum
+   width. Clay gives non-wrapping text a minimum width equal to the full line, which otherwise pushed every card
+   in the Text tab past the right edge when the panel was at its narrowest. `reserve` = width used by siblings. */
+static void TextDescLine(const char *text, float size, Clay_Color color, float reserve) {
+    float avail = gRightW - 26.f /* inspector padding */ - 26.f /* card padding */ - reserve - 8.f;
+    int fs = (int)(size * 1.02f + 4.f);
+    for (; fs > 12; fs--) {
+        Clay_TextElementConfig cfg = {.fontId = 0, .fontSize = (uint16_t)fs};
+        Clay_StringSlice slice = {.length = (int32_t)strlen(text), .chars = text};
+        if (MeasureTxt(slice, &cfg, NULL).x <= avail) break;
+    }
+    CLAY_TEXT(S(text), CLAY_TEXT_CONFIG({.fontId = 0, .fontSize = (uint16_t)fs, .textColor = color, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+}
+
 static void TextView(void) {
     /* A selected title owns its own open colour editor. Do not carry an open
        wheel across clips when the user changes selection in the timeline. */
@@ -4041,7 +4150,7 @@ static void TextView(void) {
                                                   .cornerRadius = {0.f, 0.f, 16.f, 16.f}}) {
                 CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 4}}) {
                     RightPanelTx(subtitleCount ? Fmt("%d subtitle cues", subtitleCount) : "No subtitles yet", 13.5f, C_TEXT, 0);
-                    RightPanelTx(subtitleCount ? "Existing captions on the timeline" : "Select audio and press + to generate subtitles", 11.5f, C_MUTED, 0);
+                    TextDescLine(subtitleCount ? "Existing captions on the timeline" : "Select audio and press + to generate subtitles", 11.5f, C_MUTED, 75.f);
                 }
                 HSPACE
                 Clay_ElementId addSubtitle = CLAY_ID("SubtitleGenerateButton");
@@ -4287,7 +4396,7 @@ static void TextView(void) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(40)}, .childAlignment = AL_Y}}) {
             CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 1}}) {
                 RightPanelTx("Outline", 15, gTextOutline ? C_TEXT : C_DIM, 0);
-                RightPanelTx("Add an outline to your text.", 12, C_MUTED, 0);
+                TextDescLine("Add an outline to your text.", 12, C_MUTED, 42.f);
             }
             HSPACE
             TextSwitchOnly("TextOutline", &gTextOutline);
@@ -4302,7 +4411,7 @@ static void TextView(void) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(40)}, .childAlignment = AL_Y}}) {
             CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 1}}) {
                 RightPanelTx("Shadow", 15, gTextShadow ? C_TEXT : C_DIM, 0);
-                RightPanelTx("Add a shadow for depth.", 12, C_MUTED, 0);
+                TextDescLine("Add a shadow for depth.", 12, C_MUTED, 42.f);
             }
             HSPACE
             TextSwitchOnly("TextShadow", &gTextShadow);
@@ -4323,7 +4432,7 @@ static void TextView(void) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(40)}, .childAlignment = AL_Y}}) {
             CLAY_AUTO_ID({.layout = {COLM, .sizing = {FIT, FIT}, .childGap = 1}}) {
                 RightPanelTx("Background", 15, gTextBackground ? C_TEXT : C_DIM, 0);
-                RightPanelTx("Add a background behind your text.", 12, C_MUTED, 0);
+                TextDescLine("Add a background behind your text.", 12, C_MUTED, 42.f);
             }
             HSPACE
             TextSwitchOnly("TextBackground", &gTextBackground);
@@ -4432,6 +4541,11 @@ static void RightPanel(void) {
                     }
             }
         }
+        {
+            Clay_BoundingBox bodyBox = Clay_GetElementData(CLAY_ID("InspBody")).boundingBox;
+            gPointerClipActive = bodyBox.width > 1.f && bodyBox.height > 1.f;
+            gPointerClipRect = (Rectangle){bodyBox.x, bodyBox.y, bodyBox.width, bodyBox.height};
+        }
         CLAY(CLAY_ID("InspBody"), {.layout = {.sizing = {GROW, fitBody ? FIT : GROW}}, RPANEL,
                                    .clip = {.horizontal = true, .vertical = true, .childOffset = {gTabDir * (1.f - gTabE) * TAB_SLIDE_PX, -gScroll}}}) {
             CLAY(CLAY_ID("InspContent"), {.layout = {COLM, .sizing = {GROW, fitBody ? FIT : CLAY_SIZING_FIT(gInspViewH)}, .padding = {13, 13, 15, 13}, .childGap = 10},
@@ -4458,5 +4572,6 @@ static void RightPanel(void) {
                 }
             }
         }
+        gPointerClipActive = false;
     }
 }

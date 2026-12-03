@@ -118,7 +118,7 @@ static bool MediaInsertSolid(bool white, bool adjustment) {
     asset->hasAudio = false;
     asset->isAdjustment = adjustment;
     asset->thumbnail = LoadTexture(path);
-    if (asset->thumbnail.id) SetTextureFilter(asset->thumbnail, TEXTURE_FILTER_BILINEAR);
+    if (asset->thumbnail.id) { GenTextureMipmaps(&asset->thumbnail); SetTextureFilter(asset->thumbnail, TEXTURE_FILTER_TRILINEAR); }
     gMediaBinAssignment[index] = gMediaActiveBin;
     gMediaSelected = index;
     gPreviewDirty = true;

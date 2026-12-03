@@ -915,10 +915,10 @@ static void TopBar(void) {
                 bool caretOn = fmod(GetTime() - gProjectNameCaretT, 1.0) < .55;
                 CLAY(nameId, {.layout = {.sizing = {FIX(160), FIX(32)}, .padding = {10, 8, 0, 0}, .childGap = 1, .childAlignment = AL_Y},
                               .backgroundColor = RGB(27, 28, 33), .cornerRadius = CLAY_CORNER_RADIUS(9),
-                              .border = {.color = C_ACCENT, .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                              .border = {.color = RGB(84, 87, 97), .width = CLAY_BORDER_OUTSIDE(1)}}) {
                     CLAY_AUTO_ID({.layout = {.sizing = {FIT, FIT}},
                                   .backgroundColor = gProjectNameSelectAll ? (Clay_Color){70, 120, 230, 120} : (Clay_Color){0, 0, 0, 0}}) {
-                        Tx(shown, 16.9f, C_TEXT, 0);
+                        Tx(shown, 16.9f, C_TEXT, 1);
                     }
                     CLAY_AUTO_ID({.layout = {.sizing = {FIX(2), FIX(18)}},
                                   .backgroundColor = (caretOn && !gProjectNameSelectAll) ? C_TEXT : (Clay_Color){0, 0, 0, 0},
