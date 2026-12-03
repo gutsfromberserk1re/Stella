@@ -1347,7 +1347,7 @@ static void AccHeader(int idx, const char *title, int icon, float openAnim, bool
     int px = (int)roundf(sq * 4.f), py = (int)roundf(sq * 1.5f);
 
     CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(48)}, .padding = {px, px, py, py}}}) {
-        CLAY(id, {.layout = {.sizing = {GROW, GROW}, .padding = {(uint16_t)(16 + (connected ? inset : 0)), (uint16_t)(14 + (connected ? inset : 0)), 0, 0}, .childGap = 12, .childAlignment = AL_Y},
+        CLAY(id, {.layout = {.sizing = {GROW, GROW}, .padding = {16, 14, 0, 0}, .childGap = 12, .childAlignment = AL_Y},
                   /* hover only, no press flash */
                   .backgroundColor = Mix(Mix(C_RCARD, RGB(33, 34, 38), openAnim), Mix(RGB(36, 37, 43), RGB(40, 41, 47), openAnim), b.hover),
                   .cornerRadius = CLAY_CORNER_RADIUS(18),
@@ -1577,8 +1577,10 @@ static void FilterThumb(int i) {
         gFilterIntensity = gFilterIntensitySent = 1.f;
         PlutoTimelineSetPropertiesJson(TextFormat("[{\"path\":\"props.effects.preset.id\",\"value\":\"%s\"},{\"path\":\"props.effects.preset.intensity\",\"value\":100}]", kFilterIds[i]));
     }
-    CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIX(92)}, .childGap = 7, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
-        CLAY(id, {.layout = {.sizing = {GROW, FIX(70)}},
+    /* Responsive square previews keep the selected outline from looking stretched. */
+    float filterTileSize = fmaxf(56.f, (gRightW - 73.f) * 0.25f);
+    CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIX(filterTileSize + 22.f)}, .childGap = 7, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
+        CLAY(id, {.layout = {.sizing = {GROW, FIX(filterTileSize)}},
                   .custom = {.customData = NC(K_FILTER, kFilters[i].a, kFilters[i].b, kFilters[i].sun, 0, b.hover, (gFilter == i ? 1 : 0) | (i << 1))}}) {}
         RightPanelTx(kFilterNames[i], 13, gFilter == i ? C_TEXT : C_DIM, gFilter == i ? 1 : 0);
     }
@@ -2046,7 +2048,6 @@ static void EffectsView(void) {
         if (transWrapHeight >= 1.f) {
             CLAY(CLAY_ID("TransWrap"), {.layout = {COLM, .sizing = {GROW, FIX(transWrapHeight)}},
                                         .clip = {.vertical = true}}) {
-                CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
                 CLAY(CLAY_ID("TransBody"), {.layout = {COLM, .sizing = {GROW, FIT},
                                                   .padding = {13, 13, 13, 14}, .childGap = 9}}) {
                     if (next < 0) {
@@ -2170,7 +2171,6 @@ static void EffectsView(void) {
         if (filtersWrapHeight >= 1.f) {
             CLAY(CLAY_ID("FiltersWrap"), {.layout = {COLM, .sizing = {GROW, FIX(filtersWrapHeight)}},
                                           .clip = {.vertical = true}}) {
-                CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
                 CLAY(CLAY_ID("FiltBody"), {.layout = {COLM, .sizing = {GROW, FIT},
                                                  .padding = {12, 12, 10, 10}, .childGap = 10}}) {
                     CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(22)}, .childAlignment = AL_Y}}) {
@@ -2190,7 +2190,7 @@ static void EffectsView(void) {
                         }
                     }
                     for (int row = 0; row < 2; row++) {
-                        CLAY(CLAY_IDI("FltRow", row), {.layout = {.sizing = {GROW, FIX(92)}, .childGap = 8}}) {
+                        CLAY(CLAY_IDI("FltRow", row), {.layout = {.sizing = {GROW, FIX(fmaxf(56.f, (gRightW - 73.f) * 0.25f) + 22.f)}, .childGap = 8}}) {
                             for (int col = 0; col < 4; col++) FilterThumb(row * 4 + col);
                         }
                     }
@@ -2221,7 +2221,6 @@ static void EffectsView(void) {
         if (vfxWrapHeight >= 1.f) {
             CLAY(CLAY_ID("VfxWrap"), {.layout = {COLM, .sizing = {GROW, FIX(vfxWrapHeight)}},
                                       .clip = {.vertical = true}}) {
-                CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(1)}}, .backgroundColor = C_RCARDB}) {}
                 CLAY(CLAY_ID("VfxBody"), {.layout = {COLM, .sizing = {GROW, FIT},
                                                .padding = {10, 10, 10, 10}, .childGap = 8}}) {
                     for (int i = 0; i < VIDEO_FX_COUNT; i++) {
@@ -4113,7 +4112,7 @@ static void TextDescLine(const char *text, float size, Clay_Color color, float r
     for (; fs > 12; fs--) {
         Clay_TextElementConfig cfg = {.fontId = 0, .fontSize = (uint16_t)fs};
         Clay_StringSlice slice = {.length = (int32_t)strlen(text), .chars = text};
-        if (MeasureTxt(slice, &cfg, NULL).x <= avail) break;
+        if (MeasureTxt(slice, &cfg, NULL).width <= avail) break;
     }
     CLAY_TEXT(S(text), CLAY_TEXT_CONFIG({.fontId = 0, .fontSize = (uint16_t)fs, .textColor = color, .wrapMode = CLAY_TEXT_WRAP_NONE}));
 }
@@ -4546,7 +4545,11 @@ static void RightPanel(void) {
             gPointerClipActive = bodyBox.width > 1.f && bodyBox.height > 1.f;
             gPointerClipRect = (Rectangle){bodyBox.x, bodyBox.y, bodyBox.width, bodyBox.height};
         }
-        CLAY(CLAY_ID("InspBody"), {.layout = {.sizing = {GROW, fitBody ? FIT : GROW}}, RPANEL,
+        CLAY(CLAY_ID("InspBody"), {.layout = {.sizing = {GROW, fitBody ? FIT : GROW}},
+                                   .backgroundColor = C_PGRAD,
+                                   .cornerRadius = CLAY_CORNER_RADIUS(22),
+                                   .border = {.color = gRightTab == 2 ? RGBA(0, 0, 0, 0) : RGB(40, 41, 45),
+                                              .width = CLAY_BORDER_OUTSIDE(gRightTab == 2 ? 0 : 1)},
                                    .clip = {.horizontal = true, .vertical = true, .childOffset = {gTabDir * (1.f - gTabE) * TAB_SLIDE_PX, -gScroll}}}) {
             CLAY(CLAY_ID("InspContent"), {.layout = {COLM, .sizing = {GROW, fitBody ? FIT : CLAY_SIZING_FIT(gInspViewH)}, .padding = {13, 13, 15, 13}, .childGap = 10},
                                        .clip = {.horizontal = true}}) {
