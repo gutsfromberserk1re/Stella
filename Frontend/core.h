@@ -83,13 +83,14 @@ static Rectangle gPointerClipRect;
 /* Implemented in right_panel.h after the Text colour-picker state is declared.
    It prevents controls underneath a floating picker from also receiving hits. */
 static bool StellaTextPopupAllowsElement(Clay_ElementId id);
+static bool StellaTextPopupPointerOver(Vector2 mouse);
 static bool StellaPointerOver(Clay_ElementId id) {
     if (!Clay_PointerOver(id)) return false;
     if (gCurveEditorOpen && CheckCollisionPointRec(GetMousePosition(),gCurvePopupRect)) return false;
     if (!StellaTextPopupAllowsElement(id)) return false;
     if (gPointerClipActive) {
         Vector2 m = GetMousePosition();
-        if (!CheckCollisionPointRec(m, gPointerClipRect)) return false;
+        if (!CheckCollisionPointRec(m, gPointerClipRect) && !StellaTextPopupPointerOver(m)) return false;
     }
     return true;
 }
@@ -475,9 +476,10 @@ static double gProjectNameCaretT, gProjectNameClickT, gProjectNameBackspaceAt;
 
 /* Prevent editor-wide shortcuts from consuming characters while any text-like
    input or modal text workflow owns the keyboard. */
+static bool gMediaFolderRenameActive;
 static bool StellaKeyboardInputCaptured(void) {
     return gTextInputFocused || gTextColorHexFocused || gSubtitleTranscribePopupOpen || gExportPanelOpen ||
-           gEditValueId != 0 || gProjectNameEditing;
+           gEditValueId != 0 || gProjectNameEditing || gMediaFolderRenameActive;
 }
 /* Smart limits for the text anchor (0..1 across the frame, before the clip Transform offset).
    The preview draws the box centre at gTextPos + Transform/1920|1080, so the on-screen centre may
@@ -537,6 +539,9 @@ static Rectangle gMediaFolderRects[MAX_MEDIA_BINS];
 static Rectangle gMediaBackRect;
 static bool gMediaBinsInitialized;
 static bool gMediaContextOpen, gMediaInsertSubmenuOpen;
+static int gMediaContextTarget = -1; /* -1 library background, -2..-17 folder, >=0 media */
+static int gMediaFolderRenameIndex = -1;
+static char gMediaFolderRenameDraft[48];
 static Vector2 gMediaContextPos;
 #define STELLA_MASK_MAX_POINTS 256
 static Vector2 gPenPoints[STELLA_MASK_MAX_POINTS];

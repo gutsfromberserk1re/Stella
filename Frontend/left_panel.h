@@ -41,6 +41,26 @@ static void MediaCreateBin(void) {
     gMediaBinCount++;
 }
 
+static void MediaDeleteBin(int removeIndex) {
+    if (removeIndex < 0 || removeIndex >= gMediaBinCount) return;
+    int parent = gMediaBins[removeIndex].parent;
+    for (int i = 0; i < gImportedCount; i++) {
+        if (gMediaBinAssignment[i] == removeIndex) gMediaBinAssignment[i] = parent;
+        else if (gMediaBinAssignment[i] > removeIndex) gMediaBinAssignment[i]--;
+    }
+    for (int i = 0; i < gMediaBinCount; i++) {
+        if (i == removeIndex) continue;
+        if (gMediaBins[i].parent == removeIndex) gMediaBins[i].parent = parent;
+        else if (gMediaBins[i].parent > removeIndex) gMediaBins[i].parent--;
+    }
+    if (gMediaActiveBin == removeIndex) gMediaActiveBin = parent;
+    else if (gMediaActiveBin > removeIndex) gMediaActiveBin--;
+    for (int i = removeIndex; i + 1 < gMediaBinCount; i++) gMediaBins[i] = gMediaBins[i + 1];
+    gMediaBinCount--;
+    memset(&gMediaBins[gMediaBinCount], 0, sizeof(gMediaBins[gMediaBinCount]));
+    gMediaSelected = -1;
+}
+
 static bool MediaDeleteSelected(void) {
     int removeIndex = gMediaSelected;
     if (removeIndex < 0 || removeIndex >= gImportedCount) return false;
@@ -148,6 +168,7 @@ static void MediaView(void) {
         CheckCollisionPointRec(mouse, (Rectangle){mediaBox.x, mediaBox.y, mediaBox.width, mediaBox.height})) {
         gMediaContextPos = mouse;
         gMediaContextOpen = true;
+        gMediaContextTarget = -1;
         gMediaInsertSubmenuOpen = false;
     }
 
@@ -249,6 +270,10 @@ static void MediaView(void) {
                         Bs fb = Interact(fid);
                         Clay_BoundingBox fbBox = Clay_GetElementData(fid).boundingBox;
                         gMediaFolderRects[binIndex] = (Rectangle){fbBox.x, fbBox.y, fbBox.width, fbBox.height};
+                        if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && CheckCollisionPointRec(mouse, gMediaFolderRects[binIndex])) {
+                            gMediaContextPos = mouse; gMediaContextTarget = -2 - binIndex;
+                            gMediaContextOpen = true; gMediaInsertSubmenuOpen = false;
+                        }
                         int folderItems = 0;
                         for (int k = 0; k < gImportedCount; k++) if (gMediaBinAssignment[k] == binIndex) folderItems++;
                         CLAY(CLAY_IDI("MediaFolderTile", binIndex), {.layout = {COLM, .sizing = {FIX(tileWidth), FIT}, .childGap = 5}}) {
@@ -292,6 +317,11 @@ static void MediaView(void) {
                         Clay_ElementId tid = CLAY_IDI("Thumb", i);
                         Bs b = Interact(tid);
                         Clay_BoundingBox tb = Clay_GetElementData(tid).boundingBox;
+                        if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && CheckCollisionPointRec(mouse, (Rectangle){tb.x, tb.y, tb.width, tb.height})) {
+                            gMediaContextPos = mouse; gMediaContextTarget = i;
+                            gMediaContextOpen = true; gMediaInsertSubmenuOpen = false;
+                            gMediaSelected = i;
+                        }
                         if (Clay_PointerOver(tid)) {
                             strncpy(gMediaHoverName, name, sizeof(gMediaHoverName) - 1);
                             gMediaHoverName[sizeof(gMediaHoverName) - 1] = 0;
@@ -321,9 +351,48 @@ static void MediaView(void) {
 }
 
 static void DrawMediaContextMenu(void) {
+    if (gMediaFolderRenameActive) {
+        const float w = 240.f, h = 76.f;
+        Rectangle panel = {gMediaContextPos.x, gMediaContextPos.y, w, h};
+        if (panel.x + w > GetScreenWidth()) panel.x = (float)GetScreenWidth() - w - 8.f;
+        if (panel.y + h > GetScreenHeight()) panel.y = (float)GetScreenHeight() - h - 8.f;
+        Rectangle field = {panel.x + 8.f, panel.y + 8.f, w - 16.f, 30.f};
+        Rectangle save = {panel.x + w - 80.f, panel.y + 43.f, 72.f, 26.f};
+        FillRR(panel, 9.f, (Color){25, 26, 30, 252}); StrokeRR(panel, 9.f, 1.f, (Color){54, 57, 65, 255});
+        FillRR(field, 6.f, (Color){37, 38, 44, 255});
+        LeftPanelTxtAt(0, gMediaFolderRenameDraft, field.x + 8.f, field.y + 7.f, 13.f, (Color){236, 237, 241, 255});
+        bool saveHover = CheckCollisionPointRec(GetMousePosition(), save);
+        FillRR(save, 6.f, saveHover ? (Color){66, 105, 197, 255} : (Color){52, 84, 159, 255});
+        LeftPanelTxtAt(0, "Save", save.x + 22.f, save.y + 5.f, 13.f, WHITE);
+        bool commit = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
+                      (saveHover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT));
+        if (IsKeyPressed(KEY_ESCAPE)) { gMediaFolderRenameActive = false; gMediaFolderRenameIndex = -1; return; }
+        if (IsKeyPressed(KEY_BACKSPACE)) {
+            size_t n = strlen(gMediaFolderRenameDraft);
+            if (n) { n--; while (n && ((unsigned char)gMediaFolderRenameDraft[n] & 0xC0) == 0x80) n--; gMediaFolderRenameDraft[n] = 0; }
+        }
+        int ch;
+        while ((ch = GetCharPressed()) != 0) {
+            size_t n = strlen(gMediaFolderRenameDraft);
+            if (ch >= 32 && ch < 127 && n + 1 < sizeof(gMediaFolderRenameDraft)) {
+                gMediaFolderRenameDraft[n] = (char)ch; gMediaFolderRenameDraft[n + 1] = 0;
+            }
+        }
+        if (commit) {
+            if (gMediaFolderRenameIndex >= 0 && gMediaFolderRenameIndex < gMediaBinCount && gMediaFolderRenameDraft[0])
+                snprintf(gMediaBins[gMediaFolderRenameIndex].name, sizeof(gMediaBins[gMediaFolderRenameIndex].name), "%s", gMediaFolderRenameDraft);
+            gMediaFolderRenameActive = false; gMediaFolderRenameIndex = -1;
+        }
+        gHand = true;
+        return;
+    }
     if (!gMediaContextOpen) return;
+    const int target = gMediaContextTarget;
+    const bool isMedia = target >= 0;
+    const bool isFolder = target <= -2;
     const float rowH = 30.f, menuW = 176.f;
-    Rectangle menu = {gMediaContextPos.x, gMediaContextPos.y, menuW, rowH * 2.f + 8.f};
+    int rows = 2;
+    Rectangle menu = {gMediaContextPos.x, gMediaContextPos.y, menuW, rowH * rows + 8.f};
     if (menu.x + menu.width > GetScreenWidth()) menu.x = (float)GetScreenWidth() - menu.width - 8.f;
     if (menu.y + menu.height > GetScreenHeight()) menu.y = (float)GetScreenHeight() - menu.height - 8.f;
     Rectangle create = {menu.x + 4.f, menu.y + 4.f, menu.width - 8.f, rowH};
@@ -335,14 +404,21 @@ static void DrawMediaContextMenu(void) {
     Rectangle sub = {menu.x + menu.width - 2.f, insert.y - 8.f, 166.f, rowH * 3.f + 16.f};
     if (sub.x + sub.width > GetScreenWidth()) sub.x = menu.x - sub.width + 2.f;
     bool overSub = CheckCollisionPointRec(mouse, sub);
-    gMediaInsertSubmenuOpen = overInsert || overSub;
+    gMediaInsertSubmenuOpen = !isMedia && !isFolder && (overInsert || overSub);
 
     FillRR(menu, 9.f, (Color){25, 26, 30, 250});
     StrokeRR(menu, 9.f, 1.f, (Color){54, 57, 65, 255});
     if (overCreate) FillRR(create, 6.f, (Color){43, 45, 52, 255});
     if (overInsert) FillRR(insert, 6.f, (Color){43, 45, 52, 255});
-    LeftPanelTxtAt(0, "New Folder", create.x + 10.f, create.y + 7.f, 13.f, (Color){228, 230, 235, 255});
-    LeftPanelTxtAt(0, "Insert Item     >", insert.x + 10.f, insert.y + 7.f, 13.f, (Color){228, 230, 235, 255});
+    if (isMedia || isFolder) {
+        const char *first = isFolder ? "Rename Folder" : "Remove from Library";
+        LeftPanelTxtAt(0, first, create.x + 10.f, create.y + 7.f, 13.f, (Color){228, 230, 235, 255});
+        if (overCreate) FillRR(create, 6.f, (Color){43, 45, 52, 255});
+        LeftPanelTxtAt(0, isFolder ? "Delete Folder" : "Cancel", insert.x + 10.f, insert.y + 7.f, 13.f, (Color){228, 230, 235, 255});
+    } else {
+        LeftPanelTxtAt(0, "New Folder", create.x + 10.f, create.y + 7.f, 13.f, (Color){228, 230, 235, 255});
+        LeftPanelTxtAt(0, "Insert Item     >", insert.x + 10.f, insert.y + 7.f, 13.f, (Color){228, 230, 235, 255});
+    }
     if (gMediaInsertSubmenuOpen) {
         FillRR(sub, 9.f, (Color){25, 26, 30, 252});
         StrokeRR(sub, 9.f, 1.f, (Color){54, 57, 65, 255});
@@ -360,9 +436,18 @@ static void DrawMediaContextMenu(void) {
             }
         }
     }
-    if (overCreate && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        MediaCreateBin();
+    if ((isMedia || isFolder) && overCreate && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (isMedia) { gMediaSelected = target; MediaDeleteSelected(); }
+        else {
+            gMediaFolderRenameIndex = -2 - target;
+            snprintf(gMediaFolderRenameDraft, sizeof(gMediaFolderRenameDraft), "%s", gMediaBins[gMediaFolderRenameIndex].name);
+            gMediaFolderRenameActive = true; gMediaContextOpen = false;
+        }
+    } else if ((isMedia || isFolder) && overInsert && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (isFolder) MediaDeleteBin(-2 - target);
         gMediaContextOpen = false;
+    } else if (!isMedia && !isFolder && overCreate && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        MediaCreateBin(); gMediaContextOpen = false;
     } else if (!overMenu && !overSub && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         gMediaContextOpen = false;
     } else if (!overMenu && !overSub && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {

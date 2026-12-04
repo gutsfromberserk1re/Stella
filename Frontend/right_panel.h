@@ -4183,6 +4183,14 @@ static bool TextColorPopoverPointerAllowed(Vector2 mouse) {
     return false;
 }
 
+/* The colour wheel is a floating popup that intentionally extends outside the
+   inspector's clipped viewport. Let its controls and anchor swatches bypass
+   only that viewport clip; the per-element popup shield still blocks controls
+   underneath it. */
+static bool StellaTextPopupPointerOver(Vector2 mouse) {
+    return gTextColorEditorOpen && gRightTab == 3 && TextColorPopoverPointerAllowed(mouse);
+}
+
 /* While the floating colour picker is open, only controls geometrically contained
    by the picker (plus its four anchor swatches) may receive pointer hits. Clay can
    report multiple overlapping boxes as hovered, so a pointer-position shield alone

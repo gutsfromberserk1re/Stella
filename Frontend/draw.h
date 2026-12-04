@@ -910,13 +910,16 @@ static Texture2D StellaTextSwatchTexture(Color fill, int slot) {
     slot = slot < 0 ? 0 : slot % 4;
     StellaTextSwatchCache *cache = &gTextSwatchCache[slot];
     if (cache->texture.id && cache->ready && cache->rgb == rgb) return cache->texture;
-    Image image = GenImageColor(64, 64, (Color){fill.r, fill.g, fill.b, 0});
+    const int swatchSize = 128;
+    const int coverage = 8;
+    Image image = GenImageColor(swatchSize, swatchSize, (Color){fill.r, fill.g, fill.b, 0});
     Color *pixels = (Color *)image.data;
-    const float cx = 31.5f, cy = 31.5f, outer = 30.f, inner = 24.5f;
-    for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) {
+    const float scale = (float)swatchSize / 64.f;
+    const float cx = 31.5f * scale, cy = 31.5f * scale, outer = 30.f * scale, inner = 24.5f * scale;
+    for (int y = 0; y < swatchSize; y++) for (int x = 0; x < swatchSize; x++) {
         unsigned rim = 0, red = 0, green = 0, blue = 0;
-        for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
-            float dx = x + (sx + .5f) * .25f - cx, dy = y + (sy + .5f) * .25f - cy;
+        for (int sy = 0; sy < coverage; sy++) for (int sx = 0; sx < coverage; sx++) {
+            float dx = x + (sx + .5f) / coverage - cx, dy = y + (sy + .5f) / coverage - cy;
             float d2 = dx * dx + dy * dy;
             if (d2 <= outer * outer) {
                 rim++;
@@ -926,8 +929,8 @@ static Texture2D StellaTextSwatchTexture(Color fill, int slot) {
         }
         Color c = rim ? (Color){(unsigned char)(red/rim),(unsigned char)(green/rim),(unsigned char)(blue/rim),255}
                       : (Color){fill.r,fill.g,fill.b,0};
-        c.a = (unsigned char)(rim * 255u / 16u);
-        pixels[y * 64 + x] = c;
+        c.a = (unsigned char)(rim * 255u / (coverage * coverage));
+        pixels[y * swatchSize + x] = c;
     }
     if (cache->texture.id) UpdateTexture(cache->texture,image.data);
     else cache->texture = LoadTextureFromImage(image);
@@ -1740,18 +1743,6 @@ static void DrawCustom(Cust *cu, Rectangle r) {
    and the cursor becomes a closed "grabbing" hand. The timeline draws its own drop preview, so the card
    steps aside once that preview is visible. ---- */
 static bool gMediaDragCardActive;           /* true while a library drag is under way (pointer has moved) */
-static bool gMediaDragCursorHidden;
-static void DrawGrabHand(Vector2 p) {
-    for (int pass = 0; pass < 2; pass++) {   /* dark outline first, then the white fist on top */
-        float g = pass == 0 ? 1.6f : 0.f;
-        Color col = pass == 0 ? (Color){12, 12, 14, 235} : (Color){250, 250, 252, 255};
-        FillRR((Rectangle){p.x - 9.f - g, p.y - 1.f - g, 18.f + 2.f * g, 11.f + 2.f * g}, 4.f + g, col);
-        for (int i = 0; i < 4; i++) DrawCircleV((Vector2){p.x - 6.f + i * 4.f, p.y - 3.f}, 2.6f + g, col);
-        FillRR((Rectangle){p.x - 11.f - g, p.y + 1.f - g, 7.f + 2.f * g, 5.f + 2.f * g}, 2.5f + g, col);
-    }
-    for (int i = 0; i < 3; i++)
-        DrawLineEx((Vector2){p.x - 4.f + i * 4.f, p.y - 2.f}, (Vector2){p.x - 4.f + i * 4.f, p.y + 2.f}, 1.f, (Color){90, 92, 100, 255});
-}
 static void DrawMediaDragCard(void) {
     static int lastIndex = -1;
     static Vector2 pressAt;
@@ -1765,10 +1756,9 @@ static void DrawMediaDragCard(void) {
         if (!moved && fabsf(m.x - pressAt.x) + fabsf(m.y - pressAt.y) > 6.f) moved = true;   /* a plain click is not a drag */
     }
     gMediaDragCardActive = valid && moved;
-    /* Swap the system cursor for the drawn hand only while dragging (restored the moment it ends). */
-    if (gMediaDragCardActive && !gMediaDragCursorHidden) { HideCursor(); gMediaDragCursorHidden = true; }
-    else if (!gMediaDragCardActive && gMediaDragCursorHidden) { ShowCursor(); gMediaDragCursorHidden = false; }
     if (!gMediaDragCardActive) return;
+    /* The main loop maps this to Windows' native pointing-hand cursor. */
+    gHand = true;
 
     if (!gMediaDropPreviewVisible) {
         ImportedMedia *media = &gImported[idx];
@@ -1802,7 +1792,6 @@ static void DrawMediaDragCard(void) {
         }
         TxtAt(0, label, thumb.x + thumbW + 10.f, card.y + (ch - size) * .5f - 1.f, size, (Color){236, 236, 240, 255});
     }
-    DrawGrabHand(m);
 }
 
 static void ApplyScissor(void) {

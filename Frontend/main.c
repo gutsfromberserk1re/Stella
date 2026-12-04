@@ -1225,6 +1225,25 @@ static void ZeroCopyGuardBegin(void) {}
 static void ZeroCopyGuardEnd(void) {}
 #endif
 
+#ifdef _WIN32
+/* Ask the Windows compositor to round the outer edge of the undecorated app
+   window. Resolve DwmSetWindowAttribute dynamically so this remains compatible
+   with Windows SDKs that predate DWMWA_WINDOW_CORNER_PREFERENCE. */
+static void ApplyNativeWindowCorners(HWND hwnd) {
+    if (!hwnd) return;
+    HMODULE dwm = GetModuleHandleA("dwmapi.dll");
+    if (!dwm) dwm = LoadLibraryA("dwmapi.dll");
+    if (!dwm) return;
+    typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+    DwmSetWindowAttributeFn setAttribute = (DwmSetWindowAttributeFn)(uintptr_t)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    if (!setAttribute) return;
+    const DWORD DWMWA_WINDOW_CORNER_PREFERENCE_VALUE = 33;
+    const DWORD DWMWCP_ROUND_VALUE = 2;
+    DWORD preference = DWMWCP_ROUND_VALUE;
+    (void)setAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE_VALUE, &preference, sizeof(preference));
+}
+#endif
+
 int main(void) {
 #ifdef _WIN32
     /* Prevent Windows bitmap-scaling the UI on scaled displays. */
@@ -1275,6 +1294,7 @@ int main(void) {
 #ifdef _WIN32
     HWND hwnd = (HWND)GetWindowHandle();
     if (hwnd) {
+        ApplyNativeWindowCorners(hwnd);
         HICON appIcon = (HICON)LoadImageA(GetModuleHandleA(NULL), MAKEINTRESOURCEA(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
         if (appIcon) {
             SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)appIcon);
