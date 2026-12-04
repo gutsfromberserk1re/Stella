@@ -713,7 +713,10 @@ static int TimelineKeyframeHit(int clipIndex, Clay_BoundingBox bounds, Vector2 m
     for (int k = 0; k < clip->keyframeCount; k++) {
         float time = clip->keyframes[k].time;
         if (time < clip->start - .001f || time > clip->start + clip->duration + .001f) continue;
-        float x = TimelineClipTimeToScreenX(bounds.x, clip->start, time);
+        float progress = Clampf((time - clip->start) / fmaxf(.001f, clip->duration), 0.f, 1.f);
+        float inset = fminf(7.5f, bounds.width * .5f);
+        float x = bounds.width > inset * 2.f ? bounds.x + inset + progress * (bounds.width - inset * 2.f)
+                                             : bounds.x + bounds.width * .5f;
         float y = bounds.y + 13.f;
         if (fabsf(mouse.x - x) <= 13.f && fabsf(mouse.y - y) <= 15.f) return k;
     }
@@ -869,7 +872,13 @@ static void DrawTimelineBlendModeMenu(void) {
 
 static Rectangle TimelineCurvePopupBounds(void) {
     float width = 376.f, height = 274.f;
-    float x = gCurveButtonBounds.x - 34.f;
+    float x = gCurveButtonBounds.x + gCurveButtonBounds.width - width;
+    /* Keep the floating editor out of the Transform inspector when the preview
+       has enough room. This leaves the numeric controls usable while the graph
+       stays open. */
+    Clay_BoundingBox inspector = Clay_GetElementData(CLAY_ID("InspBody")).boundingBox;
+    if (inspector.width > 1.f && inspector.x - width - 8.f >= 8.f)
+        x = inspector.x - width - 8.f;
     float y = gCurveButtonBounds.y - height - 8.f;
     x = fmaxf(8.f, fminf(x, GetScreenWidth() - width - 8.f));
     y = fmaxf(8.f, fminf(y, GetScreenHeight() - height - 8.f));
@@ -1034,16 +1043,29 @@ static Vector2 TimelineCurveGraphPoint(Rectangle graph, float x, float y) {
 
 static void TimelineCurveGraphRange(const TimelineClipUi *clip, float *minimum, float *maximum) {
     float lo = FLT_MAX, hi = -FLT_MAX;
-    for (int component = 0; component < 2; component++) {
-        int field = gCurveGraphFields[gCurveGraphProperty][component];
-        if (field < 0) continue;
-        unsigned bit = 1u << field;
-        for (int i = 0; i < clip->keyframeCount; i++) {
-            const TimelineKeyframeUi *key = &clip->keyframes[i];
-            if (!(key->valueMask & bit) || !isfinite(key->value[field])) continue;
-            lo = fminf(lo, key->value[field]);
-            hi = fmaxf(hi, key->value[field]);
+    int component = gCurveGraphActiveComponent;
+    if (component < 0 || component > 1 || gCurveGraphFields[gCurveGraphProperty][component] < 0) component = 0;
+    int field = gCurveGraphFields[gCurveGraphProperty][component];
+    unsigned bit = 1u << field;
+    int previous = -1;
+    for (int i = 0; i < clip->keyframeCount; i++) {
+        const TimelineKeyframeUi *key = &clip->keyframes[i];
+        if (!(key->valueMask & bit) || !isfinite(key->value[field])) continue;
+        lo = fminf(lo, key->value[field]);
+        hi = fmaxf(hi, key->value[field]);
+        if (previous >= 0) {
+            const TimelineKeyframeUi *prior = &clip->keyframes[previous];
+            float delta = key->value[field] - prior->value[field];
+            /* Include temporal-Bezier overshoot in the fitted range so a fast
+               ease cannot slam the value curve into the graph's top/bottom. */
+            for (int sample = 1; sample < 32; sample++) {
+                float t = sample / 32.f;
+                float value = prior->value[field] + delta * TimelineCurveEase(t, prior->curve);
+                lo = fminf(lo, value);
+                hi = fmaxf(hi, value);
+            }
         }
+        previous = i;
     }
     if (lo == FLT_MAX) { lo = 0.f; hi = 1.f; }
     float padding = (hi - lo) > .0001f ? (hi - lo) * .14f : fmaxf(1.f, fabsf(lo) * .1f);
@@ -1108,20 +1130,18 @@ static bool TimelineCurveGraphNearestKey(const TimelineClipUi *clip, Rectangle g
     float best = 13.f;
     int bestKey = -1, bestField = -1, bestComponent = -1;
     float duration = fmaxf(.001f, clip->duration);
-    for (int component = 0; component < 2; component++) {
-        int field = gCurveGraphFields[gCurveGraphProperty][component];
-        if (field < 0) continue;
-        unsigned bit = 1u << field;
-        for (int key = 0; key < clip->keyframeCount; key++) {
-            if (!(clip->keyframes[key].valueMask & bit)) continue;
-            float x = (clip->keyframes[key].time - clip->start) / duration;
-            float y = (clip->keyframes[key].value[field] - minimum) / (maximum - minimum);
-            Vector2 point = TimelineCurveGraphPoint(graph, x, y);
-            float distance = hypotf(mouse.x - point.x, mouse.y - point.y);
-            if (distance < best - .5f ||
-                (fabsf(distance - best) <= .5f && component == gCurveGraphActiveComponent)) {
-                best = distance; bestKey = key; bestField = field; bestComponent = component;
-            }
+    int component = gCurveGraphActiveComponent;
+    if (component < 0 || component > 1 || gCurveGraphFields[gCurveGraphProperty][component] < 0) component = 0;
+    int field = gCurveGraphFields[gCurveGraphProperty][component];
+    unsigned bit = 1u << field;
+    for (int key = 0; key < clip->keyframeCount; key++) {
+        if (!(clip->keyframes[key].valueMask & bit)) continue;
+        float x = (clip->keyframes[key].time - clip->start) / duration;
+        float y = (clip->keyframes[key].value[field] - minimum) / (maximum - minimum);
+        Vector2 point = TimelineCurveGraphPoint(graph, x, y);
+        float distance = hypotf(mouse.x - point.x, mouse.y - point.y);
+        if (distance < best) {
+            best = distance; bestKey = key; bestField = field; bestComponent = component;
         }
     }
     if (bestKey < 0) return false;
@@ -1219,8 +1239,22 @@ static void TimelineCurveLogic(void) {
     int customRows = (gCurveCustomCount + CURVE_CUSTOM_PRESET_COLUMNS - 1) / CURVE_CUSTOM_PRESET_COLUMNS;
     int maxScroll = customRows > CURVE_CUSTOM_PRESET_VISIBLE_ROWS ? customRows - CURVE_CUSTOM_PRESET_VISIBLE_ROWS : 0;
     Rectangle customArea = {presetX, panel.y + 132.f, 180.f, CURVE_CUSTOM_PRESET_VISIBLE_ROWS * 38.f - 4.f};
-    if (CheckCollisionPointRec(mouse, customArea) && fabsf(GetMouseWheelMove()) > .01f)
-        gCurveCustomScroll = (int)fmaxf(0.f, fminf((float)maxScroll, (float)gCurveCustomScroll - GetMouseWheelMove()));
+    float curveWheel = GetMouseWheelMove();
+    if (gCtrlDown && fabsf(curveWheel) > .01f && CheckCollisionPointRec(mouse, graph)) {
+        const float oldZoom = fmaxf(.75f, gCurveZoom);
+        const float newZoom = fmaxf(.75f, fminf(12.f, oldZoom * powf(1.15f, curveWheel)));
+        float sx = (mouse.x - graph.x) / graph.width;
+        float sy = (mouse.y - graph.y) / graph.height;
+        float anchorX = ((sx - .5f - gCurvePanX) / oldZoom) + .5f;
+        float anchorY = ((.5f + gCurvePanY - sy) / oldZoom) + .5f;
+        gCurveZoom = newZoom;
+        gCurvePanX = sx - .5f - (anchorX - .5f) * newZoom;
+        gCurvePanY = sy - .5f + (anchorY - .5f) * newZoom;
+        gCurvePanX = fmaxf(-8.f, fminf(8.f, gCurvePanX));
+        gCurvePanY = fmaxf(-8.f, fminf(8.f, gCurvePanY));
+    } else if (!gCtrlDown && CheckCollisionPointRec(mouse, customArea) && fabsf(curveWheel) > .01f) {
+        gCurveCustomScroll = (int)fmaxf(0.f, fminf((float)maxScroll, (float)gCurveCustomScroll - curveWheel));
+    }
     int contextTile = -1;
     for (int visible = 0; visible < CURVE_CUSTOM_PRESET_COLUMNS * CURVE_CUSTOM_PRESET_VISIBLE_ROWS; visible++) {
         int index = gCurveCustomScroll * CURVE_CUSTOM_PRESET_COLUMNS + visible;
@@ -1255,7 +1289,7 @@ static void TimelineCurveLogic(void) {
     }
 
     Rectangle zoom = {panel.x + 192.f, panel.y + 253.f, 125.f, 3.f};
-    int componentCount = gCurveGraphFields[gCurveGraphProperty][1] >= 0 ? 2 : 1;
+    int componentCount = gCurveGraphFields[gCurveGraphProperty][1] >= 0 ? 2 : 0;
     for (int component = 0; component < componentCount; component++) {
         float tagWidth = gCurveGraphProperty == 2 ? 72.f : 38.f;
         Rectangle tag = {graph.x + component * (tagWidth + 5.f), graph.y + graph.height + 5.f, tagWidth, 21.f};
@@ -1265,9 +1299,9 @@ static void TimelineCurveLogic(void) {
         }
     }
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, zoom))
-        gCurveZoom = .75f + fmaxf(0.f, fminf(1.f, (mouse.x - zoom.x) / zoom.width)) * 2.25f;
+        gCurveZoom = .75f + fmaxf(0.f, fminf(1.f, (mouse.x - zoom.x) / zoom.width)) * 11.25f;
     if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, (Rectangle){zoom.x - 7.f, zoom.y - 9.f, zoom.width + 14.f, 21.f}))
-        gCurveZoom = .75f + fmaxf(0.f, fminf(1.f, (mouse.x - zoom.x) / zoom.width)) * 2.25f;
+        gCurveZoom = .75f + fmaxf(0.f, fminf(1.f, (mouse.x - zoom.x) / zoom.width)) * 11.25f;
 
     float minimum, maximum;
     TimelineCurveGraphRange(clip, &minimum, &maximum);
@@ -1281,8 +1315,9 @@ static void TimelineCurveLogic(void) {
         gCurveDragValueField = -1;
     }
     if (gCurveHandPanning && IsMouseButtonDown(gCurvePanMiddle ? MOUSE_BUTTON_MIDDLE : MOUSE_BUTTON_LEFT)) {
-        gCurvePanX = gCurvePanStartX + (mouse.x - gCurvePanMouse.x) / graph.width;
-        gCurvePanY = gCurvePanStartY + (mouse.y - gCurvePanMouse.y) / graph.height;
+        const float panSensitivity = .4f;
+        gCurvePanX = gCurvePanStartX + (mouse.x - gCurvePanMouse.x) / graph.width * panSensitivity;
+        gCurvePanY = gCurvePanStartY + (mouse.y - gCurvePanMouse.y) / graph.height * panSensitivity;
     }
     if (gCurveHandPanning && IsMouseButtonReleased(gCurvePanMiddle ? MOUSE_BUTTON_MIDDLE : MOUSE_BUTTON_LEFT))
         gCurveHandPanning = false;
@@ -1353,9 +1388,10 @@ static void DrawTimelineCurvePopup(void) {
     float minimum, maximum;
     TimelineCurveGraphRange(clip, &minimum, &maximum);
     BeginScissorMode((int)graph.x, (int)graph.y, (int)graph.width, (int)graph.height);
-    for (int component = 0; component < 2; component++) {
-        int field = gCurveGraphFields[gCurveGraphProperty][component];
-        if (field < 0) continue;
+    int component = gCurveGraphActiveComponent;
+    if (component < 0 || component > 1 || gCurveGraphFields[gCurveGraphProperty][component] < 0) component = 0;
+    int field = gCurveGraphFields[gCurveGraphProperty][component];
+    if (field >= 0) {
         Color color = gCurveGraphColors[gCurveGraphProperty][component];
         TimelineCurveGraphDrawSeries(clip, graph, field, minimum, maximum, color);
         unsigned bit = 1u << field;
@@ -1383,7 +1419,7 @@ static void DrawTimelineCurvePopup(void) {
     }
     EndScissorMode();
 
-    int componentCount = gCurveGraphFields[gCurveGraphProperty][1] >= 0 ? 2 : 1;
+    int componentCount = gCurveGraphFields[gCurveGraphProperty][1] >= 0 ? 2 : 0;
     for (int component = 0; component < componentCount; component++) {
         float tagWidth = gCurveGraphProperty == 2 ? 72.f : 38.f;
         Rectangle tag = {graph.x + component * (tagWidth + 5.f), graph.y + graph.height + 5.f, tagWidth, 21.f};
@@ -1465,7 +1501,7 @@ static void DrawTimelineCurvePopup(void) {
 
     Rectangle zoom = {p.x + 192.f, p.y + 253.f, 125.f, 3.f};
     FillRR(zoom, 2.f, (Color){75, 77, 85, 255});
-    float t = (gCurveZoom - .75f) / 2.25f;
+    float t = (gCurveZoom - .75f) / 11.25f;
     DrawCircleV((Vector2){zoom.x + t * zoom.width, zoom.y + 1.5f}, 5.f, (Color){211, 213, 220, 255});
     DrawIcon(I_ZOOM_OUT, (Rectangle){p.x + 170.f, p.y + 246.f, 14.f, 14.f}, muted, 0.f);
     DrawIcon(I_ZOOM_IN, (Rectangle){p.x + 325.f, p.y + 246.f, 14.f, 14.f}, muted, 0.f);

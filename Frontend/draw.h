@@ -1896,7 +1896,10 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
             for (int k = 0; k < clip->keyframeCount; k++) {
                 float time = clip->keyframes[k].time;
                 if (time < clip->start || time > clip->start + clip->duration) continue;
-                float x = TimelineClipTimeToScreenX(r.x, clip->start, time);
+                float progress = Clampf((time - clip->start) / fmaxf(.001f, clip->duration), 0.f, 1.f);
+                float inset = fminf(7.5f, r.width * .5f);
+                float x = r.width > inset * 2.f ? r.x + inset + progress * (r.width - inset * 2.f)
+                                                : r.x + r.width * .5f;
                 float y = r.y + 13.f, halfW = 7.5f, halfH = 10.f;
                 bool activeKey = fabsf(time - gPlayhead) <= (.5f / (float)fmaxf(1, gPreviewFps) + .001f);
                 bool selectedKey = gSelectedKeyframeClip == clipIndex && fabsf(time - gSelectedKeyframeTime) < .02f;

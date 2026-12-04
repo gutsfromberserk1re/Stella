@@ -200,13 +200,7 @@ static int   gTimelineTool;
 static float gTimelineZoom = 1.f, gTimelinePan, gPlayhead;
 static bool  gTimelineSnap = true, gTimelinePlaying, gTimelineGrid;
 
-/* Keyframe markers use the same pixels-per-second scale as the playhead.
-   Clip cards can be widened to a 46px minimum for readability, so deriving a
-   keyframe's X from a percentage of the rendered card width is inaccurate. */
 static float TimelinePixelsPerSecond(void) { return 21.5f * gTimelineZoom; }
-static float TimelineClipTimeToScreenX(float clipScreenX, float clipStart, float time) {
-    return clipScreenX + (time - clipStart) * TimelinePixelsPerSecond();
-}
 static char gTransitionType[16] = "none";
 static float gTransitionDuration = 1.f;
 static float gTransitionAngle = 0.f;

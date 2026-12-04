@@ -3238,11 +3238,25 @@ fn keyframe_value_name(path: &str) -> Option<&'static str> {
 
 fn update_keyframe_property_on_clip(clip: &mut Clip, path: &str, value: Value, at: f64) {
     let Some(field) = keyframe_value_name(path) else { return; };
+    /* Never let inspector edits create animation markers outside their clip. */
+    let at = at.clamp(clip.start, clip.end());
     let Some(list) = clip.extra.get_mut("keyframes").and_then(Value::as_array_mut) else { return; };
     if let Some(keyframe) = list.iter_mut().find(|keyframe|
         (keyframe["time"].as_f64().unwrap_or(f64::NEG_INFINITY) - at).abs() <= 0.001) {
         if !keyframe["values"].is_object() { keyframe["values"] = json!({}); }
         keyframe["values"][field] = value;
+    } else if !list.is_empty() {
+        /* Inspector edits on an animated property must land on the playhead.
+           Without a key here, the next animation evaluation restores the
+           interpolated value and makes the edit look like it was ignored. */
+        let mut values = serde_json::Map::new();
+        values.insert(field.to_owned(), value);
+        list.push(json!({
+            "time": at,
+            "values": Value::Object(values),
+            "curve": [0.3333, 0.3333, 0.6667, 0.6667]
+        }));
+        list.sort_by(|a, b| a["time"].as_f64().unwrap_or(0.0).total_cmp(&b["time"].as_f64().unwrap_or(0.0)));
     }
 }
 
