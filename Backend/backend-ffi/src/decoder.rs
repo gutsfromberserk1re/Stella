@@ -71,6 +71,37 @@ pub fn take_decode_timing() -> (u64, u64) {
     (transfer, convert)
 }
 
+/// Recycled RGBA buffers. A fresh 8 MB `vec![0; n]` per frame costs page faults
+/// and zeroing; frames evicted from the shared cache hand their buffer back here
+/// when nothing else still references it.
+const RGBA_POOL_MAX: usize = 8;
+const RGBA_POOL_MIN_BYTES: usize = 1 << 20;
+static RGBA_POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+fn take_rgba_buffer(len: usize) -> Vec<u8> {
+    if len >= RGBA_POOL_MIN_BYTES {
+        if let Ok(mut pool) = RGBA_POOL.lock() {
+            if let Some(index) = pool.iter().position(|buffer| buffer.capacity() >= len && buffer.capacity() <= len + len / 2) {
+                let mut buffer = pool.swap_remove(index);
+                buffer.clear();
+                buffer.resize(len, 0);
+                return buffer;
+            }
+        }
+    }
+    vec![0u8; len]
+}
+
+fn recycle_frame(frame: DecodedFrame) {
+    if let Ok(buffer) = Arc::try_unwrap(frame.rgba) {
+        if buffer.capacity() >= RGBA_POOL_MIN_BYTES {
+            if let Ok(mut pool) = RGBA_POOL.lock() {
+                if pool.len() < RGBA_POOL_MAX { pool.push(buffer); }
+            }
+        }
+    }
+}
+
 static FFMPEG_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
 fn ensure_ffmpeg() -> Result<(), String> {
@@ -310,6 +341,15 @@ fn to_software<'a>(decoded: &'a frame::Video, scratch: &'a mut frame::Video) -> 
     Ok(&*scratch)
 }
 
+/// Bound per-decoder FFmpeg frame threading. Multiple visible clips each own a
+/// decoder; FFmpeg's default can otherwise multiply the core count by clip count.
+fn decoder_threading() -> ffmpeg::threading::Config {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let mut config = ffmpeg::threading::Config::kind(ffmpeg::threading::Type::Frame);
+    config.count = (cores / 4).clamp(2, 4);
+    config
+}
+
 impl VideoDecoder {
     fn open(path: &str, max_width: u32) -> Result<Self, String> {
         Self::open_with(path, max_width, true)
@@ -337,7 +377,7 @@ impl VideoDecoder {
             let mut context = codec::context::Context::from_parameters(stream.parameters())
                 .map_err(|error| format!("Could not read video stream parameters: {error}"))?;
             // Frame-threaded decode lets FFmpeg parallelise H.264/HEVC across cores.
-            context.set_threading(ffmpeg::threading::Config::kind(ffmpeg::threading::Type::Frame));
+            context.set_threading(decoder_threading());
             let (coded_width, coded_height, stream_color_space, stream_color_range) = unsafe {
                 let codec_context = &*context.as_ptr();
                 (codec_context.width.max(0) as u32, codec_context.height.max(0) as u32,
@@ -357,7 +397,7 @@ impl VideoDecoder {
                     hw_callback_state = None;
                     let mut fallback = codec::context::Context::from_parameters(stream.parameters())
                         .map_err(|error| format!("Could not read video stream parameters: {error}"))?;
-                    fallback.set_threading(ffmpeg::threading::Config::kind(ffmpeg::threading::Type::Frame));
+                    fallback.set_threading(decoder_threading());
                     fallback.decoder().video()
                         .map_err(|error| format!("Could not initialize video decoder: {error}"))?
                 }
@@ -976,7 +1016,7 @@ fn convert_frame_to_rgba(
     let (w, h) = (width as usize, height as usize);
     let (out_width, out_height) = scaled_size(width, height, max_width);
     let (ow, oh) = (out_width as usize, out_height as usize);
-    let mut rgba = vec![0u8; ow * oh * 4];
+    let mut rgba = take_rgba_buffer(ow * oh * 4);
     let pixel_format = source.format();
     let (kr, kb, tagged_full) = matrix_and_range(source, height, stream_color_space, stream_color_range);
 
@@ -1093,6 +1133,7 @@ impl SharedFrameCache {
             let Some(oldest) = self.frame_order.pop_front() else { break; };
             if let Some(removed) = self.frames.remove(&oldest) {
                 self.cached_bytes = self.cached_bytes.saturating_sub(removed.rgba.len());
+                recycle_frame(removed);
             }
         }
     }

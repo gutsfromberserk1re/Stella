@@ -4642,8 +4642,10 @@ static void RightPanel(void) {
                                    .border = {.color = gRightTab == 2 ? RGBA(0, 0, 0, 0) : RGB(40, 41, 45),
                                               .width = CLAY_BORDER_OUTSIDE(gRightTab == 2 ? 0 : 1)},
                                    .clip = {.horizontal = true, .vertical = true, .childOffset = {gTabDir * (1.f - gTabE) * TAB_SLIDE_PX, -gScroll}}}) {
-            CLAY(CLAY_ID("InspContent"), {.layout = {COLM, .sizing = {GROW, fitBody ? FIT : CLAY_SIZING_FIT(gInspViewH)}, .padding = {13, 13, 15, 13}, .childGap = 10},
-                                       .clip = {.horizontal = true}}) {
+            /* InspBody is the single scroll viewport and already clips both
+               axes. A second clip on this full-height content box used to
+               produce a stale scissor when expanded accordions changed height. */
+            CLAY(CLAY_ID("InspContent"), {.layout = {COLM, .sizing = {GROW, fitBody ? FIT : CLAY_SIZING_FIT(gInspViewH)}, .padding = {13, 13, 15, 13}, .childGap = 10}}) {
                 if (gTimelineSelected < 0 && gRightTab != 3) {
                     CLAY(CLAY_ID("NoClip"), {.layout = {.sizing = {GROW, GROW}, .childAlignment = AL_C}}) {
                         CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 12, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {

@@ -1058,7 +1058,10 @@ mod tests {
     #[test]
     fn new_transition_kinds_map_to_distinct_gpu_modes() {
         let props = serde_json::json!({});
-        let expected = [("zoom", 6.0), ("spin", 7.0), ("blur", 8.0), ("checker", 9.0)];
+        let expected = [
+            ("zoom", 6.0), ("spin", 7.0), ("blur", 8.0), ("checker", 9.0),
+            ("push", 11.0), ("flash", 13.0),
+        ];
         for (name, mode) in expected {
             let uniforms = LayerUniforms::from_props_with_transition(&props, 0.0, Some((name, 0.4)));
             assert_eq!(uniforms.transition[2], 0.4);
@@ -1084,8 +1087,11 @@ mod tests {
         let props = serde_json::json!({});
         let incoming = LayerUniforms::from_props_with_transition(&props, 0.0, Some(("dip", 0.6)));
         let outgoing = LayerUniforms::from_props_with_transitions(&props, 0.0, None, Some(("dip", 0.4)));
+        let pushed_outgoing = LayerUniforms::from_props_with_transitions(&props, 0.0, None, Some(("push", 0.4)));
         assert_eq!(incoming.transition[3], 5.0);
         assert_eq!(outgoing.transition[3], 10.0);
+        assert_eq!(pushed_outgoing.transition[2], 0.4);
+        assert_eq!(pushed_outgoing.transition[3], 12.0);
     }
 
     #[test]

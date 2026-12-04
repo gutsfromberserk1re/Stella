@@ -1475,7 +1475,8 @@ int main(void) {
             StellaSetTimelineTool(0);
         }
         bool deletePressed = IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE);
-        if (gEditValueId == 0 && !textEntryOwnsKeyboard && deletePressed) {
+        if (gEditValueId == 0 && !textEntryOwnsKeyboard && deletePressed &&
+            !(gCurveEditorOpen && gCurvePresetContextIndex >= 0)) {
             /* Library removal is allowed while the transport runs: it only
                detaches the selected browser entry and never deletes source media.
                Timeline structure edits remain paused during playback. */
@@ -1563,7 +1564,9 @@ int main(void) {
         AudioPlaybackMonitor();
         if (!gAudioRecoveryPending) AudioPlaybackTick(gTimelinePlaying);
         gExportWheelDelta = GetMouseWheelMove();
-        gWheelDelta = gMouseBlocked ? 0.f : gExportWheelDelta;
+        Vector2 wheelMouse = (GetMousePosition)();
+        bool overCurvePopup = gCurveEditorOpen && CheckCollisionPointRec(wheelMouse, gCurvePopupRect);
+        gWheelDelta = (gMouseBlocked || overCurvePopup) ? 0.f : gExportWheelDelta;
         gCtrlDown = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
         gShiftDown = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
         Vector2 currentDpi = GetWindowScaleDPI();

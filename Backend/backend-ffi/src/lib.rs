@@ -314,7 +314,9 @@ impl DecodeAheadWorker {
         Self {
             workers: HashMap::new(),
             worker_order: VecDeque::new(),
-            shared_cache: DecoderPool::new_shared_cache(128 * 1024 * 1024),
+            // Six full-canvas 1080p layers x (current + 3 prefetched) is about
+            // 200 MB. Keep headroom so decode-ahead frames don't churn the cache.
+            shared_cache: DecoderPool::new_shared_cache(768 * 1024 * 1024),
         }
     }
 
@@ -2292,6 +2294,10 @@ fn layer_fully_covers_canvas(frame: &DecodedFrame, uniforms: LayerUniforms, tw: 
     let epsilon = 0.0001_f32;
     if uniforms.geo0[3] < 0.9999
         || uniforms.transition[3].round() != 0.0
+        // Non-Normal modes read the backdrop; layers below must stay available.
+        || uniforms.fx2[1].round() != 0.0
+        || uniforms.mask0[0] > 0.5
+        || uniforms.adjustment_mask0[0] > 0.5
         || uniforms.crop.iter().any(|value| value.abs() > epsilon)
         || uniforms.distort.iter().any(|value| value.abs() > epsilon)
         || uniforms.geo0[..3].iter().any(|value| !value.is_finite())
@@ -2340,6 +2346,21 @@ fn layer_fully_covers_canvas(frame: &DecodedFrame, uniforms: LayerUniforms, tw: 
         }
     }
     true
+}
+
+/// Cheap necessary conditions for a layer to cover the canvas. Decode the top
+/// candidate first, then confirm it against its actual frame dimensions below.
+fn uniforms_may_cover_canvas(uniforms: &LayerUniforms) -> bool {
+    let epsilon = 0.0001_f32;
+    uniforms.geo0[3] >= 0.9999
+        && uniforms.transition[3].round() == 0.0
+        && uniforms.fx2[1].round() == 0.0
+        && uniforms.mask0[0] <= 0.5
+        && uniforms.adjustment_mask0[0] <= 0.5
+        && uniforms.crop.iter().all(|value| value.abs() <= epsilon)
+        && uniforms.distort.iter().all(|value| value.abs() <= epsilon)
+        && uniforms.geo0[0] > 0.0 && uniforms.geo0[1] > 0.0
+        && uniforms.geo0[0].max(uniforms.geo0[1]) >= 0.999
 }
 
 /// Layers are ordered bottom-to-top. The highest fully covering opaque layer
@@ -2542,29 +2563,73 @@ impl PreviewEngine {
         // open duplicate FFmpeg contexts for the same clip or race its cursor.
         // The coordinator lock is released before GPU composition/readback, so
         // the next frame can decode while the previous frame is being presented.
-        let batch = {
+        let decode_batch = |batch_sources: Vec<DecodeSource>| -> Result<DecodeBatch, String> {
             static DECODERS: OnceLock<Mutex<DecodeAheadWorker>> = OnceLock::new();
             let coordinator = DECODERS.get_or_init(|| Mutex::new(DecodeAheadWorker::new()));
-            let Ok(mut coordinator) = coordinator.lock() else {
-                return note_wgpu_preview_failure(5, "per-clip decoder coordinator lock failed");
-            };
-            match coordinator.decode(DecodeTask {
-                sources,
+            let mut coordinator = coordinator.lock()
+                .map_err(|_| "per-clip decoder coordinator lock failed".to_owned())?;
+            coordinator.decode(DecodeTask {
+                sources: batch_sources,
                 fps: fps as f64,
                 prefetch: playing,
                 stepping,
-            }) {
+            })
+        };
+        let source_count = sources.len();
+        let mut frames_by_source: Vec<Option<DecodedFrame>> = (0..source_count).map(|_| None).collect();
+        let (mut total_decode_ms, mut total_transfer_us, mut total_convert_us, mut total_prefetched) =
+            (0.0f64, 0u64, 0u64, 0usize);
+        let top_layer = active.len() - 1;
+        let top_source = source_indices[top_layer];
+        let mut top_covers_canvas = false;
+
+        // Decode the top opaque candidate first. If its actual frame covers the
+        // canvas, all lower layers are invisible and do not need decode work.
+        if active.len() > 1 && uniforms_may_cover_canvas(&layer_uniforms[top_layer]) {
+            let batch = match decode_batch(vec![sources[top_source].clone()]) {
                 Ok(batch) => batch,
-                Err(error) => {
-                    return note_wgpu_preview_failure(5, format!("source decoding failed: {error}"));
+                Err(error) => return note_wgpu_preview_failure(5, format!("source decoding failed: {error}")),
+            };
+            total_decode_ms += batch.decode_ms;
+            total_transfer_us += batch.transfer_us;
+            total_convert_us += batch.convert_us;
+            total_prefetched += batch.prefetched_frames;
+            if let Some(frame) = batch.frames.into_iter().next() {
+                top_covers_canvas = layer_fully_covers_canvas(&frame, layer_uniforms[top_layer], width, height);
+                frames_by_source[top_source] = Some(frame);
+            }
+        }
+
+        if !top_covers_canvas {
+            let remaining: Vec<usize> = (0..source_count)
+                .filter(|&index| frames_by_source[index].is_none())
+                .collect();
+            if !remaining.is_empty() {
+                let batch = match decode_batch(remaining.iter().map(|&index| sources[index].clone()).collect()) {
+                    Ok(batch) => batch,
+                    Err(error) => return note_wgpu_preview_failure(5, format!("source decoding failed: {error}")),
+                };
+                total_decode_ms += batch.decode_ms;
+                total_transfer_us += batch.transfer_us;
+                total_convert_us += batch.convert_us;
+                total_prefetched += batch.prefetched_frames;
+                for (index, frame) in remaining.into_iter().zip(batch.frames) {
+                    frames_by_source[index] = Some(frame);
                 }
             }
-        };
-        *decode_ms = batch.decode_ms;
-        PREVIEW_TRANSFER_US.with(|value| value.set(batch.transfer_us));
-        PREVIEW_CONVERT_US.with(|value| value.set(batch.convert_us));
-        let decoded = batch.frames;
-        *ring_depth = batch.prefetched_frames;
+        }
+
+        *decode_ms = total_decode_ms;
+        PREVIEW_TRANSFER_US.with(|value| value.set(total_transfer_us));
+        PREVIEW_CONVERT_US.with(|value| value.set(total_convert_us));
+        *ring_depth = total_prefetched;
+        // Hidden sources are not read below `first_kept`; their tiny placeholders
+        // keep source indices stable without allocating a full RGBA frame.
+        let decoded: Vec<DecodedFrame> = frames_by_source.into_iter().map(|frame| {
+            frame.unwrap_or_else(|| DecodedFrame {
+                width: 1, height: 1, pts_seconds: 0.0, rgba: Arc::new(vec![0u8; 4]), opaque: true,
+            })
+        }).collect();
         // Stable source-frame keys let the GPU keep one uploaded texture for
         // identical source frames shared by multiple clip layers.
         let source_keys: Vec<String> = active.iter().zip(source_indices.iter()).map(|(clip, &source_index)| {
@@ -2576,7 +2641,11 @@ impl PreviewEngine {
                 format!("{}:{}:{}x{}", path, frame.pts_seconds.to_bits(), frame.width, frame.height)
             }
         }).collect();
-        let first_kept = first_visible_layer(&decoded, &source_indices, &layer_uniforms, width, height);
+        let first_kept = if top_covers_canvas {
+            top_layer
+        } else {
+            first_visible_layer(&decoded, &source_indices, &layer_uniforms, width, height)
+        };
         let layers: Vec<GpuLayerFrame<'_>> = active.iter().enumerate().skip(first_kept).map(|(index, clip)| {
             let frame = &decoded[source_indices[index]];
             GpuLayerFrame {
@@ -3912,7 +3981,7 @@ mod tests {
 
     #[test]
     fn new_transition_types_are_preserved_from_clip_properties() {
-        for kind in ["zoom", "spin", "blur", "checker", "dip", "crossfade"] {
+        for kind in ["zoom", "spin", "blur", "checker", "dip", "crossfade", "push", "flash"] {
             let mut clip = test_clip(kind);
             clip.extra.insert("props".into(), json!({"transitionOut":{"type":kind,"duration":0.6}}));
             assert_eq!(transition_out(&clip).map(|value| value.0), Some(kind.to_owned()));
@@ -3949,9 +4018,30 @@ mod tests {
         uniforms = LayerUniforms::identity();
         uniforms.crop[0] = 0.01;
         assert!(!layer_fully_covers_canvas(&frame, uniforms, 1280, 720));
+        uniforms = LayerUniforms::identity();
+        uniforms.fx2[1] = 2.0; // blend modes need the layers underneath
+        assert!(!layer_fully_covers_canvas(&frame, uniforms, 1280, 720));
+        uniforms = LayerUniforms::identity();
+        uniforms.mask0[0] = 1.0;
+        assert!(!layer_fully_covers_canvas(&frame, uniforms, 1280, 720));
 
         let transparent = DecodedFrame { opaque: false, ..frame };
         assert!(!layer_fully_covers_canvas(&transparent, LayerUniforms::identity(), 1280, 720));
+    }
+
+    #[test]
+    fn uniform_cover_precheck_rejects_blend_and_partial_layers() {
+        let mut uniforms = LayerUniforms::identity();
+        assert!(uniforms_may_cover_canvas(&uniforms));
+        uniforms.fx2[1] = 1.0;
+        assert!(!uniforms_may_cover_canvas(&uniforms));
+        uniforms = LayerUniforms::identity();
+        uniforms.geo0[3] = 0.9;
+        assert!(!uniforms_may_cover_canvas(&uniforms));
+        uniforms = LayerUniforms::identity();
+        uniforms.geo0[0] = 0.5;
+        uniforms.geo0[1] = 0.5;
+        assert!(!uniforms_may_cover_canvas(&uniforms));
     }
 
     #[test]

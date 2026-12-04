@@ -2083,7 +2083,7 @@ static bool PlutoTimelineSetPropertyLive(const char *path, double value) {
     return PlutoTimelineSetPropertyJsonMode(path, number, true);
 }
 
-static bool PlutoTimelineSetPropertiesJsonMode(const char *propertiesJson, bool live) {
+static bool PlutoTimelineSetPropertiesAtJsonMode(const char *propertiesJson, double at, bool live) {
     if (!propertiesJson || propertiesJson[0] != '[' || gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return false;
     live = live || gTimelinePropertyEditOpen;
     if (live) gTimelinePropertyEditOpen = true;
@@ -2091,11 +2091,15 @@ static bool PlutoTimelineSetPropertiesJsonMode(const char *propertiesJson, bool 
     PlutoJsonEscape(gTimelineClips[gTimelineSelected].id, id, sizeof(id));
     int n = snprintf(request, sizeof(request),
         "{\"command\":\"timeline_set_clip_properties\",\"id\":\"%s\",\"properties\":%s,\"at\":%.6f,\"live\":%s}",
-        id, propertiesJson, gPlayhead, live ? "true" : "false");
+        id, propertiesJson, at, live ? "true" : "false");
     if (n <= 0 || (size_t)n >= sizeof(request)) return false;
     bool ok = live ? PlutoTimelineCallFast(request) : PlutoTimelineCall(request);
     if (ok) gPreviewDirty = true;
     return ok;
+}
+
+static bool PlutoTimelineSetPropertiesJsonMode(const char *propertiesJson, bool live) {
+    return PlutoTimelineSetPropertiesAtJsonMode(propertiesJson, gPlayhead, live);
 }
 
 static bool PlutoTimelineSetPropertiesJson(const char *propertiesJson) {

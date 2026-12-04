@@ -1848,7 +1848,10 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
             DrawTextEx(FontPx(d->fontId, px), buf, (Vector2){roundf(r.x), roundf(r.y)}, (float)px / fmaxf(1.f, gDpiScale), d->letterSpacing, RC(d->textColor));
         } break;
         case CLAY_RENDER_COMMAND_TYPE_SCISSOR_START: {
-            float x0 = roundf(r.x), y0 = roundf(r.y), x1 = roundf(r.x + r.width), y1 = roundf(r.y + r.height);
+            float x0 = rc->renderData.clip.horizontal ? roundf(r.x) : 0.f;
+            float y0 = rc->renderData.clip.vertical ? roundf(r.y) : 0.f;
+            float x1 = rc->renderData.clip.horizontal ? roundf(r.x + r.width) : (float)GetScreenWidth();
+            float y1 = rc->renderData.clip.vertical ? roundf(r.y + r.height) : (float)GetScreenHeight();
             if (gScisN > 0) {
                 Rectangle p = gScis[gScisN - 1];
                 x0 = fmaxf(x0, p.x); y0 = fmaxf(y0, p.y);
@@ -1896,6 +1899,7 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
             BeginScissorMode((int)viewportBox.x, (int)viewportBox.y,
                              (int)viewportBox.width, (int)viewportBox.height);
         for (int clipIndex = 0; clipIndex < gTimelineClipCount; clipIndex++) {
+            if (!gTimelineClipDeclared[clipIndex]) continue;
             TimelineClipUi *clip = &gTimelineClips[clipIndex];
             Clay_BoundingBox bb = Clay_GetElementData(CLAY_IDI("TimelineClip", clipIndex)).boundingBox;
             if (bb.width <= 0.f || bb.height <= 0.f) continue;

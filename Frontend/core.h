@@ -615,6 +615,7 @@ typedef struct {
     TimelineKeyframeUi keyframes[32];
     int keyframeCount;
 } TimelineClipUi;
+static bool gTimelineClipDeclared[MAX_TIMELINE_CLIPS];
 static int gKeyframeDragClip = -1, gKeyframeDragIndex = -1;
 static float gKeyframeDragTime;
 /* The selected marker remains outlined after mouse release. */
@@ -626,7 +627,15 @@ static Rectangle gCurveButtonBounds;
 static int gCurvePreset;
 static float gCurvePoints[4] = {.3333f, .3333f, .6667f, .6667f};
 static float gCurveZoom = 1.f, gCurvePanX, gCurvePanY;
-static int gCurveDragHandle = -1;
+static int gCurveGraphProperty; /* 0 = Position, 1 = Scale, 2 = Rotation */
+static int gCurveGraphActiveComponent;
+static bool gCurvePropertyMenuOpen;
+static int gCurvePresetContextIndex = -1;
+static Rectangle gCurvePresetContextRect;
+static int gCurveCustomScroll;
+static int gCurveDragValueField = -1;
+static float gCurveDragValueTime = -1.f;
+static float gCurveDragMin, gCurveDragMax;
 static bool gCurveHandPanning;
 static bool gCurvePanMiddle;
 static Vector2 gCurvePanMouse;
