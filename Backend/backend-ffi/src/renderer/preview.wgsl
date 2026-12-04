@@ -563,6 +563,14 @@ fn evaluate_layer(in: VertexOut) -> vec4<f32> {
     if (transition_kind == 4) {
         let slide_axis = normalize(u.transition.xy + vec2<f32>(0.0001, 0.0001));
         p = p + slide_axis * (1.0 - transition_progress) * max(tgt.x, tgt.y) * 1.25;
+    } else if (transition_kind == 11) {
+        // Incoming half of push: bring the new clip in from the right.
+        let push_axis = normalize(u.transition.xy + vec2<f32>(0.0001, 0.0001));
+        p = p - push_axis * (1.0 - transition_progress) * max(tgt.x, tgt.y) * 1.25;
+    } else if (transition_kind == 12) {
+        // Outgoing half of push: move the previous clip left as the new one enters.
+        let push_axis = normalize(u.transition.xy + vec2<f32>(0.0001, 0.0001));
+        p = p + push_axis * transition_progress * max(tgt.x, tgt.y) * 1.25;
     }
     // Most clips have no rotation. Avoid per-fragment trig for the identity case.
     if (abs(u.geo0.z) > 0.0001) {
@@ -727,6 +735,11 @@ fn evaluate_layer(in: VertexOut) -> vec4<f32> {
         let checker_index = checker_cell.x + checker_cell.y;
         let reveal_at = select(0.72, 0.28, (checker_index - 2.0 * floor(checker_index / 2.0)) < 1.0);
         transition_alpha = smoothstep(reveal_at - 0.035, reveal_at + 0.035, transition_progress);
+    } else if (transition_kind == 13) {
+        // Flash to white around the midpoint, then reveal the incoming clip.
+        let flash = 1.0 - smoothstep(0.0, 0.16, abs(transition_progress - 0.5));
+        col = mix(col, vec3<f32>(1.0, 1.0, 1.0), flash);
+        transition_alpha = max(transition_progress, flash);
     }
     if (transition_kind == 10) {
         // Outgoing half of dip-to-black: stay opaque so the track below cannot

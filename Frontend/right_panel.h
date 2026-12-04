@@ -1802,9 +1802,13 @@ static void ExtraFxBody(int i) {
             }
         }
         if (i == 0) {
-            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(40)}, .padding = {4, 4, 4, 4}, .childGap = 3},
+            CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(40)}, .padding = {4, 4, 4, 4}},
                           .backgroundColor = RGB(15, 16, 19), .cornerRadius = CLAY_CORNER_RADIUS(11),
                           .border = {.color = RGB(36, 37, 42), .width = CLAY_BORDER_OUTSIDE(1)}}) {
+                Clay_ElementId modePillId = CLAY_ID("BlurModePill");
+                float modePill = Anim(modePillId.id, (float)gBlurMode, 24.f);
+                CLAY(modePillId, {.layout = {.sizing = {GROW, GROW}, .childGap = 4},
+                                  .custom = {.customData = NC(K_PILL, C_CARD, C_CARD, C_CARD, modePill, 0.f, 3)}}) {
                 const char *modes[3] = {"Gaussian", "Motion", "Zoom"};
                 for (int mode = 0; mode < 3; mode++) {
                     Clay_ElementId modeId = CLAY_IDI("BlurMode", mode);
@@ -1818,10 +1822,11 @@ static void ExtraFxBody(int i) {
                     }
                     float sel = Anim(modeId.id + 3u, gBlurMode == mode ? 1.f : 0.f, 30.f);
                     CLAY(modeId, {.layout = {.sizing = {GROW, GROW}, .childAlignment = AL_C},
-                                  .backgroundColor = Mix(Mix(RGBA(0, 0, 0, 0), RGB(30, 31, 36), modeButton.hover * .6f), RGB(44, 45, 51), sel),
+                                  .backgroundColor = Mix(RGBA(0, 0, 0, 0), RGB(58, 60, 68), modeButton.hover * .22f),
                                   .cornerRadius = CLAY_CORNER_RADIUS(8)}) {
                         RightPanelTx(modes[mode], 13.f, Mix(C_MUTED, C_TEXT, sel), sel > .5f ? 1 : 0);
                     }
+                }
                 }
             }
         }
@@ -2161,8 +2166,14 @@ static void EffectsView(void) {
         CLAY(CLAY_ID("FiltersCol"), {.layout = {COLM, .sizing = {GROW, FIT}}, .custom = {.customData = NC(K_RAISED, RGB(27, 28, 32), RGB(24, 25, 29), C_RCARDB, 18.f, 0.f, 1)}}) {
         Clay_ElementId filtersId = CLAY_ID("FiltersHdr");
         float filtersOpen = EaseIO(AnimLin(filtersId.id, gFiltOpen ? 1.f : 0.f, 0.2f));
+        float filterTileSize = fmaxf(56.f, (gRightW - 73.f) * 0.25f);
+        /* Start the accordion at its real content height. The previous 286px
+           fallback clipped the preset grid until Clay measured the open body. */
+        float filtersEstimate = 20.f + 22.f + 2.f * (filterTileSize + 22.f) + 44.f + 96.f + 50.f;
+        if (gExtraFxOpen == 0) filtersEstimate += gExtraFxBodyHeight[0] + 8.f;
+        if (gExtraFxOpen == 1) filtersEstimate += gExtraFxBodyHeight[1] + 8.f;
         float filtersMeasured = Clay_GetElementData(CLAY_ID("FiltBody")).boundingBox.height;
-        if (filtersMeasured > 1.f) gEffectSectionHeight[1] = filtersMeasured;
+        gEffectSectionHeight[1] = fmaxf(filtersEstimate, filtersMeasured > 1.f ? filtersMeasured : 0.f);
         float filtersWrapHeight = roundf(filtersOpen * (gEffectSectionHeight[1] + 1.f));
         gSectionChevron = true;
         bool filtClicked = EffectsSectionHeader(filtersId, "Filters", I_SPARKLE, gFiltOpen, gFilter != 0, true);

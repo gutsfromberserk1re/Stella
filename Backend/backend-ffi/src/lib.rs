@@ -1292,6 +1292,8 @@ fn transition_out(clip: &Clip) -> Option<(String, f64)> {
         "spin" => "spin",
         "blur" | "hblur" => "blur",
         "checker" | "pixelize" => "checker",
+        "push" | "pushleft" => "push",
+        "flash" | "whiteflash" => "flash",
         value => value,
     };
     if !matches!(kind,
@@ -1300,7 +1302,7 @@ fn transition_out(clip: &Clip) -> Option<(String, f64)> {
         "diagtl" | "diagtr" | "diagbl" | "diagbr" |
         "slide" | "slideleft" | "slideright" | "slideup" | "slidedown" |
         "iris" | "circleopen" | "circleclose" | "radial" |
-        "zoom" | "zoomin" | "spin" | "blur" | "checker" |
+        "zoom" | "zoomin" | "spin" | "blur" | "checker" | "push" | "flash" |
         "squeezeh" | "squeezev")
     { return None; }
     let duration = transition["duration"].as_f64().filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 2.0);
@@ -1706,7 +1708,7 @@ fn render_wgpu_export_frame(
         }
         if frame_at + 1e-7 >= transition_start && frame_at < right.start - 1e-7 {
             incoming_transitions.insert(right.id.clone(), (kind.clone(), duration));
-            if kind == "dip" {
+            if kind == "dip" || kind == "push" {
                 outgoing_transitions.insert(left.id.clone(), (kind, duration));
             }
         }
@@ -2401,7 +2403,7 @@ impl PreviewEngine {
             }
             if frame_at + 1e-7 >= transition_start && frame_at < right.start - 1e-7 {
                 incoming_transitions.insert(right.id.clone(), (kind.clone(), duration));
-                if kind == "dip" {
+                if kind == "dip" || kind == "push" {
                     outgoing_transitions.insert(left.id.clone(), (kind, duration));
                 }
             }

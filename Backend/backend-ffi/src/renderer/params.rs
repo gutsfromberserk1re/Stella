@@ -398,6 +398,8 @@ impl LayerUniforms {
                 "spin" => 7.0,
                 "blur" | "hblur" => 8.0,
                 "checker" | "pixelize" => 9.0,
+                "push" | "pushleft" => 11.0,
+                "flash" | "whiteflash" => 13.0,
                 _ => 1.0,
             };
             let axis = if let Some(degrees) = angle_override {
@@ -414,8 +416,15 @@ impl LayerUniforms {
                 _ => [1.0, 0.0],
             }};
             u.transition = [axis[0], axis[1], progress.clamp(0.0, 1.0), transition_kind];
-        } else if let Some(("dip", progress)) = transition_out {
-            u.transition = [1.0, 0.0, progress.clamp(0.0, 1.0), 10.0];
+        } else if let Some((kind, progress)) = transition_out {
+            let transition_kind = match kind {
+                "dip" => 10.0,
+                "push" | "pushleft" => 12.0,
+                _ => 0.0,
+            };
+            if transition_kind > 0.0 {
+                u.transition = [1.0, 0.0, progress.clamp(0.0, 1.0), transition_kind];
+            }
         }
 
         // ---------------------------------------------------------------- light

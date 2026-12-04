@@ -1022,9 +1022,10 @@ static void TimelineCurveLogic(void) {
         TimelineCurvePresetSave();
         return;
     }
-    Rectangle custom = {presetX + 4.f, presetY + 43.f, 112.f, 26.f};
+    Rectangle custom = {presetX, presetY + 43.f, 32.f, 34.f};
     if (gCurvePresetSaved && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, custom)) {
         memcpy(gCurvePoints, gCurveSavedPoints, sizeof(gCurvePoints));
+        gCurvePreset = 4;
         TimelineCurveApply(false);
         return;
     }
@@ -1105,8 +1106,18 @@ static void DrawTimelineCurvePopup(void) {
     }
     Rectangle plus={p.x+316.f,p.y+83.f,32.f,34.f};
     FillRR(plus,7.f,CheckCollisionPointRec(mouse,plus)?(Color){58,60,69,240}:(Color){40,42,48,230});
-    DrawIcon(I_PLUS,(Rectangle){plus.x+9.f,plus.y+9.f,14.f,14.f},(Color){211,213,220,255},0.f);
-    if(gCurvePresetSaved){Rectangle custom={p.x+172.f,p.y+126.f,112.f,26.f};FillRR(custom,7.f,(Color){44,46,53,230});TxtAt(0,"Custom",custom.x+12.f,custom.y+6.f,11.f,(Color){224,226,232,255});}
+    DrawIcon(I_PLUS,(Rectangle){plus.x+9.f,plus.y+9.f,14.f,14.f},(Color){211,213,220,255},1.f);
+    if(gCurvePresetSaved){
+        Rectangle r={p.x+168.f,p.y+126.f,32.f,34.f};
+        bool over=CheckCollisionPointRec(mouse,r);
+        FillRR(r,7.f,(gCurvePreset==4||over)?(Color){54,57,66,235}:(Color){37,39,45,225});
+        Rectangle mini={r.x+4.f,r.y+5.f,r.width-8.f,r.height-10.f};
+        Vector2 a={mini.x,mini.y+mini.height},d={mini.x+mini.width,mini.y};
+        Vector2 b={mini.x+gCurveSavedPoints[0]*mini.width,mini.y+mini.height-gCurveSavedPoints[1]*mini.height};
+        Vector2 c={mini.x+gCurveSavedPoints[2]*mini.width,mini.y+mini.height-gCurveSavedPoints[3]*mini.height};
+        DrawLineEx(a,d,1.f,(Color){82,85,95,255});
+        CubicStroke(a,b,c,d,1.5f,(gCurvePreset==4)?(Color){226,153,165,255}:(Color){204,207,215,255});
+    }
     Rectangle zoom={p.x+192.f,p.y+169.f,125.f,3.f};
     FillRR(zoom,2.f,(Color){75,77,85,255});
     float t=(gCurveZoom-.75f)/2.25f;
