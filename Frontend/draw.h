@@ -1817,9 +1817,11 @@ static void DrawTimelinePlayhead(float x, float top, float height) {
         (Vector2){x, top + 14.f}, red);
 }
 
-static void DrawTimelineKeyframeDiamond(Vector2 center, float radius, Color outline, float thickness) {
-    const Color fill = {24, 25, 29, 242};
-    DrawPoly(center, 4, radius, 45.f, fill);
+static void DrawTimelineKeyframeDiamond(Vector2 center, float radius) {
+    const Color fill = {238, 239, 242, 255};
+    const Color outline = {10, 11, 13, 255};
+    const float thickness = 2.6f;
+    DrawPoly(center, 4, radius - thickness * .35f, 45.f, fill);
     Vector2 points[4];
     for (int i = 0; i < 4; i++) {
         float angle = (45.f + 90.f * (float)i) * (PI / 180.f);
@@ -1936,10 +1938,7 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
                 float x = (ruler.width > 0.f || lane.width > 0.f) ? originX + gTimelinePan + time * TimelinePps()
                                            : r.x + (time - clip->start) * TimelinePps();
                 float y = r.y + r.height * .5f;
-                bool activeKey = fabsf(time - gPlayhead) <= (.5f / (float)fmaxf(1, gPreviewFps) + .001f);
-                bool selectedKey = gSelectedKeyframeClip == clipIndex && fabsf(time - gSelectedKeyframeTime) < .02f;
-                Color edge = selectedKey || activeKey ? (Color){245, 247, 252, 255} : (Color){205, 209, 218, 255};
-                DrawTimelineKeyframeDiamond((Vector2){x, y}, 8.f, edge, selectedKey ? 2.4f : 2.f);
+                DrawTimelineKeyframeDiamond((Vector2){x, y}, 8.f);
             }
         }
         if (viewportBox.width > 0.f && viewportBox.height > 0.f) EndScissorMode();

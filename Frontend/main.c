@@ -130,8 +130,16 @@ static void ClampPanels(void) {
     /* root padding 16 + two 10px splitters = 36 */
     gRightW = Clampf(gRightW, RIGHT_MIN, fmaxf(RIGHT_MIN, fminf(RIGHT_MAX, W - 36.f - LEFT_MIN - CENTER_MIN)));
     gLeftW  = Clampf(gLeftW,  LEFT_MIN,  fmaxf(LEFT_MIN,  fminf(LEFT_MAX,  W - 36.f - gRightW - CENTER_MIN)));
-    /* top bar 48 + 10 gap + 10 splitter + 12 bottom pad (+2 slack) */
-    gTimeH  = Clampf(gTimeH,  TL_MIN,    fmaxf(TL_MIN,    fminf(TL_MAX,    H - 82.f - MAIN_MIN)));
+    /* Reserve room for the docked graph editor while keeping the preview row
+       and timeline usable. The bottom splitter still controls timeline height. */
+    float graphHeight = 0.f;
+    if (gCurveEditorOpen) {
+        float maxGraphHeight = fmaxf(160.f, H - 82.f - MAIN_MIN - TL_MIN - 10.25f);
+        gCurveDockHeight = Clampf(gCurveDockHeight, 160.f, fminf(420.f, maxGraphHeight));
+        graphHeight = gCurveDockHeight + 10.25f;
+    }
+    gTimeH = Clampf(gTimeH, TL_MIN,
+        fmaxf(TL_MIN, fminf(TL_MAX, H - 82.f - MAIN_MIN - graphHeight)));
 }
 
 /* runs before layout so the new size applies in the same frame */
@@ -139,17 +147,26 @@ static void UpdateSplits(void) {
     Vector2 m = GetMousePosition();
     if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) gSplit = 0;
     else if (gSplit == 0 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        for (int i = 0; i < 3; i++) {
-            if (Clay_PointerOver(CLAY_SIDI(S(kSplitKey[i]), 0))) {
-                gSplit = i + 1;
-                gSplitM = i == 2 ? m.y : m.x;
-                gSplitV = i == 0 ? gLeftW : i == 1 ? gRightW : gTimeH;
+        if (gCurveEditorOpen && Clay_PointerOver(CLAY_ID("CurveDockResize"))) {
+            gSplit = 4;
+            gSplitM = m.y;
+            gSplitV = gCurveDockHeight;
+        }
+        if (gSplit == 0) {
+            for (int i = 0; i < 3; i++) {
+                if (Clay_PointerOver(CLAY_SIDI(S(kSplitKey[i]), 0))) {
+                    gSplit = i + 1;
+                    gSplitM = i == 2 ? m.y : m.x;
+                    gSplitV = i == 0 ? gLeftW : i == 1 ? gRightW : gTimeH;
+                }
             }
         }
     }
     if (gSplit == 1) gLeftW  = gSplitV + (m.x - gSplitM);
     if (gSplit == 2) gRightW = gSplitV - (m.x - gSplitM);
     if (gSplit == 3) gTimeH  = gSplitV - (m.y - gSplitM);
+    if (gSplit == 4) gCurveDockHeight = gSplitV + (gSplitM - m.y);
+    if ((gSplit == 4) || (gCurveEditorOpen && Clay_PointerOver(CLAY_ID("CurveDockResize")))) gResize = 2;
     ClampPanels();
 }
 
@@ -171,7 +188,7 @@ static void TimelineHistoryAction(bool redo) {
     PlutoTextAutoUpdateFlush();
     PlutoTimelineEndPropertyEdit();
     if (PlutoTimelineHistory(redo)) {
-        PlutoApplyKeyframeValues();
+        if (!PlutoTimelineHydrateInspectorAt(gPlayhead)) PlutoApplyKeyframeValues();
         gPreviewDirty = true;
         gPreviewDebounce = 0.f;
     }
@@ -1119,6 +1136,18 @@ static Clay_RenderCommandArray BuildUI(void) {
             }
             Splitter(2);
             Timeline();
+            if (gCurveEditorOpen && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
+                Clay_ElementId curveSplitId = CLAY_ID("CurveDockResize");
+                Bs curveSplitState = Interact(curveSplitId);
+                float curveSplitHover = Anim(curveSplitId.id,
+                    curveSplitState.hover > .01f || gSplit == 4 ? 1.f : 0.f, 22.f);
+                CLAY(curveSplitId, {.layout = {.sizing = {GROW, FIX(8)}},
+                    .custom = {.customData = NC(K_SPLIT, C_ACCENT, C_ACCENT, C_ACCENT, curveSplitHover, 0.f, 0)}}) {}
+                CLAY(CLAY_ID("GraphDock"), {.layout = {.sizing = {GROW, CLAY_SIZING_FIXED(gCurveDockHeight)}},
+                    .backgroundColor = C_PANEL,
+                    .cornerRadius = CLAY_CORNER_RADIUS(14),
+                    .border = {.color = C_PBORDER, .width = CLAY_BORDER_OUTSIDE(1)}}) {}
+            }
         }
     }
     return Clay_EndLayout();
@@ -1458,8 +1487,8 @@ int main(void) {
         if (fabsf(gPlayhead - observedPlayhead) > 0.0001f) {
             observedPlayhead = gPlayhead;
             if (!gTimelinePropertyEditOpen && gEditValueId == 0 && gKeyframeDragClip < 0 &&
-                !gValueDragging && !gRotDrag && !gSlDrag[0]) {
-                PlutoApplyKeyframeValues();
+                !gValueDragging && !gRotDrag && !gSlDrag[0] && !gTextInputFocused) {
+                if (!PlutoTimelineHydrateInspectorAt(gPlayhead)) PlutoApplyKeyframeValues();
             }
             if (!gTimelinePlaying && !gTimelineScrubbing) {
                 gPreviewDirty = true;

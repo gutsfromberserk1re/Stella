@@ -172,19 +172,41 @@ static float PlutoKeyframedInspectorValue(const TimelineClipUi *clip, int field,
     if (!clip || field < 0 || field >= 6) return fallback;
     unsigned bit = 1u << field;
     float firstTime = 0.f, firstValue = fallback, lastTime = 0.f, lastValue = fallback;
-    bool haveFirst = false, haveLast = false;
+    const TimelineKeyframeUi *lastKey = NULL;
+    bool haveFirst = false;
     for (int i = 0; i < clip->keyframeCount; i++) {
         const TimelineKeyframeUi *key = &clip->keyframes[i];
         if (!(key->valueMask & bit)) continue;
-        if (!haveFirst) { firstTime = lastTime = key->time; firstValue = lastValue = key->value[field]; haveFirst = haveLast = true; continue; }
+        if (!haveFirst) {
+            firstTime = lastTime = key->time;
+            firstValue = lastValue = key->value[field];
+            lastKey = key;
+            haveFirst = true;
+            continue;
+        }
         if (at <= key->time) {
             float span = key->time - lastTime;
-            float t = span > 0.000001f ? fmaxf(0.f, fminf(1.f, (at - lastTime) / span)) : 1.f;
-            return lastValue + (key->value[field] - lastValue) * t;
+            float amount = span > 0.000001f ? fmaxf(0.f, fminf(1.f, (at - lastTime) / span)) : 1.f;
+            float eased = amount;
+            if (lastKey && span > 0.000001f) {
+                float x1 = Clampf(lastKey->curve[0], 0.f, 1.f);
+                float y1 = Clampf(lastKey->curve[1], -1.f, 2.f);
+                float x2 = Clampf(lastKey->curve[2], 0.f, 1.f);
+                float y2 = Clampf(lastKey->curve[3], -1.f, 2.f);
+                float lo = 0.f, hi = 1.f;
+                for (int step = 0; step < 18; step++) {
+                    float t = (lo + hi) * .5f, u = 1.f - t;
+                    float x = 3.f * u * u * t * x1 + 3.f * u * t * t * x2 + t * t * t;
+                    if (x < amount) lo = t; else hi = t;
+                }
+                float t = (lo + hi) * .5f, u = 1.f - t;
+                eased = 3.f * u * u * t * y1 + 3.f * u * t * t * y2 + t * t * t;
+            }
+            return lastValue + (key->value[field] - lastValue) * eased;
         }
         lastTime = key->time;
         lastValue = key->value[field];
-        haveLast = true;
+        lastKey = key;
     }
     if (!haveFirst) return fallback;
     return at < firstTime ? firstValue : lastValue;
@@ -200,6 +222,7 @@ static void PlutoApplyKeyframeValues(void) {
     gRot = gRotT = PlutoKeyframedInspectorValue(clip, 4, gRotT, gPlayhead);
     float opacity = PlutoKeyframedInspectorValue(clip, 5, gSlT[0] * 100.f, gPlayhead);
     gSl[0] = gSlT[0] = fmaxf(0.f, fminf(1.f, opacity / 100.f));
+    gTimelineInspectorRefreshSerial++;
 }
 
 static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
@@ -245,7 +268,7 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
     gRot = gRotT = PlutoReadNumber(clipBegin, clipEnd, "props.transform.rotation", 0.f);
     gSpeed = fmaxf(0.25f, fminf(10.0f, PlutoReadNumber(clipBegin, clipEnd, "props.transform.speed", 1.0f)));
     gSl[0] = gSlT[0] = fmaxf(0.f, fminf(1.f, PlutoReadNumber(clipBegin, clipEnd, "props.transform.opacity", 100.f) / 100.f));
-    PlutoApplyKeyframeValues();
+    if (!gTimelineInspectorAtPlayheadSync) PlutoApplyKeyframeValues();
     gLink[0] = false; gLink[1] = true; gLink[2] = false; gLink[3] = false;
     PlutoJsonBoolPath(clipBegin, clipEnd, "props.transform.position.linked", &gLink[0]);
     PlutoJsonBoolPath(clipBegin, clipEnd, "props.transform.scale.linked", &gLink[1]);
@@ -431,8 +454,10 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
             static const char *legacyFontNames[4] = {"System", "Arial", "Georgia", "Monospace"};
             snprintf(gTextFontName, sizeof(gTextFontName), "%s", legacyFontNames[gTextFontFamily]);
         }
-        gTextFontMenuOpen = false;
-        gTextFontMenuScroll = 0.f;
+        if (!gTimelineInspectorAtPlayheadSync) {
+            gTextFontMenuOpen = false;
+            gTextFontMenuScroll = 0.f;
+        }
         PlutoJsonBoolPath(clipBegin, clipEnd, "props.text.bold", &gTextBold);
         PlutoJsonBoolPath(clipBegin, clipEnd, "props.text.italic", &gTextItalic);
         PlutoJsonBoolPath(clipBegin, clipEnd, "props.text.underline", &gTextUnderline);
@@ -474,6 +499,41 @@ static void PlutoHydrateInspector(const char *clipBegin, const char *clipEnd) {
 #else
     (void)clipBegin; (void)clipEnd;
 #endif
+}
+
+static bool PlutoTimelineHydrateInspectorAt(float at) {
+    if (!gBackend.request || !gBackend.release ||
+        gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return false;
+    const TimelineClipUi *selected = &gTimelineClips[gTimelineSelected];
+    bool hasInspectorKeyframes = false;
+    for (int index = 0; index < selected->keyframeCount; index++)
+        if (selected->keyframes[index].propertyCount > 0) { hasInspectorKeyframes = true; break; }
+    if (!hasInspectorKeyframes) return false;
+    char escapedId[160], request[320];
+    PlutoJsonEscape(selected->id, escapedId, sizeof(escapedId));
+    int written = snprintf(request, sizeof(request),
+        "{\"command\":\"timeline_inspector_at\",\"id\":\"%s\",\"at\":%.6f}",
+        escapedId, fmaxf(0.f, at));
+    if (written <= 0 || (size_t)written >= sizeof(request)) return false;
+    char *response = gBackend.request(request);
+    if (!response) return false;
+    const char *responseEnd = response + strlen(response);
+    const char *resultBegin = NULL, *resultEnd = NULL;
+    const char *clipBegin = NULL, *clipEnd = NULL;
+    bool okay = strstr(response, "\"ok\":true") &&
+        PlutoJsonMemberRange(response, responseEnd, "result", &resultBegin, &resultEnd) &&
+        PlutoJsonMemberRange(resultBegin, resultEnd, "clip", &clipBegin, &clipEnd) &&
+        clipBegin < clipEnd && *clipBegin == '{';
+    if (okay) {
+        gTimelineInspectorAtPlayheadSync = true;
+        PlutoHydrateInspector(clipBegin, clipEnd);
+        gTimelineInspectorAtPlayheadSync = false;
+        gTimelineInspectorRefreshSerial++;
+    } else {
+        PlutoJsonString(response, "error", gBackendMessage, sizeof(gBackendMessage));
+    }
+    gBackend.release(response);
+    return okay;
 }
 
 static double FxParamStoredValue(int i, int p, float value);
@@ -1199,10 +1259,12 @@ static void TransformView(void) {
     static float sentRotation;
     static float sentOpacity = 1.f;
     static int previousSelected = -2;
-    if (previousSelected != gTimelineSelected) {
+    static unsigned refreshSeen;
+    if (previousSelected != gTimelineSelected || refreshSeen != gTimelineInspectorRefreshSerial) {
         sentRotation = gRotT;
         sentOpacity = gSlT[0];
         previousSelected = gTimelineSelected;
+        refreshSeen = gTimelineInspectorRefreshSerial;
     }
     CLAY(CLAY_ID("TfCol"), {.layout = {COLM, .sizing = {GROW, GROW}}}) {
         CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIT}, .childGap = 10}}) {
@@ -1314,14 +1376,16 @@ static void WheelItem(int i, const char *label) {
     static bool sentInit;
     static bool wasDragging[3];
     static int previousSelected = -2;
+    static unsigned refreshSeen;
     CLAY(CLAY_IDI("WheelCol", i), {.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 6, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}}) {
         Clay_ElementId wid = CLAY_IDI("Wheel", i);
         Bs b = Interact(wid);
         WheelLogic(i, wid);
-        if (!sentInit || previousSelected != gTimelineSelected) {
+        if (!sentInit || previousSelected != gTimelineSelected || refreshSeen != gTimelineInspectorRefreshSerial) {
             for (int j = 0; j < 3; j++) { sent[j] = gWhT[j]; wasDragging[j] = false; }
             sentInit = true;
             previousSelected = gTimelineSelected;
+            refreshSeen = gTimelineInspectorRefreshSerial;
         }
         bool resetPuck = gWhResetPending[i];
         if (!gWheelResetActive[i] && (gWhDrag[i] || wasDragging[i] || resetPuck) &&
@@ -1437,15 +1501,18 @@ static void SliderRow(int idx, int s) {
     static bool sentInit;
     static int previousSelected = -2;
     static int previousHsl = -2;
+    static unsigned refreshSeen;
     /* HSL uses the same three UI slider slots for nine independent hue bands.
        Re-seed the outbound cache whenever the active band changes, otherwise
        the previous band's cached progress can be mistaken for an unsent edit
        and written into the newly selected band. */
-    if (!sentInit || previousSelected != gTimelineSelected || (idx == 1 && previousHsl != gHsl)) {
+    if (!sentInit || previousSelected != gTimelineSelected || (idx == 1 && previousHsl != gHsl) ||
+        refreshSeen != gTimelineInspectorRefreshSerial) {
         memcpy(sent, gSlT, sizeof(sent));
         sentInit = true;
         previousSelected = gTimelineSelected;
         previousHsl = gHsl;
+        refreshSeen = gTimelineInspectorRefreshSerial;
     }
     int gi = idx * 8 + s, mode; Clay_Color a, b, c;
     SliderSpec(idx, s, &mode, &a, &b, &c);

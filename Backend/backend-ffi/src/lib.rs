@@ -2765,6 +2765,23 @@ fn dispatch(request: Value) -> Result<Value, String> {
     let command = request["command"].as_str().ok_or("Command is required")?;
     let result = match command {
         "timeline_get" => serde_json::to_value(timeline.clone()).map_err(|e| e.to_string()),
+        "timeline_inspector_at" => {
+            let id = request["id"].as_str().ok_or("Clip id is required")?;
+            let at = request["at"].as_f64()
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .ok_or("Inspector time is invalid")?;
+            let clip = timeline.clips.iter().find(|clip| clip.id == id)
+                .ok_or_else(|| format!("Clip {id} was not found"))?;
+            let mut resolved_clip = clip.clone();
+            let props = resolved_clip.extra.get("props").cloned().unwrap_or(Value::Null);
+            let keyframes = resolved_clip.extra.get("keyframes").cloned().unwrap_or(Value::Null);
+            resolved_clip.extra.insert(
+                "props".into(),
+                renderer::resolve_keyframed_props(&props, &keyframes, at),
+            );
+            resolved_clip.extra.remove("keyframes");
+            Ok(json!({"clip": resolved_clip}))
+        }
         "timeline_undo" => {
             let previous = backend.undo.lock().map_err(|_| "Undo history lock failed")?.pop()
                 .ok_or("Nothing to undo")?;
@@ -3234,7 +3251,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
         }
         _ => Err(format!("Unsupported command: {command}")),
     };
-    if result.is_ok() && command != "timeline_get" {
+    if result.is_ok() && command != "timeline_get" && command != "timeline_inspector_at" {
         TIMELINE_REVISION.fetch_add(1, Ordering::AcqRel);
     }
     result

@@ -200,6 +200,8 @@ static int gMediaDropPreviewMedia = -1;
 static int   gTimelineTool;
 static float gTimelineZoom = 1.f, gTimelinePan, gPlayhead;
 static bool  gTimelineSnap = true, gTimelinePlaying, gTimelineGrid;
+static bool gTimelineInspectorAtPlayheadSync;
+static unsigned gTimelineInspectorRefreshSerial;
 
 static float TimelinePixelsPerSecond(void) { return 21.5f * gTimelineZoom; }
 static char gTransitionType[16] = "none";
@@ -651,6 +653,7 @@ static bool gCurveTimelineScrubbing;
 static bool gCurveGraphScrubbing;
 static bool gCurvePaneResizing;
 static float gCurveTimelinePaneWidth;
+static float gCurveDockHeight = 250.f;
 static Vector2 gCurvePanMouse;
 static float gCurvePanStartX, gCurvePanStartY;
 static char gCurveBoundClipId[64];

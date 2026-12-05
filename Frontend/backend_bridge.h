@@ -9,6 +9,7 @@
 #include <stdlib.h>
 
 static bool gTimelinePropertyEditOpen;
+static bool PlutoTimelineHydrateInspectorAt(float at);
 /* Recovery prompt state is drawn by the themed frontend, not a native Windows dialog. */
 static bool gStellaRecoveryPromptOpen;
 static char gStellaRecoveryPromptStatus[256];
@@ -1066,7 +1067,8 @@ static void PlutoTimelineSelect(int index) {
     gTimelineSelected = index;
     gSelectedKeyframeClip = -1;
     gSelectedKeyframeTime = -1.f;
-    PlutoTimelineCall("{\"command\":\"timeline_get\"}");
+    if (PlutoTimelineCall("{\"command\":\"timeline_get\"}"))
+        PlutoTimelineHydrateInspectorAt(gPlayhead);
     gPreviewDirty = true;
 }
 
@@ -1367,7 +1369,11 @@ static bool PlutoTimelineAddKeyframe(float at) {
     snprintf(request, sizeof(request), "{\"command\":\"timeline_add_keyframe\",\"id\":\"%s\",\"at\":%.4f,\"values\":{\"x\":%.4f,\"y\":%.4f,\"scaleW\":%.4f,\"scaleH\":%.4f,\"rotation\":%.4f,\"opacity\":%.4f}}",
              id, at, gNum[0], gNum[1], gNum[2], gNum[3], gRotT, gSlT[0] * 100.f);
     bool okay = PlutoTimelineCall(request);
-    if (okay) { gPreviewDirty = true; TimelineCurveGraphRangeInvalidate(); }
+    if (okay) {
+        gPreviewDirty = true;
+        TimelineCurveGraphRangeInvalidate();
+        PlutoTimelineHydrateInspectorAt(gPlayhead);
+    }
     return okay;
 }
 
@@ -1385,6 +1391,7 @@ static bool PlutoTimelineDeleteKeyframe(int index, float at) {
         gPreviewDirty = true;
         gPreviewDebounce = 0.f;
         TimelineCurveGraphRangeInvalidate();
+        PlutoTimelineHydrateInspectorAt(gPlayhead);
     }
     return okay;
 }
