@@ -640,6 +640,12 @@ static void DrawIcon(int k, Rectangle r, Color c, float v) {
                     LN(.25, .25, .3, .88); LN(.3, .88, .7, .88); LN(.7, .88, .75, .25); LN(.43, .4, .43, .75); LN(.57, .4, .57, .75); break;
     case I_KF_PREV: LN(.62, .2, .34, .5); LN(.34, .5, .62, .8); break;
     case I_KF_NEXT: LN(.38, .2, .66, .5); LN(.66, .5, .38, .8); break;
+    case I_KF_MINUS_NEXT:
+    case I_KF_PLUS_NEXT:
+                    LN(.06, .5, .30, .5);
+                    if (k == I_KF_PLUS_NEXT) LN(.18, .30, .18, .70);
+                    LN(.43, .23, .58, .5); LN(.58, .5, .43, .77);
+                    LN(.67, .23, .82, .5); LN(.82, .5, .67, .77); break;
     case I_KF_DIAMOND:
     case I_KF_DIAMOND_MINUS:
                     LN(.5, .0, .86, .5); LN(.86, .5, .5, 1.0);

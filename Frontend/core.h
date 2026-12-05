@@ -60,6 +60,7 @@ enum {
     I_MINIMIZE, I_MAXIMIZE, I_CLOSE, I_ALIGN_LEFT, I_ALIGN_CENTER, I_ALIGN_RIGHT, I_BOLD, I_ITALIC, I_UNDERLINE,
     I_PLAYHEAD_CUT,
     I_CURVE,
+    I_KF_MINUS_NEXT, I_KF_PLUS_NEXT,
     K_APP_LOGO = 99,
     K_THUMB = 100, K_KNOB, K_WHEEL, K_SWITCH, K_SLIDER, K_ROTRULER, K_RULER, K_PREVIEW,
     K_CLIP, K_SCROLLBAR, K_PILL, K_FILTER, K_CHIP, K_GLOW, K_SPLIT, K_ROT_ICON, K_VSLIDER, K_IMPORT, K_TRANSITION, K_BLIP, K_MEDIA_FOLDER, K_TOOL_ICON, K_RAISED, K_TEXT_SWATCH
@@ -619,6 +620,7 @@ typedef struct {
     int track, mediaIndex; /* 0..5 = video V1..V6, 6..11 = audio A1..A6 */
     float start, duration, sourceOffset, sourceDuration, transitionDuration, speed;
     float audioVolume, audioPan, audioFadeInDuration, audioFadeOutDuration;
+    float baseTransform[6]; /* position X/Y, scale W/H, rotation, opacity */
     bool hasAudio, audioFadeIn, audioFadeOut, isSubtitle, isTitle, isAdjustment, hasMask;
     TimelineKeyframeUi keyframes[32];
     int keyframeCount;
@@ -643,6 +645,7 @@ static float gCurveDragValueTime = -1.f;
 static float gCurveDragMin, gCurveDragMax;
 static bool gCurveHandPanning;
 static bool gCurvePanMiddle;
+static bool gCurveTimelineScrubbing;
 static Vector2 gCurvePanMouse;
 static float gCurvePanStartX, gCurvePanStartY;
 static char gCurveBoundClipId[64];

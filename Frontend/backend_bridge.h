@@ -902,6 +902,13 @@ static bool PlutoSyncTimeline(const char *json) {
             PlutoJsonNumberRange(begin, end, "dur", &duration);
             clip->sourceOffset = PlutoReadNumber(begin, end, "sourceOffset", 0.f);
             clip->sourceDuration = PlutoReadNumber(begin, end, "sourceDuration", 0.f);
+            clip->baseTransform[0] = PlutoReadNumber(begin, end, "props.transform.position.x", 0.f);
+            clip->baseTransform[1] = PlutoReadNumber(begin, end, "props.transform.position.y", 0.f);
+            clip->baseTransform[2] = PlutoReadNumber(begin, end, "props.transform.scale.w", 100.f);
+            clip->baseTransform[3] = PlutoReadNumber(begin, end, "props.transform.scale.h", 100.f);
+            clip->baseTransform[4] = PlutoReadNumber(begin, end, "props.transform.rotation", 0.f);
+            clip->baseTransform[5] = PlutoReadNumber(begin, end, "props.transform.opacity", 100.f);
+            if (clip->baseTransform[5] > 0.f && clip->baseTransform[5] <= 1.f) clip->baseTransform[5] *= 100.f;
             double clipSpeed = 1.0;
             PlutoJsonNumberPath(begin, end, "props.transform.speed", &clipSpeed);
             clip->speed = (clipSpeed > 0.0 && isfinite(clipSpeed)) ? (float)clipSpeed : 1.f;
