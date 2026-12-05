@@ -1418,7 +1418,7 @@ mod scaler_tests {
     fn native_size_yuv_fast_path_reuses_subsampled_chroma_without_changing_pixels() {
         let coef = Coef::new(8, true, 0.2126, 0.0722);
         let mut rgba = vec![0u8; 4 * 2 * 4];
-        let luma = |x: usize, y: usize| (72 + x as i64 * 19 + y as i64 * 11);
+        let luma = |x: usize, y: usize| 72 + x as i64 * 19 + y as i64 * 11;
         let chroma = |cx: usize, cy: usize| {
             if (cx, cy) == (0, 0) { (150, 116) }
             else if (cx, cy) == (1, 0) { (112, 178) }

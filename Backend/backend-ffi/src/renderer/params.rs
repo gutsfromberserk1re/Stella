@@ -208,7 +208,7 @@ pub(crate) fn resolve_keyframed_props(props: &Value, keyframes: &Value, time: f6
         if parts.is_empty() || parts.iter().any(|part| part.is_empty()) { continue; }
         let mut original = &resolved;
         for part in &parts { original = &original[*part]; }
-        let is_boolean = original.is_boolean() || path.ends_with(".enabled") || matches!(path,
+        let is_boolean = original.is_boolean() || path.ends_with(".enabled") || matches!(path.as_str(),
             "text.bold" | "text.italic" | "text.underline" | "text.outline" |
             "text.shadow" | "text.background" | "text.autoFit");
         let is_discrete = is_boolean || matches!(path.as_str(), "text.color" | "text.align" | "text.fontFamily");
@@ -500,7 +500,7 @@ impl LayerUniforms {
         // to +/-4 photographic stops instead of adding it directly to RGB;
         // the previous additive mapping made a value of +1 add 0.5 to every
         // channel and clipped most footage to white.
-        let mut exposure_ev = (n(light, "exposure", 0.0) / 25.0).clamp(-4.0, 4.0);
+        let exposure_ev = (n(light, "exposure", 0.0) / 25.0).clamp(-4.0, 4.0);
         let mut brightness = (n(light, "brightness", 0.0) / 100.0 * 0.25).clamp(-0.25, 0.25);
         let mut contrast = (2.0_f64.powf((n(light, "contrast", 0.0) / 100.0
             + n(detail, "clarity", 0.0) / 180.0).clamp(-2.0, 2.0))).clamp(0.25, 4.0);

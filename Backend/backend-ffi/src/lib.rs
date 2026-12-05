@@ -1101,7 +1101,7 @@ fn parse_srt_cues(source: &str, clip_duration: f64, clip_start: f64) -> Vec<Valu
     let mut cues = Vec::new();
     let mut block: Vec<&str> = Vec::new();
 
-    let mut flush_block = |lines: &[&str], cues: &mut Vec<Value>| {
+    let flush_block = |lines: &[&str], cues: &mut Vec<Value>| {
         if lines.is_empty() { return; }
         // Search for the timestamp instead of assuming a numeric cue index.
         let Some(timing_index) = lines.iter().position(|line| line.contains("-->")) else { return; };
