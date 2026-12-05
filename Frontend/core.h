@@ -86,11 +86,11 @@ static Rectangle gPointerClipRect;
 static bool StellaTextPopupAllowsElement(Clay_ElementId id);
 static bool StellaTextPopupPointerOver(Vector2 mouse);
 static bool StellaPointerOver(Clay_ElementId id) {
-    if (gKeyframeInterpolationMenuConsumedClick) return false;
     if (!Clay_PointerOver(id)) return false;
     Vector2 pointer = (GetMousePosition)();
     if ((STELLA_GRAPH_EDITOR_ENABLED && gCurveEditorOpen && CheckCollisionPointRec(pointer,gCurvePopupRect)) ||
-        (gKeyframeInterpolationMenuOpen && CheckCollisionPointRec(pointer,gKeyframeInterpolationMenuRect))) return false;
+        ((gKeyframeInterpolationMenuOpen || gKeyframeInterpolationMenuShieldFrame) &&
+         CheckCollisionPointRec(pointer,gKeyframeInterpolationMenuRect))) return false;
     if (!StellaTextPopupAllowsElement(id)) return false;
     if (gPointerClipActive) {
         Vector2 m = GetMousePosition();

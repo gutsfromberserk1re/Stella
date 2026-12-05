@@ -2798,7 +2798,7 @@ static void TimelineKeyframeInterpolationMenuLogic(void) {
         if (CheckCollisionPointRec(mouse, menu)) {
             int row = mouse.y >= menu.y + 28.f ? (int)((mouse.y - menu.y - 28.f) / 29.f) : -1;
             if (row >= 0 && row < 5) TimelineInterpolationApply(row);
-            gKeyframeInterpolationMenuConsumedClick = true;
+            gKeyframeInterpolationMenuShieldFrame = true;
             gKeyframeInterpolationMenuOpen = false;
         } else {
             gKeyframeInterpolationMenuOpen = false;
@@ -2806,7 +2806,8 @@ static void TimelineKeyframeInterpolationMenuLogic(void) {
     } else if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && !CheckCollisionPointRec(mouse, menu)) {
         gKeyframeInterpolationMenuOpen = false;
     }
-    if (!gKeyframeInterpolationMenuOpen) gKeyframeInterpolationMenuRect = (Rectangle){0, 0, 0, 0};
+    if (!gKeyframeInterpolationMenuOpen && !gKeyframeInterpolationMenuShieldFrame)
+        gKeyframeInterpolationMenuRect = (Rectangle){0, 0, 0, 0};
 }
 
 static void DrawTimelineKeyframeInterpolationMenu(void) {
@@ -2892,7 +2893,7 @@ static void DrawTimelineContextMenu(void) {
 }
 
 static void Timeline(void) {
-    gKeyframeInterpolationMenuConsumedClick = false;
+    gKeyframeInterpolationMenuShieldFrame = false;
     memset(gTimelineClipDeclared, 0, sizeof(gTimelineClipDeclared));
     TimelineTickClipMotion();
     gTransitionButtonCount = 0;

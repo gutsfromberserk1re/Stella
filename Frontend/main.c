@@ -57,22 +57,23 @@ static bool gKeyboardBlocked;
 static bool gCurveEditorOpen;
 static Rectangle gCurvePopupRect;
 static bool gKeyframeInterpolationMenuOpen;
-static bool gKeyframeInterpolationMenuConsumedClick;
+static bool gKeyframeInterpolationMenuShieldFrame;
 static char gKeyframeInterpolationClipId[64];
 static float gKeyframeInterpolationTime = -1.f;
 static Vector2 gKeyframeInterpolationMenuPos;
 static Rectangle gKeyframeInterpolationMenuRect;
 static Vector2 StellaInputMousePosition(void) {
     Vector2 position = (GetMousePosition)();
-    if (gMouseBlocked || gKeyframeInterpolationMenuConsumedClick ||
+    if (gMouseBlocked ||
         (STELLA_GRAPH_EDITOR_ENABLED && gCurveEditorOpen && CheckCollisionPointRec(position,gCurvePopupRect)) ||
-        (gKeyframeInterpolationMenuOpen && CheckCollisionPointRec(position,gKeyframeInterpolationMenuRect)))
+        ((gKeyframeInterpolationMenuOpen || gKeyframeInterpolationMenuShieldFrame) &&
+         CheckCollisionPointRec(position,gKeyframeInterpolationMenuRect)))
         return (Vector2){-10000.f,-10000.f};
     return position;
 }
-#define IsMouseButtonPressed(button)  ((gMouseBlocked || gKeyframeInterpolationMenuConsumedClick) ? false : (IsMouseButtonPressed)(button))
-#define IsMouseButtonDown(button)     ((gMouseBlocked || gKeyframeInterpolationMenuConsumedClick) ? false : (IsMouseButtonDown)(button))
-#define IsMouseButtonReleased(button) ((gMouseBlocked || gKeyframeInterpolationMenuConsumedClick) ? false : (IsMouseButtonReleased)(button))
+#define IsMouseButtonPressed(button)  (gMouseBlocked ? false : (IsMouseButtonPressed)(button))
+#define IsMouseButtonDown(button)     (gMouseBlocked ? false : (IsMouseButtonDown)(button))
+#define IsMouseButtonReleased(button) (gMouseBlocked ? false : (IsMouseButtonReleased)(button))
 #define GetMousePosition()            StellaInputMousePosition()
 #define IsKeyPressed(key)             (gKeyboardBlocked ? false : (IsKeyPressed)(key))
 #define IsKeyDown(key)                (gKeyboardBlocked ? false : (IsKeyDown)(key))
@@ -1725,6 +1726,14 @@ int main(void) {
         DrawExportPanel();
         DrawRecoveryPrompt();
         EndDrawing();
+        /* The menu consumes only pointer hits inside its own bounds, and only
+           for the rest of this frame. Don't carry a click shield into the next
+           Clay pointer sample, where it could disable normal timeline buttons. */
+        if (gKeyframeInterpolationMenuShieldFrame) {
+            gKeyframeInterpolationMenuShieldFrame = false;
+            if (!gKeyframeInterpolationMenuOpen)
+                gKeyframeInterpolationMenuRect = (Rectangle){0, 0, 0, 0};
+        }
         PlutoAfterDraw();
         SetMouseCursor(gResize == 1 ? MOUSE_CURSOR_RESIZE_EW : gResize == 2 ? MOUSE_CURSOR_RESIZE_NS :
                        gCross ? MOUSE_CURSOR_CROSSHAIR : gScrubCursor ? MOUSE_CURSOR_RESIZE_EW :
