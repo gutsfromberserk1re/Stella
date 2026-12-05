@@ -1641,11 +1641,11 @@ int main(void) {
         gValueEditCommitPending = false;
         PlutoTextAutoUpdateTick();
         bool curvePreviewThrottle = gCurveEditorOpen &&
-            (gCurveTimelineScrubbing || gCurveDragValueField >= 0);
+            (gCurveTimelineScrubbing || gCurveGraphScrubbing || gCurveDragValueField >= 0);
         int previewRequestLimit = curvePreviewThrottle ? 1 : STELLA_PREVIEW_REQUESTS;
         if (gPreviewDirty && gPreviewInFlightCount < previewRequestLimit) {
             gPreviewDebounce += gDt;
-            bool normalTimelineScrub = gTimelineScrubbing && !gCurveTimelineScrubbing;
+            bool normalTimelineScrub = gTimelineScrubbing && !gCurveTimelineScrubbing && !gCurveGraphScrubbing;
             bool responsiveEdit = gTimelinePropertyEditOpen || gKeyframeDragClip >= 0 ||
                 gValueDragging || gRotDrag || gSlDrag[0];
             if (curvePreviewThrottle) responsiveEdit = false;

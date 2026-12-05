@@ -5,6 +5,19 @@
 static float TimelinePps(void) { return TimelinePixelsPerSecond(); }
 #define TIMELINE_LANE_MIN 56.f
 #define TIMELINE_LANE_MAX 80.f
+static void TimelineZoomAroundPlayhead(float requestedZoom) {
+    const float nextZoom = Clampf(requestedZoom, .35f, 4.f);
+    Clay_BoundingBox ruler = Clay_GetElementData(CLAY_ID("Ruler")).boundingBox;
+    Clay_BoundingBox timeline = Clay_GetElementData(CLAY_ID("Timeline")).boundingBox;
+    float originX = (!gCurveEditorOpen && ruler.width > 0.f) ? ruler.x :
+        timeline.width > 1.f ? timeline.x + 60.f :
+        ruler.width > 0.f ? ruler.x : gTimelineRulerOriginX;
+    if (originX < 0.f) { gTimelineZoom = nextZoom; return; }
+    float playheadX = originX + gTimelinePan + gPlayhead * TimelinePps();
+    gTimelineZoom = nextZoom;
+    gTimelinePan = fminf(0.f, playheadX - originX - gPlayhead * TimelinePps());
+}
+
 static bool TimelineHasSubtitles(void) {
     for (int i = 0; i < gTimelineClipCount; i++) if (gTimelineClips[i].isSubtitle) return true;
     return false;
@@ -723,7 +736,7 @@ static int TimelineKeyframeHit(int clipIndex, Clay_BoundingBox bounds, Vector2 m
         float originX = ruler.width > 0.f ? ruler.x : lane.x;
         float x = (ruler.width > 0.f || lane.width > 0.f) ? originX + gTimelinePan + time * TimelinePps()
                                    : bounds.x + (time - clip->start) * TimelinePps();
-        float y = bounds.y + 13.f;
+        float y = bounds.y + bounds.height * .5f;
         if (fabsf(mouse.x - x) <= 13.f && fabsf(mouse.y - y) <= 15.f) return k;
     }
     return -1;
@@ -765,7 +778,7 @@ static bool TimelineKeyframeToolbarButton(Clay_ElementId id, int icon, float siz
         Vector2 mouse = GetMousePosition();
         bool over = CheckCollisionPointRec(mouse, bounds);
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-            gKeyframeTogglePressArmed = over && !gCurveTimelineScrubbing;
+            gKeyframeTogglePressArmed = over && !gCurveTimelineScrubbing && !gCurveGraphScrubbing;
         bool clicked = IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && gKeyframeTogglePressArmed && over;
         if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) || !IsMouseButtonDown(MOUSE_BUTTON_LEFT))
             gKeyframeTogglePressArmed = false;
@@ -899,8 +912,14 @@ static Rectangle TimelineCurveTimelineRect(Rectangle panel) {
     float parameterWidth = fmaxf(125.f, fminf(200.f, panel.width * .13f));
     float presetWidth = fmaxf(150.f, fminf(240.f, panel.width * .16f));
     float maxTimelineWidth = panel.width - 80.f - parameterWidth - presetWidth - 160.f;
-    float width = fminf(panel.width * .52f, fmaxf(176.f, maxTimelineWidth));
+    float width = gCurveTimelinePaneWidth > 0.f
+        ? Clampf(gCurveTimelinePaneWidth, 176.f, fmaxf(176.f, maxTimelineWidth))
+        : fminf(panel.width * .52f, fmaxf(176.f, maxTimelineWidth));
     return (Rectangle){panel.x + 12.f, panel.y + 38.f, width, fmaxf(70.f, panel.height - 52.f)};
+}
+
+static Rectangle TimelineCurveSplitterRect(Rectangle panel, Rectangle timeline) {
+    return (Rectangle){timeline.x + timeline.width + 1.f, panel.y + 34.f, 12.f, fmaxf(70.f, panel.height - 62.f)};
 }
 
 static Rectangle TimelineCurveTimelineScrubRect(Rectangle timeline) {
@@ -1434,6 +1453,8 @@ static void TimelineCurveLogic(void) {
         gCurveDragValueField = -1;
         gCurveHandPanning = false;
         gCurveTimelineScrubbing = false;
+        gCurveGraphScrubbing = false;
+        gCurvePaneResizing = false;
         gCurveDragPointerReady = false;
         gTimelineScrubbing = false;
         return;
@@ -1452,6 +1473,7 @@ static void TimelineCurveLogic(void) {
         else {
             gCurvePresetContextIndex = -1;
             gCurveTimelineScrubbing = false;
+            gCurveGraphScrubbing = false;
             gTimelineScrubbing = false;
             gCurveDragValueField = -1;
             gCurveDragPointerReady = false;
@@ -1470,18 +1492,43 @@ static void TimelineCurveLogic(void) {
     Rectangle graph = TimelineCurveGraphRect(panel);
     Rectangle timeline = TimelineCurveTimelineRect(panel);
     Rectangle timelineScrub = TimelineCurveTimelineScrubRect(timeline);
+    Rectangle splitter = TimelineCurveSplitterRect(panel, timeline);
+    if (CheckCollisionPointRec(mouse, splitter)) gResize = 1;
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, close)) {
         gCurveEditorOpen = false; gCurveDragValueField = -1;
         gCurvePresetContextIndex = -1;
         gCurveTimelineScrubbing = false;
+        gCurveGraphScrubbing = false;
+        gCurvePaneResizing = false;
         gCurveDragPointerReady = false;
         gTimelineScrubbing = false;
+        return;
+    }
+
+    if (!gCurvePaneResizing && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+        CheckCollisionPointRec(mouse, splitter)) {
+        gCurvePaneResizing = true;
+        gCurveTimelineScrubbing = false;
+        gCurveGraphScrubbing = false;
+        gCurveHandPanning = false;
+        gCurveDragValueField = -1;
+    }
+    if (gCurvePaneResizing) {
+        gResize = 1;
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            float parameterWidth = fmaxf(125.f, fminf(200.f, panel.width * .13f));
+            float presetWidth = fmaxf(150.f, fminf(240.f, panel.width * .16f));
+            float maxWidth = fmaxf(176.f, panel.width - 80.f - parameterWidth - presetWidth - 160.f);
+            gCurveTimelinePaneWidth = Clampf(mouse.x - timeline.x - 6.f, 176.f, maxWidth);
+        }
+        if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) gCurvePaneResizing = false;
         return;
     }
 
     if (!gCurveTimelineScrubbing && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
         CheckCollisionPointRec(mouse, timelineScrub)) {
         gCurveTimelineScrubbing = true;
+        gCurveGraphScrubbing = false;
         gTimelineScrubbing = true;
         gCurveHandPanning = false;
         gCurveDragValueField = -1;
@@ -1491,7 +1538,9 @@ static void TimelineCurveLogic(void) {
         if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) || IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
             float amount = (mouse.x - timelineScrub.x) / fmaxf(1.f, timelineScrub.width);
             amount = fmaxf(0.f, fminf(1.f, amount));
-            float nextPlayhead = clip->start + amount * fmaxf(.001f, clip->duration);
+            float frameRate = (float)fmaxf(1, gPreviewFps);
+            float nextPlayhead = roundf((clip->start + amount * fmaxf(.001f, clip->duration)) * frameRate) / frameRate;
+            nextPlayhead = fmaxf(clip->start, fminf(clip->start + clip->duration, nextPlayhead));
             if (fabsf(nextPlayhead - gPlayhead) > .0001f) {
                 gPlayhead = nextPlayhead;
                 gPreviewDirty = true;
@@ -1628,8 +1677,42 @@ static void TimelineCurveLogic(void) {
 
     float minimum, maximum;
     TimelineCurveGraphRange(clip, &minimum, &maximum);
+    bool graphLeftPressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, graph);
+    bool graphPointPressed = false;
+    float graphPlayheadAmount = fmaxf(0.f, fminf(1.f, (gPlayhead - clip->start) / fmaxf(.001f, clip->duration)));
+    float graphPlayheadX = TimelineCurveGraphPoint(graph, graphPlayheadAmount, .5f).x;
+    Rectangle graphPlayheadHandle = {graphPlayheadX - 8.f, graph.y - 2.f, 16.f, 11.f};
+    bool graphPlayheadPressed = graphLeftPressed && CheckCollisionPointRec(mouse, graphPlayheadHandle);
+    if (graphLeftPressed) {
+        int key = -1, field = -1;
+        if (TimelineCurveGraphNearestKey(clip, graph, mouse, minimum, maximum, &key, &field)) {
+            graphPointPressed = true;
+            gCurveDragValueField = field;
+            gCurveDragValueTime = clip->keyframes[key].time;
+            gCurveDragMin = minimum;
+            gCurveDragMax = maximum;
+            float value = 0.f;
+            (void)TimelineCurveChannelValue(&clip->keyframes[key], field, &value);
+            float nx = (clip->keyframes[key].time - clip->start) / fmaxf(.001f, clip->duration);
+            float ny = (value - minimum) / fmaxf(.0001f, maximum - minimum);
+            Vector2 point = TimelineCurveGraphPoint(graph, nx, ny);
+            gCurveDragPointerOffset = (Vector2){mouse.x - point.x, mouse.y - point.y};
+            gCurveDragSmoothedPointer = mouse;
+            gCurveDragPointerReady = true;
+            gSelectedKeyframeClip = gTimelineSelected;
+            gSelectedKeyframeTime = gCurveDragValueTime;
+            TimelineCurveSelectKey();
+        }
+    }
+    if (graphPlayheadPressed && !graphPointPressed) {
+        graphPointPressed = true;
+        gCurveGraphScrubbing = true;
+        gCurveTimelineScrubbing = false;
+        gTimelineScrubbing = true;
+        gCurveDragValueField = -1;
+    }
     bool panPressed = (gTimelineTool == 1 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) || IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE);
-    if (CheckCollisionPointRec(mouse, graph) && panPressed) {
+    if (!graphPointPressed && !gCurveGraphScrubbing && CheckCollisionPointRec(mouse, graph) && panPressed) {
         gCurveHandPanning = true;
         gCurvePanMiddle = IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE);
         gCurvePanMouse = mouse;
@@ -1647,24 +1730,30 @@ static void TimelineCurveLogic(void) {
     if (gCurveHandPanning && IsMouseButtonReleased(gCurvePanMiddle ? MOUSE_BUTTON_MIDDLE : MOUSE_BUTTON_LEFT))
         gCurveHandPanning = false;
 
-    if (gTimelineTool != 1 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, graph)) {
-        int key = -1, field = -1;
-        if (TimelineCurveGraphNearestKey(clip, graph, mouse, minimum, maximum, &key, &field)) {
-            gCurveDragValueField = field;
-            gCurveDragValueTime = clip->keyframes[key].time;
-            gCurveDragMin = minimum;
-            gCurveDragMax = maximum;
-            float value = 0.f;
-            (void)TimelineCurveChannelValue(&clip->keyframes[key], field, &value);
-            float nx = (clip->keyframes[key].time - clip->start) / fmaxf(.001f, clip->duration);
-            float ny = (value - minimum) / fmaxf(.0001f, maximum - minimum);
-            Vector2 point = TimelineCurveGraphPoint(graph, nx, ny);
-            gCurveDragPointerOffset = (Vector2){mouse.x - point.x, mouse.y - point.y};
-            gCurveDragSmoothedPointer = mouse;
-            gCurveDragPointerReady = true;
-            gSelectedKeyframeClip = gTimelineSelected;
-            gSelectedKeyframeTime = gCurveDragValueTime;
-            TimelineCurveSelectKey();
+    if (graphLeftPressed && !graphPointPressed && !gCurveGraphScrubbing && gTimelineTool != 1) {
+        gCurveGraphScrubbing = true;
+        gCurveTimelineScrubbing = false;
+        gTimelineScrubbing = true;
+        gCurveDragValueField = -1;
+    }
+    if (gCurveGraphScrubbing) {
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) || IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+            float span = TimelineCurveZoomSpan();
+            float amount = (((mouse.x - graph.x) / fmaxf(1.f, graph.width) - .5f - gCurvePanX) / span) + .5f;
+            amount = fmaxf(0.f, fminf(1.f, amount));
+            float frameRate = (float)fmaxf(1, gPreviewFps);
+            float nextPlayhead = roundf((clip->start + amount * fmaxf(.001f, clip->duration)) * frameRate) / frameRate;
+            nextPlayhead = fmaxf(clip->start, fminf(clip->start + clip->duration, nextPlayhead));
+            if (fabsf(nextPlayhead - gPlayhead) > .0001f) {
+                gPlayhead = nextPlayhead;
+                gPreviewDirty = true;
+            }
+        }
+        if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+            gCurveGraphScrubbing = false;
+            gTimelineScrubbing = false;
+            gPreviewDirty = true;
+            gPreviewDebounce = 1.f;
         }
     }
     bool curvePointDrag = gCurveDragValueField >= 0 &&
@@ -1799,27 +1888,29 @@ static void DrawTimelineCurvePopup(void) {
                             fminf(clipBar.width - 34.f, TxtW(0, clipLabel, 10.5f) + 10.f), 19.f};
     if (labelBadge.width > 8.f) FillRR(labelBadge, 4.f, (Color){14, 16, 21, 175});
     TxtAt(0, clipLabel, clipBar.x + 30.f, clipBar.y + 16.f, 10.5f, white);
+    float playheadAmount = fmaxf(0.f, fminf(1.f, (gPlayhead - clip->start) / clipDuration));
+    float miniPlayheadX = mini.x + playheadAmount * mini.width;
+    DrawTimelinePlayhead(miniPlayheadX, mini.y, clipBar.y + clipBar.height - mini.y);
     for (int i = 0; i < clip->keyframeCount; i++) {
         float amount = (clip->keyframes[i].time - clip->start) / clipDuration;
         if (amount < -.001f || amount > 1.001f) continue;
-        Vector2 marker = {clipBar.x + fmaxf(0.f, fminf(1.f, amount)) * clipBar.width, clipBar.y + clipBar.height - 7.f};
-        DrawPoly(marker, 4, 5.5f, 45.f, (Color){91, 194, 211, 255});
-        DrawPolyLines(marker, 4, 5.5f, 45.f, (Color){228, 236, 244, 245});
+        Vector2 marker = {clipBar.x + fmaxf(0.f, fminf(1.f, amount)) * clipBar.width,
+                          clipBar.y + clipBar.height * .5f};
+        bool activeKey = fabsf(clip->keyframes[i].time - gPlayhead) <=
+            (.5f / (float)fmaxf(1, gPreviewFps) + .001f);
+        DrawTimelineKeyframeDiamond(marker, 8.f,
+            activeKey ? (Color){245, 247, 252, 255} : (Color){205, 209, 218, 255}, 2.f);
     }
-    float playheadAmount = fmaxf(0.f, fminf(1.f, (gPlayhead - clip->start) / clipDuration));
-    float miniPlayheadX = mini.x + playheadAmount * mini.width;
-    DrawLineEx((Vector2){miniPlayheadX, mini.y - 1.f}, (Vector2){miniPlayheadX, clipBar.y + clipBar.height + 5.f},
-               1.5f, (Color){245, 66, 75, 255});
-    DrawTriangle((Vector2){miniPlayheadX - 5.f, mini.y - 9.f}, (Vector2){miniPlayheadX + 5.f, mini.y - 9.f},
-                 (Vector2){miniPlayheadX, mini.y - 1.f}, (Color){245, 66, 75, 255});
     char playheadLabel[36];
-    int playheadTenths = (int)roundf(fmaxf(0.f, gPlayhead) * 10.f);
-    snprintf(playheadLabel, sizeof(playheadLabel), "Playhead  %02d:%02d.%d", playheadTenths / 600,
-             (playheadTenths / 10) % 60, playheadTenths % 10);
+    snprintf(playheadLabel, sizeof(playheadLabel), "Playhead  %s", Timecode(gPlayhead));
     TxtAt(0, playheadLabel, timeline.x + 10.f, clipBar.y + clipBar.height + 17.f, 10.5f, muted);
 
     DrawLineEx((Vector2){timeline.x + timeline.width + 7.f, p.y + 8.f},
                (Vector2){timeline.x + timeline.width + 7.f, p.y + p.height - 8.f}, 1.f, (Color){48, 50, 57, 255});
+    Rectangle splitter = TimelineCurveSplitterRect(p, timeline);
+    if (CheckCollisionPointRec(mouse, splitter) || gCurvePaneResizing)
+        FillRR((Rectangle){splitter.x + splitter.width * .5f - 1.f, splitter.y + splitter.height * .5f - 18.f,
+                           2.f, 36.f}, 1.f, (Color){154, 159, 173, 255});
     DrawLineEx((Vector2){graph.x + graph.width + 7.f, p.y + 8.f},
                (Vector2){graph.x + graph.width + 7.f, p.y + p.height - 8.f}, 1.f, (Color){48, 50, 57, 255});
     DrawLineEx((Vector2){parameters.x + parameters.width + 9.f, p.y + 8.f},
@@ -1837,6 +1928,8 @@ static void DrawTimelineCurvePopup(void) {
     int field = TimelineCurveActiveField();
     Color curveColor = TimelineCurveFieldColor(field);
     BeginScissorMode((int)graph.x, (int)graph.y, (int)graph.width, (int)graph.height);
+    float graphPlayheadX = TimelineCurveGraphPoint(graph, playheadAmount, .5f).x;
+    DrawTimelinePlayhead(graphPlayheadX, graph.y, graph.height - 4.f);
     if (field >= 0 && field < gCurveChannelCount) {
         TimelineCurveGraphDrawSeries(clip, graph, field, minimum, maximum, curveColor);
         for (int i = 0; i < clip->keyframeCount; i++) {
@@ -1871,11 +1964,6 @@ static void DrawTimelineCurvePopup(void) {
         TxtAt(0, hint, graph.x + (graph.width - width) * .5f,
               graph.y + graph.height * .5f - 7.f, 12.f, muted);
     }
-    float graphPlayheadX = TimelineCurveGraphPoint(graph, playheadAmount, .5f).x;
-    DrawLineEx((Vector2){graphPlayheadX, graph.y + 2.f}, (Vector2){graphPlayheadX, graph.y + graph.height - 2.f},
-               1.5f, (Color){245, 66, 75, 230});
-    DrawTriangle((Vector2){graphPlayheadX - 5.f, graph.y + 1.f}, (Vector2){graphPlayheadX + 5.f, graph.y + 1.f},
-                 (Vector2){graphPlayheadX, graph.y + 9.f}, (Color){245, 66, 75, 255});
     EndScissorMode();
 
     TxtAt(0, "Parameters", parameters.x, p.y + 12.f, 12.f, muted);
@@ -2217,7 +2305,10 @@ static void TimelineClipLane(int track, float height) {
                     gKeyframeDragTime = gTimelineClips[i].keyframes[hitKeyframe].time;
                     gSelectedKeyframeClip = i;
                     gSelectedKeyframeTime = gKeyframeDragTime;
-                    gPlayhead = gKeyframeDragTime;
+                    Clay_BoundingBox ruler = Clay_GetElementData(CLAY_ID("Ruler")).boundingBox;
+                    float originX = ruler.width > 0.f ? ruler.x : lane.x;
+                    float markerX = originX + gTimelinePan + gKeyframeDragTime * pps;
+                    gKeyframeDragPointerOffsetX = pointer.x - markerX;
                     gPreviewDirty = true;
                     gPreviewDebounce = 0.f;
                 }
@@ -2260,8 +2351,9 @@ static void TimelineClipLane(int track, float height) {
                 Clay_BoundingBox ruler = Clay_GetElementData(CLAY_ID("Ruler")).boundingBox;
                 float originX = ruler.width > 0.f ? ruler.x : lane.x;
                 float rawTime = (ruler.width > 0.f || lane.width > 0.f)
-                    ? (pointer.x - originX - gTimelinePan) / fmaxf(0.001f, TimelinePps())
-                    : gTimelineClips[i].start + (pointer.x - bb.x) / fmaxf(0.001f, TimelinePps());
+                    ? (pointer.x - gKeyframeDragPointerOffsetX - originX - gTimelinePan) / fmaxf(0.001f, TimelinePps())
+                    : gTimelineClips[i].start +
+                        (pointer.x - gKeyframeDragPointerOffsetX - bb.x) / fmaxf(0.001f, TimelinePps());
                 float frameRate = (float)fmaxf(1, gPreviewFps);
                 float nextTime = roundf(rawTime * frameRate) / frameRate;
                 nextTime = fmaxf(gTimelineClips[i].start,
@@ -2271,7 +2363,6 @@ static void TimelineClipLane(int track, float height) {
                         gKeyframeDragTime = nextTime;
                         gSelectedKeyframeClip = i;
                         gSelectedKeyframeTime = nextTime;
-                        gPlayhead = nextTime;
                         PlutoApplyKeyframeValues();
                         gPreviewDirty = true;
                         gPreviewDebounce = 0.f;
@@ -2744,7 +2835,7 @@ static void Timeline(void) {
                 gPreviewDirty = true;
             }
         }
-    } else if (!gCurveTimelineScrubbing) {
+    } else if (!gCurveTimelineScrubbing && !gCurveGraphScrubbing) {
         gTimelineScrubbing = false;
     }
 
@@ -2947,7 +3038,8 @@ static void Timeline(void) {
                 }
             }
             GAPX(14)
-            if (IconBtn(CLAY_ID("ZoomOut"), I_ZOOM_OUT, 28, 16, C_DIM, false, 8)) gTimelineZoom = fmaxf(.35f, gTimelineZoom / 1.15f);
+            if (IconBtn(CLAY_ID("ZoomOut"), I_ZOOM_OUT, 28, 16, C_DIM, false, 8))
+                TimelineZoomAroundPlayhead(gTimelineZoom / 1.15f);
             Clay_ElementId zid = CLAY_ID("ZoomSlider");
             Bs zb = Interact(zid);
             if (Clay_PointerOver(zid) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) gDragId = zid.id;
@@ -2955,10 +3047,11 @@ static void Timeline(void) {
                 Clay_BoundingBox bb = Clay_GetElementData(zid).boundingBox;
                 float t = bb.width > 1.f ? (mouse.x - bb.x) / bb.width : 0.f;
                 t = fmaxf(0.f, fminf(1.f, t));
-                gTimelineZoom = .35f + t * 3.65f;
+                TimelineZoomAroundPlayhead(.35f + t * 3.65f);
             }
             CLAY(zid, {.layout = {.sizing = {FIX(125), FIX(20)}}, .custom = {.customData = NC(K_SLIDER, RGB(48, 50, 57), RGB(150, 152, 160), C_CARD, (gTimelineZoom - .35f) / 3.65f, zb.hover * 1.5f, 0)}}) {}
-            if (IconBtn(CLAY_ID("ZoomIn"), I_ZOOM_IN, 28, 16, C_DIM, false, 8)) gTimelineZoom = fminf(4.f, gTimelineZoom * 1.15f);
+            if (IconBtn(CLAY_ID("ZoomIn"), I_ZOOM_IN, 28, 16, C_DIM, false, 8))
+                TimelineZoomAroundPlayhead(gTimelineZoom * 1.15f);
             GAPX(6)
             CLAY_AUTO_ID({.layout = {.sizing = {FIX(1), FIX(20)}}, .backgroundColor = RGB(45, 47, 52)}) {}
             GAPX(6)

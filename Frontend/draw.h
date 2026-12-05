@@ -1381,6 +1381,7 @@ static void DrawCustom(Cust *cu, Rectangle r) {
             DrawLineEx((Vector2){px, bottom - (major ? 10 : 5)}, (Vector2){px, bottom}, 1.f, (Color){72, 75, 84, 255});
             if (major) { char b[16]; snprintf(b, sizeof b, "%d:%02d", s / 60, s % 60); TxtAt(0, b, px + 3, r.y + 3, 12, RC(C_MUTED)); }
         }
+        gTimelineRulerOriginX = r.x;
         gPHPos = (Vector2){r.x + gTimelinePan + gPlayhead * pps, r.y + 4};
         gPH = gPHPos.x >= r.x && gPHPos.x <= r.x + r.width;
         gPHLen = r.height - 4 + cu->f;
@@ -1807,6 +1808,29 @@ static void ApplyScissor(void) {
     }
 }
 
+static void DrawTimelinePlayhead(float x, float top, float height) {
+    Color red = {240, 62, 72, 255};
+    Vector2 origin = {x, top + 4.f};
+    DrawLineEx(origin, (Vector2){x, origin.y + height}, 1.6f, red);
+    DrawRectangleRec((Rectangle){x - 5.f, top, 10.f, 8.f}, red);
+    Tri((Vector2){x - 5.f, top + 8.f}, (Vector2){x + 5.f, top + 8.f},
+        (Vector2){x, top + 14.f}, red);
+}
+
+static void DrawTimelineKeyframeDiamond(Vector2 center, float radius, Color outline, float thickness) {
+    const Color fill = {24, 25, 29, 242};
+    DrawPoly(center, 4, radius, 45.f, fill);
+    Vector2 points[4];
+    for (int i = 0; i < 4; i++) {
+        float angle = (45.f + 90.f * (float)i) * (PI / 180.f);
+        points[i] = (Vector2){center.x + cosf(angle) * radius, center.y + sinf(angle) * radius};
+    }
+    for (int i = 0; i < 4; i++) {
+        DrawLineEx(points[i], points[(i + 1) & 3], thickness, outline);
+        DrawCircleV(points[i], thickness * .5f, outline);
+    }
+}
+
 static void RenderUI(Clay_RenderCommandArray cmds) {
     gPH = false;
     gScisN = 0;
@@ -1886,6 +1910,7 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
         FillRR(ghost, 6, (Color){255, 255, 255, 24});
         StrokeRR(ghost, 6, 1.f, (Color){220, 226, 244, 130});
     }
+    if (gPH) DrawTimelinePlayhead(gPHPos.x, gPHPos.y - 4.f, gPHLen);
     /* Keyframe diamonds are an overlay pass so clip titles, thumbnails and
        other timeline content can never paint over them. */
     {
@@ -1910,24 +1935,14 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
                 float originX = ruler.width > 0.f ? ruler.x : lane.x;
                 float x = (ruler.width > 0.f || lane.width > 0.f) ? originX + gTimelinePan + time * TimelinePps()
                                            : r.x + (time - clip->start) * TimelinePps();
-                float y = r.y + 13.f, halfW = 7.5f, halfH = 10.f;
+                float y = r.y + r.height * .5f;
                 bool activeKey = fabsf(time - gPlayhead) <= (.5f / (float)fmaxf(1, gPreviewFps) + .001f);
                 bool selectedKey = gSelectedKeyframeClip == clipIndex && fabsf(time - gSelectedKeyframeTime) < .02f;
-                Vector2 a = {x, y-halfH}, b = {x+halfW, y}, c = {x, y+halfH}, d = {x-halfW, y};
-                Color key = activeKey ? (Color){177,247,252,255} : (Color){91,194,211,255};
-                Color edge = selectedKey || activeKey ? (Color){230,235,242,255} : (Color){125,132,145,255};
-                DrawTriangle(a,d,b,key); DrawTriangle(c,b,d,key);
-                DrawLineEx(a,b,selectedKey?1.8f:1.5f,edge); DrawLineEx(b,c,selectedKey?1.8f:1.5f,edge);
-                DrawLineEx(c,d,selectedKey?1.8f:1.5f,edge); DrawLineEx(d,a,selectedKey?1.8f:1.5f,edge);
+                Color edge = selectedKey || activeKey ? (Color){245, 247, 252, 255} : (Color){205, 209, 218, 255};
+                DrawTimelineKeyframeDiamond((Vector2){x, y}, 8.f, edge, selectedKey ? 2.4f : 2.f);
             }
         }
         if (viewportBox.width > 0.f && viewportBox.height > 0.f) EndScissorMode();
-    }
-    if (gPH) {
-        Color red = {240, 62, 72, 255};
-        DrawLineEx(gPHPos, (Vector2){gPHPos.x, gPHPos.y + gPHLen}, 1.6f, red);
-        DrawRectangleRec((Rectangle){gPHPos.x - 5, gPHPos.y - 4, 10, 8}, red);
-        Tri((Vector2){gPHPos.x - 5, gPHPos.y + 4}, (Vector2){gPHPos.x + 5, gPHPos.y + 4}, (Vector2){gPHPos.x, gPHPos.y + 10}, red);
     }
     for (int i = 0; i < gTransitionButtonCount; i++) {
         TransitionButton *button = &gTransitionButtons[i];

@@ -648,6 +648,9 @@ static bool gCurveDragPointerReady;
 static bool gCurveHandPanning;
 static bool gCurvePanMiddle;
 static bool gCurveTimelineScrubbing;
+static bool gCurveGraphScrubbing;
+static bool gCurvePaneResizing;
+static float gCurveTimelinePaneWidth;
 static Vector2 gCurvePanMouse;
 static float gCurvePanStartX, gCurvePanStartY;
 static char gCurveBoundClipId[64];
@@ -657,6 +660,8 @@ static char gCurveGraphRangeClipId[64];
 static int gCurveGraphRangeChannel = -1;
 static float gCurveGraphRangeMin, gCurveGraphRangeMax;
 static bool gKeyframeTogglePressArmed;
+static float gKeyframeDragPointerOffsetX;
+static float gTimelineRulerOriginX = -1.f;
 static void TimelineCurveGraphRangeInvalidate(void);
 
 static TimelineClipUi gTimelineClips[MAX_TIMELINE_CLIPS];
