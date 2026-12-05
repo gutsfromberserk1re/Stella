@@ -1878,8 +1878,18 @@ static void DrawTimelineKeyframeDiamond(Vector2 center, float radius) {
             };
         }
     }
-    DrawTriangleFan(center, outer, 32, outline);
-    DrawTriangleFan(center, inner, 32, fill);
+    /* raylib's fan API takes one vertex array; the first point is the center.
+       Repeat the first perimeter point at the end to close both fans cleanly. */
+    Vector2 outerFan[34], innerFan[34];
+    outerFan[0] = innerFan[0] = center;
+    for (int i = 0; i < 32; i++) {
+        outerFan[i + 1] = outer[i];
+        innerFan[i + 1] = inner[i];
+    }
+    outerFan[33] = outer[0];
+    innerFan[33] = inner[0];
+    DrawTriangleFan(outerFan, 34, outline);
+    DrawTriangleFan(innerFan, 34, fill);
 }
 
 static void RenderUI(Clay_RenderCommandArray cmds) {
