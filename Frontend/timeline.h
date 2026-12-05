@@ -801,7 +801,11 @@ static bool TimelineKeyframeToolbarButton(Clay_ElementId id, int icon, float siz
         bool over = CheckCollisionPointRec(mouse, bounds);
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
             gKeyframeTogglePressArmed = over && !gCurveTimelineScrubbing && !gCurveGraphScrubbing;
-        bool clicked = IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && gKeyframeTogglePressArmed && over;
+        /* Keep the normal Clay button release path as well as the explicit
+           press/release hitbox. This prevents the keyframe toggle from losing
+           clicks when the timeline layout or pointer state updates mid-press. */
+        bool clicked = b.clicked ||
+            (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && gKeyframeTogglePressArmed && over);
         if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) || !IsMouseButtonDown(MOUSE_BUTTON_LEFT))
             gKeyframeTogglePressArmed = false;
         return clicked;
