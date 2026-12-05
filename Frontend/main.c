@@ -40,6 +40,10 @@
 #undef RGB
 #endif
 
+/* The graph editor is retained for later repair; its graph/keyframe editing
+   has been unreliable, so the UI entry points are currently disabled. */
+#define STELLA_GRAPH_EDITOR_ENABLED 0
+
 #define CLAY_IMPLEMENTATION
 #include "clay.h"
 #include "raylib.h"
@@ -52,15 +56,23 @@ static bool gMouseBlocked;
 static bool gKeyboardBlocked;
 static bool gCurveEditorOpen;
 static Rectangle gCurvePopupRect;
+static bool gKeyframeInterpolationMenuOpen;
+static bool gKeyframeInterpolationMenuConsumedClick;
+static char gKeyframeInterpolationClipId[64];
+static float gKeyframeInterpolationTime = -1.f;
+static Vector2 gKeyframeInterpolationMenuPos;
+static Rectangle gKeyframeInterpolationMenuRect;
 static Vector2 StellaInputMousePosition(void) {
     Vector2 position = (GetMousePosition)();
-    if (gMouseBlocked || (gCurveEditorOpen && CheckCollisionPointRec(position,gCurvePopupRect)))
+    if (gMouseBlocked || gKeyframeInterpolationMenuConsumedClick ||
+        (STELLA_GRAPH_EDITOR_ENABLED && gCurveEditorOpen && CheckCollisionPointRec(position,gCurvePopupRect)) ||
+        (gKeyframeInterpolationMenuOpen && CheckCollisionPointRec(position,gKeyframeInterpolationMenuRect)))
         return (Vector2){-10000.f,-10000.f};
     return position;
 }
-#define IsMouseButtonPressed(button)  (gMouseBlocked ? false : (IsMouseButtonPressed)(button))
-#define IsMouseButtonDown(button)     (gMouseBlocked ? false : (IsMouseButtonDown)(button))
-#define IsMouseButtonReleased(button) (gMouseBlocked ? false : (IsMouseButtonReleased)(button))
+#define IsMouseButtonPressed(button)  ((gMouseBlocked || gKeyframeInterpolationMenuConsumedClick) ? false : (IsMouseButtonPressed)(button))
+#define IsMouseButtonDown(button)     ((gMouseBlocked || gKeyframeInterpolationMenuConsumedClick) ? false : (IsMouseButtonDown)(button))
+#define IsMouseButtonReleased(button) ((gMouseBlocked || gKeyframeInterpolationMenuConsumedClick) ? false : (IsMouseButtonReleased)(button))
 #define GetMousePosition()            StellaInputMousePosition()
 #define IsKeyPressed(key)             (gKeyboardBlocked ? false : (IsKeyPressed)(key))
 #define IsKeyDown(key)                (gKeyboardBlocked ? false : (IsKeyDown)(key))
@@ -133,7 +145,7 @@ static void ClampPanels(void) {
     /* Reserve room for the docked graph editor while keeping the preview row
        and timeline usable. The bottom splitter still controls timeline height. */
     float graphHeight = 0.f;
-    if (gCurveEditorOpen) {
+    if (STELLA_GRAPH_EDITOR_ENABLED && gCurveEditorOpen) {
         float maxGraphHeight = fmaxf(160.f, H - 82.f - MAIN_MIN - TL_MIN - 10.25f);
         gCurveDockHeight = Clampf(gCurveDockHeight, 160.f, fminf(420.f, maxGraphHeight));
         graphHeight = gCurveDockHeight + 10.25f;
@@ -147,7 +159,7 @@ static void UpdateSplits(void) {
     Vector2 m = GetMousePosition();
     if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) gSplit = 0;
     else if (gSplit == 0 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        if (gCurveEditorOpen && Clay_PointerOver(CLAY_ID("CurveDockResize"))) {
+        if (STELLA_GRAPH_EDITOR_ENABLED && gCurveEditorOpen && Clay_PointerOver(CLAY_ID("CurveDockResize"))) {
             gSplit = 4;
             gSplitM = m.y;
             gSplitV = gCurveDockHeight;
@@ -166,7 +178,8 @@ static void UpdateSplits(void) {
     if (gSplit == 2) gRightW = gSplitV - (m.x - gSplitM);
     if (gSplit == 3) gTimeH  = gSplitV - (m.y - gSplitM);
     if (gSplit == 4) gCurveDockHeight = gSplitV + (gSplitM - m.y);
-    if ((gSplit == 4) || (gCurveEditorOpen && Clay_PointerOver(CLAY_ID("CurveDockResize")))) gResize = 2;
+    if ((STELLA_GRAPH_EDITOR_ENABLED && gSplit == 4) ||
+        (STELLA_GRAPH_EDITOR_ENABLED && gCurveEditorOpen && Clay_PointerOver(CLAY_ID("CurveDockResize")))) gResize = 2;
     ClampPanels();
 }
 
@@ -1136,7 +1149,7 @@ static Clay_RenderCommandArray BuildUI(void) {
             }
             Splitter(2);
             Timeline();
-            if (gCurveEditorOpen && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
+            if (STELLA_GRAPH_EDITOR_ENABLED && gCurveEditorOpen && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
                 Clay_ElementId curveSplitId = CLAY_ID("CurveDockResize");
                 Bs curveSplitState = Interact(curveSplitId);
                 float curveSplitHover = Anim(curveSplitId.id,
@@ -1702,8 +1715,9 @@ int main(void) {
         DrawPreviewQualityDropdown();
         DrawPreviewFpsDropdown();
         DrawTimelineContextMenu();
+        DrawTimelineKeyframeInterpolationMenu();
         DrawTimelineBlendModeMenu();
-        DrawTimelineCurvePopup();
+        if (STELLA_GRAPH_EDITOR_ENABLED) DrawTimelineCurvePopup();
         DrawMediaContextMenu();
         DrawMediaDragCard();
         DrawSubtitleTranscribePopup();

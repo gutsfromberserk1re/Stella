@@ -740,6 +740,8 @@ static int TimelineKeyframeHit(int clipIndex, Clay_BoundingBox bounds, Vector2 m
     TimelineClipUi *clip = &gTimelineClips[clipIndex];
     Clay_BoundingBox ruler = Clay_GetElementData(CLAY_ID("Ruler")).boundingBox;
     Clay_BoundingBox lane = Clay_GetElementData(CLAY_IDI("TrackLane", clip->track)).boundingBox;
+    int bestKey = -1;
+    float bestDistance = FLT_MAX;
     for (int k = 0; k < clip->keyframeCount; k++) {
         float time = clip->keyframes[k].time;
         if (time < clip->start - .001f || time > clip->start + clip->duration + .001f) continue;
@@ -751,9 +753,13 @@ static int TimelineKeyframeHit(int clipIndex, Clay_BoundingBox bounds, Vector2 m
         float x = (ruler.width > 0.f || lane.width > 0.f) ? originX + gTimelinePan + time * TimelinePps()
                                    : bounds.x + (time - clip->start) * TimelinePps();
         float y = bounds.y + bounds.height * .5f;
-        if (fabsf(mouse.x - x) <= 13.f && fabsf(mouse.y - y) <= 15.f) return k;
+        float distance = fabsf(mouse.x - x);
+        if (distance <= 13.f && fabsf(mouse.y - y) <= 15.f && distance < bestDistance) {
+            bestKey = k;
+            bestDistance = distance;
+        }
     }
-    return -1;
+    return bestKey;
 }
 
 static int TimelineKeyframeAtTime(int clipIndex, float time, float tolerance) {
@@ -767,6 +773,8 @@ static int TimelineKeyframeAtTime(int clipIndex, float time, float tolerance) {
     }
     return best;
 }
+
+static Rectangle TimelineInterpolationMenuBounds(void);
 
 static int TimelineKeyframeAtPlayhead(int clipIndex) {
     float tolerance = .5f / (float)fmaxf(1, gPreviewFps) + .001f;
@@ -1515,6 +1523,21 @@ static bool TimelineCurveGraphSetValue(float at, int field, float value) {
 }
 
 static void TimelineCurveLogic(void) {
+    if (!STELLA_GRAPH_EDITOR_ENABLED) {
+        /* Retain the editor code, but prevent stale state from reserving space,
+           intercepting input, or showing the panel while it is disabled. */
+        gCurveEditorOpen = false;
+        gCurvePopupRect = (Rectangle){0, 0, 0, 0};
+        gCurveButtonBounds = (Rectangle){0, 0, 0, 0};
+        gCurvePresetContextIndex = -1;
+        gCurveDragValueField = -1;
+        gCurveHandPanning = false;
+        gCurveTimelineScrubbing = false;
+        gCurveGraphScrubbing = false;
+        gCurvePaneResizing = false;
+        gCurveDragPointerReady = false;
+        return;
+    }
     if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) {
         gCurveEditorOpen = false;
         gCurveDragValueField = -1;
@@ -1930,20 +1953,6 @@ static void DrawTimelineCurvePopup(void) {
             DrawCircleV(point, selected ? 12.f : 10.f, (Color){91, 94, 103, 255});
             DrawCircleV(point, selected ? 7.f : 5.7f,
                         selected ? (Color){248, 249, 251, 255} : (Color){196, 199, 206, 255});
-        }
-        int first = -1, last = -1;
-        for (int i = 0; i < clip->keyframeCount; i++) {
-            float ignored = 0.f;
-            if (TimelineCurveChannelValue(&clip->keyframes[i], field, &ignored)) { if (first < 0) first = i; last = i; }
-        }
-        if (first >= 0) {
-            float value0 = 0.f, value1 = 0.f;
-            (void)TimelineCurveChannelValue(&clip->keyframes[first], field, &value0);
-            (void)TimelineCurveChannelValue(&clip->keyframes[last], field, &value1);
-            float y0 = (value0 - minimum) / (maximum - minimum);
-            float y1 = (value1 - minimum) / (maximum - minimum);
-            DrawCircleV(TimelineCurveGraphPoint(graph, 0.f, y0), 7.f, (Color){196, 199, 206, 255});
-            DrawCircleV(TimelineCurveGraphPoint(graph, 1.f, y1), 7.f, (Color){196, 199, 206, 255});
         }
     } else {
         const char *hint = "Add a keyframe to show animated properties";
@@ -2386,16 +2395,40 @@ static void TimelineClipLane(int track, float height) {
                 }
             }
             if (gKeyframeDragClip < 0 && Clay_PointerOver(clipId) && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
-                gSelectedKeyframeClip = -1;
-                gSelectedKeyframeTime = -1.f;
+                int hitKeyframe = TimelineKeyframeHit(i, bb, pointer);
+                char clipIdCopy[64];
+                snprintf(clipIdCopy, sizeof(clipIdCopy), "%s", gTimelineClips[i].id);
+                float keyTime = hitKeyframe >= 0 ? gTimelineClips[i].keyframes[hitKeyframe].time : -1.f;
                 if (!gTimelineMultiSelect[i]) {
                     memset(gTimelineMultiSelect, 0, sizeof(gTimelineMultiSelect));
                     gTimelineMultiSelect[i] = true;
                 }
                 PlutoTimelineSelect(i);
-                gTimelineContextClip = i;
-                gTimelineContextPos = GetMousePosition();
-                gTimelineContextOpen = true;
+                if (hitKeyframe >= 0) {
+                    int selectedClip = gTimelineSelected;
+                    if (selectedClip < 0 || selectedClip >= gTimelineClipCount ||
+                        strcmp(gTimelineClips[selectedClip].id, clipIdCopy) != 0) {
+                        selectedClip = -1;
+                        for (int j = 0; j < gTimelineClipCount; j++)
+                            if (strcmp(gTimelineClips[j].id, clipIdCopy) == 0) { selectedClip = j; break; }
+                    }
+                    if (selectedClip >= 0) {
+                        gSelectedKeyframeClip = selectedClip;
+                        gSelectedKeyframeTime = keyTime;
+                        snprintf(gKeyframeInterpolationClipId, sizeof(gKeyframeInterpolationClipId), "%s", clipIdCopy);
+                        gKeyframeInterpolationTime = keyTime;
+                        gKeyframeInterpolationMenuPos = (GetMousePosition)();
+                        gKeyframeInterpolationMenuOpen = true;
+                        gKeyframeInterpolationMenuRect = TimelineInterpolationMenuBounds();
+                        gTimelineContextOpen = false;
+                    }
+                } else {
+                    gSelectedKeyframeClip = -1;
+                    gSelectedKeyframeTime = -1.f;
+                    gTimelineContextClip = i;
+                    gTimelineContextPos = (GetMousePosition)();
+                    gTimelineContextOpen = true;
+                }
             }
             if (gClipTrimIndex < 0 && gKeyframeDragClip < 0 && gClipDragIndex == i && (gTimelineTool == 0 || gTimelineTool == 1)) {
                 Vector2 dragPointer = GetMousePosition();
@@ -2692,6 +2725,102 @@ static Rectangle TimelineContextBounds(void) {
     return (Rectangle){x, y, width, height};
 }
 
+static const char *TimelineInterpolationLabel(int option) {
+    static const char *labels[] = {"Linear", "Ease In", "Ease Out", "Ease In / Out", "Bezier"};
+    return option >= 0 && option < (int)(sizeof(labels) / sizeof(labels[0])) ? labels[option] : "";
+}
+
+static const float *TimelineInterpolationCurve(int option) {
+    static const float curves[][4] = {
+        {.3333f, .3333f, .6667f, .6667f}, /* Linear */
+        {.42f, 0.f, 1.f, 1.f},            /* Ease In */
+        {0.f, 0.f, .58f, 1.f},            /* Ease Out */
+        {.42f, 0.f, .58f, 1.f},           /* Ease In / Out */
+        {.25f, .1f, .25f, 1.f}             /* Bezier */
+    };
+    return option >= 0 && option < (int)(sizeof(curves) / sizeof(curves[0])) ? curves[option] : NULL;
+}
+
+static Rectangle TimelineInterpolationMenuBounds(void) {
+    const float width = 190.f, height = 28.f + 5.f * 29.f + 6.f;
+    float x = gKeyframeInterpolationMenuPos.x, y = gKeyframeInterpolationMenuPos.y;
+    if (x + width > GetScreenWidth() - 8.f) x = GetScreenWidth() - width - 8.f;
+    if (y + height > GetScreenHeight() - 8.f) y = GetScreenHeight() - height - 8.f;
+    if (x < 8.f) x = 8.f;
+    if (y < 8.f) y = 8.f;
+    return (Rectangle){x, y, width, height};
+}
+
+static void TimelineInterpolationApply(int option) {
+    const float *curve = TimelineInterpolationCurve(option);
+    if (!curve || !gKeyframeInterpolationClipId[0]) return;
+    int clipIndex = -1;
+    for (int i = 0; i < gTimelineClipCount; i++)
+        if (strcmp(gTimelineClips[i].id, gKeyframeInterpolationClipId) == 0) { clipIndex = i; break; }
+    if (clipIndex < 0) return;
+    PlutoTimelineSelect(clipIndex);
+    clipIndex = gTimelineSelected;
+    if (clipIndex < 0 || clipIndex >= gTimelineClipCount) return;
+    TimelineClipUi *clip = &gTimelineClips[clipIndex];
+    int selectedKey = TimelineKeyframeAtTime(clipIndex, gKeyframeInterpolationTime, .0005f);
+    if (selectedKey < 0) return;
+    /* Curve data is stored on the start of each segment. Match the graph
+       editor's existing behavior: the last key controls the segment before it. */
+    int curveKey = selectedKey == clip->keyframeCount - 1 && selectedKey > 0 ? selectedKey - 1 : selectedKey;
+    float curveTime = clip->keyframes[curveKey].time;
+    memcpy(clip->keyframes[curveKey].curve, curve, sizeof(float) * 4);
+    gSelectedKeyframeClip = clipIndex;
+    gSelectedKeyframeTime = clip->keyframes[selectedKey].time;
+    (void)PlutoTimelineSetKeyframeCurve(curveTime, curve, false);
+    gPreviewDirty = true;
+    gPreviewDebounce = 0.f;
+}
+
+static void TimelineKeyframeInterpolationMenuLogic(void) {
+    if (!gKeyframeInterpolationMenuOpen) return;
+    bool clipExists = false;
+    for (int i = 0; i < gTimelineClipCount; i++)
+        if (strcmp(gTimelineClips[i].id, gKeyframeInterpolationClipId) == 0 &&
+            TimelineKeyframeAtTime(i, gKeyframeInterpolationTime, .0005f) >= 0) { clipExists = true; break; }
+    if (!clipExists || IsKeyPressed(KEY_ESCAPE)) {
+        gKeyframeInterpolationMenuOpen = false;
+        gKeyframeInterpolationMenuRect = (Rectangle){0, 0, 0, 0};
+        return;
+    }
+    Rectangle menu = TimelineInterpolationMenuBounds();
+    gKeyframeInterpolationMenuRect = menu;
+    Vector2 mouse = (GetMousePosition)();
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (CheckCollisionPointRec(mouse, menu)) {
+            int row = mouse.y >= menu.y + 28.f ? (int)((mouse.y - menu.y - 28.f) / 29.f) : -1;
+            if (row >= 0 && row < 5) TimelineInterpolationApply(row);
+            gKeyframeInterpolationMenuConsumedClick = true;
+            gKeyframeInterpolationMenuOpen = false;
+        } else {
+            gKeyframeInterpolationMenuOpen = false;
+        }
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && !CheckCollisionPointRec(mouse, menu)) {
+        gKeyframeInterpolationMenuOpen = false;
+    }
+    if (!gKeyframeInterpolationMenuOpen) gKeyframeInterpolationMenuRect = (Rectangle){0, 0, 0, 0};
+}
+
+static void DrawTimelineKeyframeInterpolationMenu(void) {
+    if (!gKeyframeInterpolationMenuOpen) return;
+    Rectangle menu = TimelineInterpolationMenuBounds();
+    Vector2 mouse = (GetMousePosition)();
+    gKeyframeInterpolationMenuRect = menu;
+    if (CheckCollisionPointRec(mouse, menu)) gHand = true;
+    FillRR(menu, 9.f, (Color){25, 26, 30, 252});
+    StrokeRR(menu, 9.f, 1.f, (Color){65, 68, 77, 255});
+    TxtAt(0, "Keyframe interpolation", menu.x + 10.f, menu.y + 7.f, 12.f, (Color){159, 163, 173, 255});
+    for (int row = 0; row < 5; row++) {
+        Rectangle item = {menu.x + 4.f, menu.y + 28.f + row * 29.f, menu.width - 8.f, 29.f};
+        if (CheckCollisionPointRec(mouse, item)) FillRR(item, 6.f, (Color){43, 45, 52, 255});
+        TxtAt(0, TimelineInterpolationLabel(row), item.x + 10.f, item.y + 7.f, 13.f, (Color){226, 228, 233, 255});
+    }
+}
+
 static void TimelineContextLogic(void) {
     gTimelineContextConsumedClick = false;
     if (!gTimelineContextOpen) return;
@@ -2759,10 +2888,12 @@ static void DrawTimelineContextMenu(void) {
 }
 
 static void Timeline(void) {
+    gKeyframeInterpolationMenuConsumedClick = false;
     memset(gTimelineClipDeclared, 0, sizeof(gTimelineClipDeclared));
     TimelineTickClipMotion();
     gTransitionButtonCount = 0;
     TimelinePrepareSnapCache();
+    TimelineKeyframeInterpolationMenuLogic();
     TimelineContextLogic();
     TimelineBlendModeLogic();
     TimelineCurveLogic();
@@ -2999,8 +3130,8 @@ static void Timeline(void) {
                     gPreviewDirty = true; gPreviewDebounce = 0.f;
                 }
             }
-            GAPX(14)
-            if (gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
+            if (STELLA_GRAPH_EDITOR_ENABLED) GAPX(14)
+            if (STELLA_GRAPH_EDITOR_ENABLED && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
                 (void)TimelineToolIconButton(CLAY_ID("CurveEditorToggle"), I_CURVE, 36, 17.f,
                     C_DIM, gCurveEditorOpen, 9, 0);
                 Clay_BoundingBox curveButton = Clay_GetElementData(CLAY_ID("CurveEditorToggle")).boundingBox;
@@ -3008,7 +3139,7 @@ static void Timeline(void) {
             } else {
                 gCurveButtonBounds = (Rectangle){0, 0, 0, 0};
             }
-            GAPX(6)
+            if (STELLA_GRAPH_EDITOR_ENABLED) GAPX(6)
             if (IconBtn(CLAY_ID("ZoomOut"), I_ZOOM_OUT, 28, 16, C_DIM, false, 8))
                 TimelineZoomAroundPlayhead(gTimelineZoom / 1.15f);
             Clay_ElementId zid = CLAY_ID("ZoomSlider");

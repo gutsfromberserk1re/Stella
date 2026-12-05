@@ -1820,17 +1820,66 @@ static void DrawTimelinePlayhead(float x, float top, float height) {
 static void DrawTimelineKeyframeDiamond(Vector2 center, float radius) {
     const Color fill = {190, 192, 196, 255};
     const Color outline = {13, 14, 17, 255};
-    const float thickness = 2.8f;
-    DrawPoly(center, 4, radius - thickness * .72f, 45.f, fill);
-    Vector2 points[4];
-    for (int i = 0; i < 4; i++) {
-        float angle = (45.f + 90.f * (float)i) * (PI / 180.f);
-        points[i] = (Vector2){center.x + cosf(angle) * radius, center.y + sinf(angle) * radius};
+    const float border = 3.2f;
+    const int stepsPerCorner = 8;
+    Vector2 corners[4] = {
+        {center.x, center.y - radius}, {center.x + radius, center.y},
+        {center.x, center.y + radius}, {center.x - radius, center.y}
+    };
+    Vector2 outer[32], inner[32];
+    for (int corner = 0; corner < 4; corner++) {
+        Vector2 vertex = corners[corner];
+        Vector2 previous = corners[(corner + 3) & 3];
+        Vector2 next = corners[(corner + 1) & 3];
+        float previousLength = hypotf(previous.x - vertex.x, previous.y - vertex.y);
+        float nextLength = hypotf(next.x - vertex.x, next.y - vertex.y);
+        float outerRound = fminf(3.4f, radius * .28f);
+        float innerRadius = radius - border;
+        float innerRound = fminf(2.5f, innerRadius * .28f);
+        Vector2 outerStart = {
+            vertex.x + (previous.x - vertex.x) * outerRound / previousLength,
+            vertex.y + (previous.y - vertex.y) * outerRound / previousLength
+        };
+        Vector2 outerEnd = {
+            vertex.x + (next.x - vertex.x) * outerRound / nextLength,
+            vertex.y + (next.y - vertex.y) * outerRound / nextLength
+        };
+        Vector2 innerVertex = {
+            center.x + (vertex.x - center.x) * innerRadius / radius,
+            center.y + (vertex.y - center.y) * innerRadius / radius
+        };
+        Vector2 innerPrevious = {
+            center.x + (previous.x - center.x) * innerRadius / radius,
+            center.y + (previous.y - center.y) * innerRadius / radius
+        };
+        Vector2 innerNext = {
+            center.x + (next.x - center.x) * innerRadius / radius,
+            center.y + (next.y - center.y) * innerRadius / radius
+        };
+        Vector2 innerStart = {
+            innerVertex.x + (innerPrevious.x - innerVertex.x) * innerRound / (previousLength * innerRadius / radius),
+            innerVertex.y + (innerPrevious.y - innerVertex.y) * innerRound / (previousLength * innerRadius / radius)
+        };
+        Vector2 innerEnd = {
+            innerVertex.x + (innerNext.x - innerVertex.x) * innerRound / (nextLength * innerRadius / radius),
+            innerVertex.y + (innerNext.y - innerVertex.y) * innerRound / (nextLength * innerRadius / radius)
+        };
+        for (int step = 0; step < stepsPerCorner; step++) {
+            float t = (float)step / (float)stepsPerCorner;
+            float oneMinusT = 1.f - t;
+            int point = corner * stepsPerCorner + step;
+            outer[point] = (Vector2){
+                oneMinusT * oneMinusT * outerStart.x + 2.f * oneMinusT * t * vertex.x + t * t * outerEnd.x,
+                oneMinusT * oneMinusT * outerStart.y + 2.f * oneMinusT * t * vertex.y + t * t * outerEnd.y
+            };
+            inner[point] = (Vector2){
+                oneMinusT * oneMinusT * innerStart.x + 2.f * oneMinusT * t * innerVertex.x + t * t * innerEnd.x,
+                oneMinusT * oneMinusT * innerStart.y + 2.f * oneMinusT * t * innerVertex.y + t * t * innerEnd.y
+            };
+        }
     }
-    for (int i = 0; i < 4; i++) {
-        DrawLineEx(points[i], points[(i + 1) & 3], thickness, outline);
-        DrawCircleV(points[i], thickness * .5f, outline);
-    }
+    DrawTriangleFan(center, outer, 32, outline);
+    DrawTriangleFan(center, inner, 32, fill);
 }
 
 static void RenderUI(Clay_RenderCommandArray cmds) {
@@ -1938,7 +1987,7 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
                 float x = (ruler.width > 0.f || lane.width > 0.f) ? originX + gTimelinePan + time * TimelinePps()
                                            : r.x + (time - clip->start) * TimelinePps();
                 float y = r.y + r.height * .5f;
-                DrawTimelineKeyframeDiamond((Vector2){x, y}, 11.5f);
+                DrawTimelineKeyframeDiamond((Vector2){x, y}, 13.f);
             }
         }
         if (viewportBox.width > 0.f && viewportBox.height > 0.f) EndScissorMode();
