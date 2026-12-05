@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -883,7 +884,9 @@ static bool PlutoSyncTimeline(const char *json) {
         }
         if (!end) break;
         TimelineClipUi *clip = &gTimelineClips[count];
+        TimelineKeyframeUi *keptKeyframes = clip->keyframes; int keptKeyframeCap = clip->keyframeCap;
         memset(clip, 0, sizeof(*clip));
+        clip->keyframes = keptKeyframes; clip->keyframeCap = keptKeyframeCap;
         clip->mediaIndex = -1;
         double start = 0.0, duration = 0.0;
         char track[16] = {0};
@@ -941,7 +944,7 @@ static bool PlutoSyncTimeline(const char *json) {
             const char *ka = strstr(begin, "\"keyframes\":[");
             if (ka && ka < end) {
                 const char *kp = ka + strlen("\"keyframes\":[");
-                while (kp < end && *kp != ']' && clip->keyframeCount < 32) {
+                while (kp < end && *kp != ']') {
                     if (*kp == ',' || *kp == ' ' || *kp == '\r' || *kp == '\n' || *kp == '\t') { kp++; continue; }
                     if (*kp != '{') break;
                     const char *kb = kp, *ke = NULL;
@@ -956,6 +959,16 @@ static bool PlutoSyncTimeline(const char *json) {
                     if (!ke) break;
                     double kt = 0.0;
                     if (PlutoJsonNumberRange(kb, ke, "time", &kt)) {
+                        if (clip->keyframeCount >= clip->keyframeCap) {
+                            if (clip->keyframeCap > INT_MAX / 2) break;
+                            int newCap = clip->keyframeCap ? clip->keyframeCap * 2 : 16;
+                            if ((size_t)newCap > SIZE_MAX / sizeof(TimelineKeyframeUi)) break;
+                            TimelineKeyframeUi *grown = (TimelineKeyframeUi *)realloc(
+                                clip->keyframes, sizeof(TimelineKeyframeUi) * (size_t)newCap);
+                            if (!grown) break;
+                            clip->keyframes = grown;
+                            clip->keyframeCap = newCap;
+                        }
                         TimelineKeyframeUi *keyframe = &clip->keyframes[clip->keyframeCount++];
                         memset(keyframe, 0, sizeof(*keyframe));
                         keyframe->time = (float)kt;

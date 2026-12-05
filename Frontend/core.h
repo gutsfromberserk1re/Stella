@@ -627,8 +627,8 @@ typedef struct {
     float audioVolume, audioPan, audioFadeInDuration, audioFadeOutDuration;
     float baseTransform[6]; /* position X/Y, scale W/H, rotation, opacity */
     bool hasAudio, audioFadeIn, audioFadeOut, isSubtitle, isTitle, isAdjustment, hasMask;
-    TimelineKeyframeUi keyframes[32];
-    int keyframeCount;
+    TimelineKeyframeUi *keyframes; /* heap array, grown on demand: no keyframe limit */
+    int keyframeCount, keyframeCap;
 } TimelineClipUi;
 static bool gTimelineClipDeclared[MAX_TIMELINE_CLIPS];
 static int gKeyframeDragClip = -1, gKeyframeDragIndex = -1;
