@@ -1883,11 +1883,11 @@ static void DrawTimelineKeyframeDiamond(Vector2 center, float radius) {
        rounded outline and inset fill. */
     for (int i = 0; i < 32; i++) {
         int next = (i + 1) & 31;
-        DrawTriangle(center, outer[i], outer[next], outline);
+        Tri(center, outer[i], outer[next], outline);
     }
     for (int i = 0; i < 32; i++) {
         int next = (i + 1) & 31;
-        DrawTriangle(center, inner[i], inner[next], fill);
+        Tri(center, inner[i], inner[next], fill);
     }
 }
 
