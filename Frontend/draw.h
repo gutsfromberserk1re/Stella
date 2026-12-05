@@ -1817,10 +1817,9 @@ static void DrawTimelinePlayhead(float x, float top, float height) {
         (Vector2){x, top + 14.f}, red);
 }
 
-static void DrawTimelineKeyframeDiamond(Vector2 center, float radius) {
-    const Color fill = {190, 192, 196, 255};
+static void DrawTimelineKeyframeDiamond(Vector2 center, float radius, Color fill) {
     const Color outline = {13, 14, 17, 255};
-    const float border = 3.2f;
+    const float border = fminf(2.4f, radius * .3f);
     const int stepsPerCorner = 8;
     Vector2 corners[4] = {
         {center.x, center.y - radius}, {center.x + radius, center.y},
@@ -1881,13 +1880,16 @@ static void DrawTimelineKeyframeDiamond(Vector2 center, float radius) {
     /* Fill each perimeter wedge directly. This keeps the diamond visible on
        raylib versions whose triangle-fan API differs, while preserving the
        rounded outline and inset fill. */
+    /* Outline-only diamond: a thin dark rim keeps it readable over any
+       thumbnail, then the coloured ring sits on top and the middle stays open. */
     for (int i = 0; i < 32; i++) {
         int next = (i + 1) & 31;
-        Tri(center, outer[i], outer[next], outline);
+        DrawLineEx(outer[i], outer[next], 1.6f, outline);
     }
     for (int i = 0; i < 32; i++) {
         int next = (i + 1) & 31;
-        Tri(center, inner[i], inner[next], fill);
+        Tri(outer[i], outer[next], inner[i], fill);
+        Tri(outer[next], inner[next], inner[i], fill);
     }
 }
 
@@ -1988,7 +1990,7 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
             Clay_BoundingBox lane = Clay_GetElementData(CLAY_IDI("TrackLane", clip->track)).boundingBox;
             for (int k = 0; k < clip->keyframeCount; k++) {
                 float time = clip->keyframes[k].time;
-                if (time < clip->start || time > clip->start + clip->duration) continue;
+                if (time < clip->start - .001f || time > clip->start + clip->duration + .001f) continue;
                 /* Keep diamonds on the same pixel-per-second axis as the
                    playhead, even when a short clip is drawn wider than its
                    actual duration at low timeline zoom. */
@@ -1996,7 +1998,16 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
                 float x = (ruler.width > 0.f || lane.width > 0.f) ? originX + gTimelinePan + time * TimelinePps()
                                            : r.x + (time - clip->start) * TimelinePps();
                 float y = r.y + r.height * .5f;
-                DrawTimelineKeyframeDiamond((Vector2){x, y}, 13.f);
+                static const Color tabColors[KF_TAB_COUNT] = {
+                    {42, 77, 136, 255},    /* Transform: Deep Blue    #2A4D88 */
+                    {177, 187, 200, 255},  /* Colors:    Glacial Salt #B1BBC8 */
+                    {124, 148, 184, 255},  /* Effects:   Ocean City   #7C94B8 */
+                    {217, 217, 216, 255}   /* Text:      Concerto     #D9D9D8 */
+                };
+                unsigned tabMask = TimelineKeyframeTabMask(&clip->keyframes[k]);
+                for (int tab = 0; tab < KF_TAB_COUNT; tab++)
+                    if (tabMask & (1u << tab))
+                        DrawTimelineKeyframeDiamond((Vector2){x, y + TimelineKeyframeTabOffsetY(tab)}, 8.f, tabColors[tab]);
             }
         }
         if (viewportBox.width > 0.f && viewportBox.height > 0.f) EndScissorMode();

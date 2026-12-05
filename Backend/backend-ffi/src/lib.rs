@@ -3074,14 +3074,27 @@ fn dispatch(request: Value) -> Result<Value, String> {
             /* Seed each key with the clip's already-edited inspector values.
                Existing animated properties are sampled at this time so adding
                a key does not pull their curves back to the static clip value. */
-            let properties = keyframeable_properties_at(&current_props, &current_keyframes, at, &touched_paths);
+            let mut properties = keyframeable_properties_at(&current_props, &current_keyframes, at, &touched_paths);
+            /* Keyframes are per inspector tab: only that tab's properties are keyed. */
+            let tab = request["tab"].as_str().filter(|t| matches!(*t, "transform" | "colors" | "effects" | "text"));
+            let keyed_values = match tab {
+                Some("transform") | None => request["values"].clone(),
+                Some(_) => json!({}),
+            };
+            if let Some(tab) = tab {
+                let prefix = format!("{tab}.");
+                properties.retain(|(path, _)| path.strip_prefix("props.").unwrap_or(path).starts_with(&prefix));
+                if tab != "transform" && properties.is_empty() {
+                    return Err("Change a value in this tab first, then add its keyframe".into());
+                }
+            }
             let before = begin_history_change(backend, &timeline, false)?;
             let clip = timeline.clips.iter_mut().find(|clip| clip.id == id)
                 .ok_or_else(|| format!("Clip {id} was not found"))?;
             let keyframes = clip.extra.entry("keyframes".into()).or_insert_with(|| json!([]));
             let list = keyframes.as_array_mut().ok_or("Clip keyframes are invalid")?;
             if let Some(existing) = list.iter_mut().find(|keyframe| (keyframe["time"].as_f64().unwrap_or(-1.0) - at).abs() < 0.0001) {
-                existing["values"] = request["values"].clone();
+                if matches!(tab, Some("transform") | None) { existing["values"] = keyed_values.clone(); }
                 for (path, value) in properties {
                     set_keyframe_property_value(existing, &path, value);
                 }
@@ -3090,7 +3103,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
                     .take(MAX_KEYFRAME_PROPERTIES)
                     .map(|(path, value)| json!({"path": path, "value": value}))
                     .collect();
-                list.push(json!({"time": at, "values": request["values"].clone(),
+                list.push(json!({"time": at, "values": keyed_values.clone(),
                     "properties": properties, "curve": [0.3333, 0.3333, 0.6667, 0.6667]}));
             }
             list.sort_by(|a, b| a["time"].as_f64().unwrap_or(0.0).total_cmp(&b["time"].as_f64().unwrap_or(0.0)));
@@ -3121,7 +3134,21 @@ fn dispatch(request: Value) -> Result<Value, String> {
             let index = list.iter().position(|keyframe|
                 (keyframe["time"].as_f64().unwrap_or(f64::NAN) - at).abs() < 0.00005)
                 .ok_or("Keyframe could not be found")?;
-            list.remove(index);
+            match request["tab"].as_str().filter(|t| matches!(*t, "transform" | "colors" | "effects" | "text")) {
+                Some(tab) => {
+                    /* Remove only this tab's data; drop the keyframe once nothing is left. */
+                    let prefix = format!("{tab}.");
+                    let keyframe = &mut list[index];
+                    if tab == "transform" { keyframe["values"] = json!({}); }
+                    if let Some(props) = keyframe["properties"].as_array_mut() {
+                        props.retain(|p| !p["path"].as_str().map(|s| s.strip_prefix("props.").unwrap_or(s).starts_with(&prefix)).unwrap_or(false));
+                    }
+                    let no_values = keyframe["values"].as_object().map(|o| o.is_empty()).unwrap_or(true);
+                    let no_props = keyframe["properties"].as_array().map(|a| a.is_empty()).unwrap_or(true);
+                    if no_values && no_props { list.remove(index); }
+                }
+                None => { list.remove(index); }
+            }
             commit_history_change(backend, before)?;
             serde_json::to_value(timeline.clone()).map_err(|e| e.to_string())
         }

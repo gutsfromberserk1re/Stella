@@ -616,6 +616,23 @@ typedef struct {
     TimelineKeyframePropertyUi properties[TIMELINE_MAX_KEYFRAME_PROPERTIES];
 } TimelineKeyframeUi;
 
+/* Keyframes are grouped by inspector tab. Each tab's keyframes get their own
+   colour and their own height on the timeline clip. */
+enum { KF_TAB_TRANSFORM = 0, KF_TAB_COLORS, KF_TAB_EFFECTS, KF_TAB_TEXT, KF_TAB_COUNT };
+static const char *const kKeyframeTabNames[KF_TAB_COUNT] = {"transform", "colors", "effects", "text"};
+static unsigned TimelineKeyframeTabMask(const TimelineKeyframeUi *key) {
+    unsigned mask = key->valueMask ? 1u << KF_TAB_TRANSFORM : 0u;
+    for (int i = 0; i < key->propertyCount; i++) {
+        const char *path = key->properties[i].path;
+        for (int tab = 0; tab < KF_TAB_COUNT; tab++) {
+            size_t n = strlen(kKeyframeTabNames[tab]);
+            if (strncmp(path, kKeyframeTabNames[tab], n) == 0 && path[n] == '.') mask |= 1u << tab;
+        }
+    }
+    return mask ? mask : 1u << KF_TAB_TRANSFORM;
+}
+static float TimelineKeyframeTabOffsetY(int tab) { return ((float)tab - 1.5f) * 10.f; }
+
 enum { KF_X = 1u << 0, KF_Y = 1u << 1, KF_SCALE_W = 1u << 2,
        KF_SCALE_H = 1u << 3, KF_ROTATION = 1u << 4, KF_OPACITY = 1u << 5 };
 

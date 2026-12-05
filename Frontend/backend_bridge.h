@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
-#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -960,14 +959,10 @@ static bool PlutoSyncTimeline(const char *json) {
                     double kt = 0.0;
                     if (PlutoJsonNumberRange(kb, ke, "time", &kt)) {
                         if (clip->keyframeCount >= clip->keyframeCap) {
-                            if (clip->keyframeCap > INT_MAX / 2) break;
                             int newCap = clip->keyframeCap ? clip->keyframeCap * 2 : 16;
-                            if ((size_t)newCap > SIZE_MAX / sizeof(TimelineKeyframeUi)) break;
-                            TimelineKeyframeUi *grown = (TimelineKeyframeUi *)realloc(
-                                clip->keyframes, sizeof(TimelineKeyframeUi) * (size_t)newCap);
+                            TimelineKeyframeUi *grown = (TimelineKeyframeUi *)realloc(clip->keyframes, sizeof(TimelineKeyframeUi) * (size_t)newCap);
                             if (!grown) break;
-                            clip->keyframes = grown;
-                            clip->keyframeCap = newCap;
+                            clip->keyframes = grown; clip->keyframeCap = newCap;
                         }
                         TimelineKeyframeUi *keyframe = &clip->keyframes[clip->keyframeCount++];
                         memset(keyframe, 0, sizeof(*keyframe));
@@ -1379,8 +1374,8 @@ static bool PlutoTimelineSnap(bool enabled) {
 static bool PlutoTimelineAddKeyframe(float at) {
     if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return false;
     char id[128], request[768]; PlutoJsonEscape(gTimelineClips[gTimelineSelected].id, id, sizeof(id));
-    snprintf(request, sizeof(request), "{\"command\":\"timeline_add_keyframe\",\"id\":\"%s\",\"at\":%.4f,\"values\":{\"x\":%.4f,\"y\":%.4f,\"scaleW\":%.4f,\"scaleH\":%.4f,\"rotation\":%.4f,\"opacity\":%.4f}}",
-             id, at, gNum[0], gNum[1], gNum[2], gNum[3], gRotT, gSlT[0] * 100.f);
+    snprintf(request, sizeof(request), "{\"command\":\"timeline_add_keyframe\",\"id\":\"%s\",\"tab\":\"%s\",\"at\":%.4f,\"values\":{\"x\":%.4f,\"y\":%.4f,\"scaleW\":%.4f,\"scaleH\":%.4f,\"rotation\":%.4f,\"opacity\":%.4f}}",
+             id, kKeyframeTabNames[gRightTab >= 0 && gRightTab < KF_TAB_COUNT ? gRightTab : 0], at, gNum[0], gNum[1], gNum[2], gNum[3], gRotT, gSlT[0] * 100.f);
     bool okay = PlutoTimelineCall(request);
     if (okay) {
         gPreviewDirty = true;
@@ -1390,12 +1385,17 @@ static bool PlutoTimelineAddKeyframe(float at) {
     return okay;
 }
 
-static bool PlutoTimelineDeleteKeyframe(int index, float at) {
+/* tab < 0 removes the whole keyframe; otherwise only that inspector tab's values. */
+static bool PlutoTimelineDeleteKeyframeTab(int index, float at, int tab) {
     if (index < 0 || index >= gTimelineClipCount) return false;
     char id[128], request[512];
     PlutoJsonEscape(gTimelineClips[index].id, id, sizeof(id));
-    snprintf(request, sizeof(request),
-        "{\"command\":\"timeline_delete_keyframe\",\"id\":\"%s\",\"at\":%.6f}", id, at);
+    if (tab >= 0 && tab < KF_TAB_COUNT)
+        snprintf(request, sizeof(request),
+            "{\"command\":\"timeline_delete_keyframe\",\"id\":\"%s\",\"tab\":\"%s\",\"at\":%.6f}", id, kKeyframeTabNames[tab], at);
+    else
+        snprintf(request, sizeof(request),
+            "{\"command\":\"timeline_delete_keyframe\",\"id\":\"%s\",\"at\":%.6f}", id, at);
     PlutoTimelineEndPropertyEdit();
     bool okay = PlutoTimelineCall(request);
     if (okay) {
@@ -1408,6 +1408,8 @@ static bool PlutoTimelineDeleteKeyframe(int index, float at) {
     }
     return okay;
 }
+
+static bool PlutoTimelineDeleteKeyframe(int index, float at) { return PlutoTimelineDeleteKeyframeTab(index, at, -1); }
 
 static bool PlutoTimelineHistory(bool redo) {
     bool okay = PlutoTimelineCall(redo ? "{\"command\":\"timeline_redo\"}" : "{\"command\":\"timeline_undo\"}");
@@ -2776,6 +2778,7 @@ static void PlutoTimelineEndPropertyEdit(void) { gTimelinePropertyEditOpen = fal
 static bool PlutoTimelineMoveKeyframe(int index, float from, float to, bool live) { (void)index; (void)from; (void)to; (void)live; return false; }
 static bool PlutoTimelineAddKeyframe(float at) { (void)at; return false; }
 static bool PlutoTimelineDeleteKeyframe(int index, float at) { (void)index; (void)at; return false; }
+static bool PlutoTimelineDeleteKeyframeTab(int index, float at, int tab) { (void)index; (void)at; (void)tab; return false; }
 static bool PlutoTimelineSetBoolProperty(const char *path, bool value) { (void)path; (void)value; return false; }
 static bool PlutoTimelineSetStringProperty(const char *path, const char *value) { (void)path; (void)value; return false; }
 static uint64_t PlutoRequestPreview(void) { return 0; }

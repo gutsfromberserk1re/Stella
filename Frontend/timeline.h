@@ -754,7 +754,12 @@ static int TimelineKeyframeHit(int clipIndex, Clay_BoundingBox bounds, Vector2 m
                                    : bounds.x + (time - clip->start) * TimelinePps();
         float y = bounds.y + bounds.height * .5f;
         float distance = fabsf(mouse.x - x);
-        if (distance <= 13.f && fabsf(mouse.y - y) <= 15.f && distance < bestDistance) {
+        float bestDy = FLT_MAX;
+        unsigned tabMask = TimelineKeyframeTabMask(&clip->keyframes[k]);
+        for (int tab = 0; tab < KF_TAB_COUNT; tab++)
+            if (tabMask & (1u << tab))
+                bestDy = fminf(bestDy, fabsf(mouse.y - (y + TimelineKeyframeTabOffsetY(tab))));
+        if (distance <= 10.f && bestDy <= 10.f && distance < bestDistance) {
             bestKey = k;
             bestDistance = distance;
         }
@@ -779,6 +784,21 @@ static Rectangle TimelineInterpolationMenuBounds(void);
 static int TimelineKeyframeAtPlayhead(int clipIndex) {
     float tolerance = .5f / (float)fmaxf(1, gPreviewFps) + .001f;
     return TimelineKeyframeAtTime(clipIndex, gPlayhead, tolerance);
+}
+
+static int CurrentKeyframeTab(void) { return gRightTab >= 0 && gRightTab < KF_TAB_COUNT ? gRightTab : KF_TAB_TRANSFORM; }
+/* Keyframe at the playhead that belongs to the inspector tab currently open. */
+static int TimelineKeyframeAtPlayheadForTab(int clipIndex, int tab) {
+    if (clipIndex < 0 || clipIndex >= gTimelineClipCount) return -1;
+    TimelineClipUi *clip = &gTimelineClips[clipIndex];
+    float tolerance = .5f / (float)fmaxf(1, gPreviewFps) + .001f;
+    int best = -1; float bestDistance = tolerance;
+    for (int k = 0; k < clip->keyframeCount; k++) {
+        if (!(TimelineKeyframeTabMask(&clip->keyframes[k]) & (1u << tab))) continue;
+        float distance = fabsf(clip->keyframes[k].time - gPlayhead);
+        if (distance <= bestDistance) { best = k; bestDistance = distance; }
+    }
+    return best;
 }
 
 static int TimelineSelectedKeyframeIndex(int clipIndex) {
@@ -3088,7 +3108,7 @@ static void Timeline(void) {
             Clay_BoundingBox blendPickerBox = Clay_GetElementData(blendPickerId).boundingBox;
             gBlendModePickerBounds = (Rectangle){blendPickerBox.x, blendPickerBox.y, blendPickerBox.width, blendPickerBox.height};
             if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) gBlendModeMenuOpen = false;
-            int keyframeOnPlayhead = TimelineKeyframeAtPlayhead(gTimelineSelected);
+            int keyframeOnPlayhead = TimelineKeyframeAtPlayheadForTab(gTimelineSelected, CurrentKeyframeTab());
             CLAY(CLAY_ID("KfGroup"), {.layout = {.sizing = {FIT, FIX(32)}, .childGap = 8, .childAlignment = AL_Y}}) {
                 if (TimelineKeyframeToolbarButton(CLAY_ID("KfPrev"), I_KF_PREV, 30) &&
                     gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
@@ -3110,7 +3130,7 @@ static void Timeline(void) {
                             keyframeOnPlayhead >= 0 ? I_KF_MINUS_NEXT : I_KF_PLUS_NEXT, 32) && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
                     if (keyframeOnPlayhead >= 0) {
                         float at = gTimelineClips[gTimelineSelected].keyframes[keyframeOnPlayhead].time;
-                        PlutoTimelineDeleteKeyframe(gTimelineSelected, at);
+                        PlutoTimelineDeleteKeyframeTab(gTimelineSelected, at, CurrentKeyframeTab());
                         TimelineCurveGraphRangeInvalidate();
                     } else if (PlutoTimelineAddKeyframe(gPlayhead)) {
                         gSelectedKeyframeClip = gTimelineSelected;
