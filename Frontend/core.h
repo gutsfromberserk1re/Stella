@@ -461,6 +461,8 @@ static bool  gFilterIntensityDrag;
 static uint32_t gDragId;                              /* active drag target (slider/ruler) */
 static int   gDragWheel = -1;
 static uint32_t gEditValueId, gLastValueClickId, gValueDragId;
+static float gValueEditStartValue;
+static bool gValueEditCommitPending;
 
 /* Project title shown in the top bar. Double-click it to rename. */
 static char   gProjectName[128] = "Untitled Project";
@@ -594,11 +596,18 @@ static bool PlutoImportJobAdd(uint64_t id, const char *path) {
 static char gBackendMessage[256];
 
 #define MAX_TIMELINE_CLIPS 256
+#define TIMELINE_MAX_KEYFRAME_PROPERTIES 24
+typedef struct {
+    char path[128];
+    float value;
+} TimelineKeyframePropertyUi;
 typedef struct {
     float time;
     float value[6]; /* x, y, scaleW, scaleH, rotation, opacity (%) */
     unsigned valueMask;
     float curve[4]; /* cubic-bezier control points; defaults to linear */
+    int propertyCount;
+    TimelineKeyframePropertyUi properties[TIMELINE_MAX_KEYFRAME_PROPERTIES];
 } TimelineKeyframeUi;
 
 enum { KF_X = 1u << 0, KF_Y = 1u << 1, KF_SCALE_W = 1u << 2,
@@ -626,9 +635,6 @@ static Rectangle gCurveButtonBounds;
 static int gCurvePreset;
 static float gCurvePoints[4] = {.3333f, .3333f, .6667f, .6667f};
 static float gCurveZoom = 1.f, gCurvePanX, gCurvePanY;
-static int gCurveGraphProperty; /* 0 = Position, 1 = Scale, 2 = Rotation */
-static int gCurveGraphActiveComponent;
-static bool gCurvePropertyMenuOpen;
 static int gCurvePresetContextIndex = -1;
 static Rectangle gCurvePresetContextRect;
 static int gCurveCustomScroll;

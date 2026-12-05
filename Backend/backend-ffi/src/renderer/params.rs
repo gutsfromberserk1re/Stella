@@ -178,6 +178,65 @@ fn resolve_keyframed_props(props: &Value, keyframes: &Value, time: f64) -> Value
         }
         cursor[path[path.len() - 1]] = serde_json::json!(value);
     }
+
+    /* Inspector edits from Color, Effects, Crop/Distort, and other numeric
+       controls share the same keyframe timing/curve data without expanding
+       the compact six-channel transform format used by older projects. */
+    let mut property_paths = Vec::<String>::new();
+    for frame in frames {
+        let Some(properties) = frame["properties"].as_array() else { continue; };
+        for property in properties {
+            let Some(path) = property["path"].as_str() else { continue; };
+            let path = path.strip_prefix("props.").unwrap_or(path);
+            if path.is_empty() || path.split('.').any(|part| part.is_empty()) ||
+                property_paths.iter().any(|existing| existing.as_str() == path) { continue; }
+            property_paths.push(path.to_owned());
+        }
+    }
+    for path in property_paths {
+        let mut points: Vec<(f64, f64)> = frames.iter().filter_map(|frame| {
+            let at = frame["time"].as_f64().filter(|value| value.is_finite())?;
+            let property = frame["properties"].as_array()?.iter()
+                .find(|property| property["path"].as_str().is_some_and(|candidate|
+                    candidate.strip_prefix("props.").unwrap_or(candidate) == path.as_str()))?;
+            let value = property["value"].as_f64().filter(|value| value.is_finite())?;
+            Some((at, value))
+        }).collect();
+        if points.is_empty() { continue; }
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let value = if time <= points[0].0 {
+            points[0].1
+        } else if time >= points[points.len() - 1].0 {
+            points[points.len() - 1].1
+        } else {
+            let right = points.partition_point(|point| point.0 < time).min(points.len() - 1);
+            let (t0, v0) = points[right - 1];
+            let (t1, v1) = points[right];
+            let amount = ((time - t0) / (t1 - t0).max(1e-9)).clamp(0.0, 1.0);
+            let curve = frames.iter().find(|frame|
+                (frame["time"].as_f64().unwrap_or(f64::NAN) - t0).abs() < 1e-7)
+                .and_then(|frame| frame["curve"].as_array()).filter(|values| values.len() == 4);
+            let eased = if let Some(values) = curve {
+                let x1 = values[0].as_f64().unwrap_or(0.42).clamp(0.0, 1.0);
+                let y1 = values[1].as_f64().unwrap_or(0.0).clamp(-1.0, 2.0);
+                let x2 = values[2].as_f64().unwrap_or(0.58).clamp(0.0, 1.0);
+                let y2 = values[3].as_f64().unwrap_or(1.0).clamp(-1.0, 2.0);
+                let bezier = |a: f64, b: f64, t: f64| 3.0*(1.0-t)*(1.0-t)*t*a + 3.0*(1.0-t)*t*t*b + t*t*t;
+                let (mut lo, mut hi) = (0.0, 1.0);
+                for _ in 0..18 { let mid = (lo + hi) * 0.5; if bezier(x1, x2, mid) < amount { lo = mid; } else { hi = mid; } }
+                bezier(y1, y2, (lo + hi) * 0.5)
+            } else { amount };
+            v0 + (v1 - v0) * eased
+        };
+        let parts: Vec<&str> = path.split('.').collect();
+        if parts.is_empty() || parts.iter().any(|part| part.is_empty()) { continue; }
+        let mut cursor = &mut resolved;
+        for part in &parts[..parts.len() - 1] {
+            if !cursor[*part].is_object() { cursor[*part] = serde_json::json!({}); }
+            cursor = &mut cursor[*part];
+        }
+        cursor[parts[parts.len() - 1]] = serde_json::json!(value);
+    }
     resolved
 }
 

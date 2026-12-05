@@ -1455,7 +1455,8 @@ int main(void) {
         }
         if (fabsf(gPlayhead - observedPlayhead) > 0.0001f) {
             observedPlayhead = gPlayhead;
-            if (!gTimelinePropertyEditOpen && gKeyframeDragClip < 0 && !gValueDragging && !gRotDrag && !gSlDrag[0]) {
+            if (!gTimelinePropertyEditOpen && gEditValueId == 0 && gKeyframeDragClip < 0 &&
+                !gValueDragging && !gRotDrag && !gSlDrag[0]) {
                 PlutoApplyKeyframeValues();
             }
             if (!gTimelinePlaying && !gTimelineScrubbing) {
@@ -1631,10 +1632,11 @@ int main(void) {
         gCustN = 0; gHand = false; gCross = false; gResize = 0; gScrubCursor = false; gOverTransitionButton = false;
         gMediaHoverName[0] = 0;
         Clay_RenderCommandArray cmds = BuildUI();
-        if (gTimelinePropertyEditOpen && IsMouseButtonReleased(MOUSE_BUTTON_LEFT) &&
+        if (gTimelinePropertyEditOpen && (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) || gValueEditCommitPending) &&
             !gTextAutoUpdatePending && gTextAutoUpdateCommitAt <= 0.0) {
             PlutoTimelineEndPropertyEdit();
         }
+        gValueEditCommitPending = false;
         PlutoTextAutoUpdateTick();
         if (gPreviewDirty && gPreviewInFlightCount < STELLA_PREVIEW_REQUESTS) {
             gPreviewDebounce += gDt;

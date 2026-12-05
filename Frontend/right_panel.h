@@ -728,6 +728,8 @@ static StellaArrowAction Arrow(Clay_ElementId id, int icon) {
 static void CommitValueEdit(float *v) {
     if (gEditValueLen > 0) *v = strtof(gEditValueText, NULL);
     gEditValueId = 0;
+    gEditValueLen = 0;
+    gEditValueText[0] = 0;
 }
 
 static double gCaretT;   /* last edit activity: the caret stays solid while typing, then blinks */
@@ -740,27 +742,41 @@ static bool ValueFieldLogicEx(Clay_ElementId id, float *v, float dragSensitivity
     if (dragSensitivity >= 0.f && (over || gValueDragId == id.id)) gScrubCursor = true;
     if (gEditValueId == id.id) {
         bool typed = false;
-        if (IsKeyPressed(KEY_ENTER)) { CommitValueEdit(v); committed = true; valueChanged = fabsf(*v - original) > 0.001f; }
-        else if (IsKeyPressed(KEY_BACKSPACE) && gEditValueLen > 0) { gEditValueText[--gEditValueLen] = 0; typed = true; }
-        int ch;
-        while ((ch = GetCharPressed()) != 0) {
-            if (((ch >= '0' && ch <= '9') || ch == '.' || (allowNegative && ch == '-' && gEditValueLen == 0)) &&
-                gEditValueLen < (int)sizeof(gEditValueText) - 1) {
-                gEditValueText[gEditValueLen++] = (char)ch;
-                gEditValueText[gEditValueLen] = 0;
+        if (IsKeyPressed(KEY_ENTER)) {
+            CommitValueEdit(v);
+            committed = true;
+            valueChanged = fabsf(*v - original) > 0.001f;
+            gValueEditCommitPending = true;
+        }
+        else {
+            if (IsKeyPressed(KEY_BACKSPACE) && gEditValueLen > 0) {
+                gEditValueText[--gEditValueLen] = 0;
                 typed = true;
+            }
+            int ch;
+            while ((ch = GetCharPressed()) != 0) {
+                if (((ch >= '0' && ch <= '9') || ch == '.' || (allowNegative && ch == '-' && gEditValueLen == 0)) &&
+                    gEditValueLen < (int)sizeof(gEditValueText) - 1) {
+                    gEditValueText[gEditValueLen++] = (char)ch;
+                    gEditValueText[gEditValueLen] = 0;
+                    typed = true;
+                }
             }
         }
         if (typed) {
             gCaretT = GetTime();
-            /* Live update: the value follows every keystroke instead of waiting for Enter / click-away. */
             if (gEditValueLen > 0) {
                 *v = strtof(gEditValueText, NULL);
-                committed = true;
-                valueChanged = fabsf(*v - original) > 0.001f;
-            }
+            } else *v = gValueEditStartValue;
+            committed = true;
+            valueChanged = fabsf(*v - original) > 0.001f;
         }
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !over) { CommitValueEdit(v); committed = true; valueChanged = fabsf(*v - original) > 0.001f; }
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !over) {
+            CommitValueEdit(v);
+            committed = true;
+            valueChanged = fabsf(*v - original) > 0.001f;
+            gValueEditCommitPending = true;
+        }
     } else if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         gValueDragId = id.id;
         gValueDragging = false;
@@ -780,6 +796,7 @@ static bool ValueFieldLogicEx(Clay_ElementId id, float *v, float dragSensitivity
                     gEditValueId = id.id;
                     gEditValueLen = 0;
                     gEditValueText[0] = 0;
+                    gValueEditStartValue = *v;
                     gCaretT = GetTime();
                 }
                 gLastValueClickId = id.id;

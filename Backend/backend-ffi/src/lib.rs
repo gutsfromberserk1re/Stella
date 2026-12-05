@@ -3237,25 +3237,47 @@ fn keyframe_value_name(path: &str) -> Option<&'static str> {
 }
 
 fn update_keyframe_property_on_clip(clip: &mut Clip, path: &str, value: Value, at: f64) {
-    let Some(field) = keyframe_value_name(path) else { return; };
+    let field = keyframe_value_name(path);
+    let property_path = path.strip_prefix("props.").unwrap_or(path);
+    let numeric_value = value.as_f64().filter(|value| value.is_finite());
+    if field.is_none() && (numeric_value.is_none() || property_path == "transform.speed" ||
+        property_path == "colors.hsl.selected") { return; }
     /* Never let inspector edits create animation markers outside their clip. */
     let at = at.clamp(clip.start, clip.end());
     let Some(list) = clip.extra.get_mut("keyframes").and_then(Value::as_array_mut) else { return; };
     if let Some(keyframe) = list.iter_mut().find(|keyframe|
         (keyframe["time"].as_f64().unwrap_or(f64::NEG_INFINITY) - at).abs() <= 0.001) {
-        if !keyframe["values"].is_object() { keyframe["values"] = json!({}); }
-        keyframe["values"][field] = value;
+        if let Some(field) = field {
+            if !keyframe["values"].is_object() { keyframe["values"] = json!({}); }
+            keyframe["values"][field] = value;
+        } else {
+            if !keyframe["properties"].is_array() { keyframe["properties"] = json!([]); }
+            let properties = keyframe["properties"].as_array_mut().expect("properties array was just initialized");
+            if let Some(property) = properties.iter_mut().find(|property| property["path"].as_str() == Some(property_path)) {
+                property["value"] = json!(numeric_value.unwrap());
+            } else if properties.len() < 24 {
+                properties.push(json!({"path": property_path, "value": numeric_value.unwrap()}));
+            }
+        }
     } else if !list.is_empty() {
         /* Inspector edits on an animated property must land on the playhead.
            Without a key here, the next animation evaluation restores the
            interpolated value and makes the edit look like it was ignored. */
-        let mut values = serde_json::Map::new();
-        values.insert(field.to_owned(), value);
-        list.push(json!({
-            "time": at,
-            "values": Value::Object(values),
-            "curve": [0.3333, 0.3333, 0.6667, 0.6667]
-        }));
+        if let Some(field) = field {
+            let mut values = serde_json::Map::new();
+            values.insert(field.to_owned(), value);
+            list.push(json!({
+                "time": at,
+                "values": Value::Object(values),
+                "curve": [0.3333, 0.3333, 0.6667, 0.6667]
+            }));
+        } else {
+            list.push(json!({
+                "time": at,
+                "properties": [{"path": property_path, "value": numeric_value.unwrap()}],
+                "curve": [0.3333, 0.3333, 0.6667, 0.6667]
+            }));
+        }
         list.sort_by(|a, b| a["time"].as_f64().unwrap_or(0.0).total_cmp(&b["time"].as_f64().unwrap_or(0.0)));
     }
 }

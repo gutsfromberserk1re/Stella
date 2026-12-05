@@ -949,6 +949,7 @@ static bool PlutoSyncTimeline(const char *json) {
                     double kt = 0.0;
                     if (PlutoJsonNumberRange(kb, ke, "time", &kt)) {
                         TimelineKeyframeUi *keyframe = &clip->keyframes[clip->keyframeCount++];
+                        memset(keyframe, 0, sizeof(*keyframe));
                         keyframe->time = (float)kt;
                         keyframe->curve[0] = .3333f; keyframe->curve[1] = .3333f;
                         keyframe->curve[2] = .6667f; keyframe->curve[3] = .6667f;
@@ -976,6 +977,34 @@ static bool PlutoSyncTimeline(const char *json) {
                                 if (field == 5 && value > 0.0 && value <= 1.0) value *= 100.0;
                                 keyframe->value[field] = (float)value;
                                 keyframe->valueMask |= 1u << field;
+                            }
+                        }
+                        const char *propertiesBegin = NULL, *propertiesEnd = NULL;
+                        if (PlutoJsonMemberRange(kb, ke, "properties", &propertiesBegin, &propertiesEnd) &&
+                            propertiesBegin < propertiesEnd && *propertiesBegin == '[') {
+                            const char *pp = propertiesBegin + 1;
+                            while (pp < propertiesEnd - 1 && keyframe->propertyCount < TIMELINE_MAX_KEYFRAME_PROPERTIES) {
+                                if (*pp == ',' || *pp == ' ' || *pp == '\r' || *pp == '\n' || *pp == '\t') { pp++; continue; }
+                                if (*pp != '{') break;
+                                const char *pb = pp, *pe = NULL;
+                                int pd = 0; bool ps = false, pesc = false;
+                                for (; pp < propertiesEnd; pp++) {
+                                    char c = *pp;
+                                    if (ps) { if (pesc) pesc = false; else if (c == '\\') pesc = true; else if (c == '"') ps = false; continue; }
+                                    if (c == '"') ps = true;
+                                    else if (c == '{') pd++;
+                                    else if (c == '}' && --pd == 0) { pe = pp + 1; pp++; break; }
+                                }
+                                if (!pe) break;
+                                TimelineKeyframePropertyUi property = {0};
+                                double value = 0.0;
+                                if (PlutoJsonStringRange(pb, pe, "path", property.path, sizeof(property.path)) &&
+                                    PlutoJsonNumberRange(pb, pe, "value", &value) && isfinite(value)) {
+                                    const char *relative = strncmp(property.path, "props.", 6) == 0 ? property.path + 6 : property.path;
+                                    if (relative != property.path) memmove(property.path, relative, strlen(relative) + 1);
+                                    property.value = (float)value;
+                                    keyframe->properties[keyframe->propertyCount++] = property;
+                                }
                             }
                         }
                     }
@@ -2059,7 +2088,9 @@ static bool PlutoSubmitExport(int width, int height, int fps, int quality, bool 
 
 static bool PlutoTimelineSetPropertyJsonMode(const char *path, const char *valueJson, bool live) {
     if (gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return false;
-    live = live || gTimelinePropertyEditOpen;
+    /* Text fields send the current value for each typed character. Keep those
+       writes on the live path so full timeline hydration waits until commit. */
+    live = live || gTimelinePropertyEditOpen || gEditValueId != 0;
     if (live) gTimelinePropertyEditOpen = true;
     char id[128], escapedPath[128], request[896];
     PlutoJsonEscape(gTimelineClips[gTimelineSelected].id, id, sizeof(id));
@@ -2085,7 +2116,7 @@ static bool PlutoTimelineSetPropertyLive(const char *path, double value) {
 
 static bool PlutoTimelineSetPropertiesAtJsonMode(const char *propertiesJson, double at, bool live) {
     if (!propertiesJson || propertiesJson[0] != '[' || gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return false;
-    live = live || gTimelinePropertyEditOpen;
+    live = live || gTimelinePropertyEditOpen || gEditValueId != 0;
     if (live) gTimelinePropertyEditOpen = true;
     char id[128], request[8448];
     PlutoJsonEscape(gTimelineClips[gTimelineSelected].id, id, sizeof(id));
