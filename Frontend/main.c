@@ -104,6 +104,8 @@ static Clay_ElementDeclaration ClayCompatDeclaration(
 #include <float.h>
 #include <wchar.h>
 
+/* draw.h uses this helper; declare it before the implementation headers. */
+static float Clampf(float v, float lo, float hi);
 
 /*
  * Pluto frontend entry point.
