@@ -1367,7 +1367,7 @@ static bool PlutoTimelineAddKeyframe(float at) {
     snprintf(request, sizeof(request), "{\"command\":\"timeline_add_keyframe\",\"id\":\"%s\",\"at\":%.4f,\"values\":{\"x\":%.4f,\"y\":%.4f,\"scaleW\":%.4f,\"scaleH\":%.4f,\"rotation\":%.4f,\"opacity\":%.4f}}",
              id, at, gNum[0], gNum[1], gNum[2], gNum[3], gRotT, gSlT[0] * 100.f);
     bool okay = PlutoTimelineCall(request);
-    if (okay) gPreviewDirty = true;
+    if (okay) { gPreviewDirty = true; TimelineCurveGraphRangeInvalidate(); }
     return okay;
 }
 
@@ -1384,6 +1384,7 @@ static bool PlutoTimelineDeleteKeyframe(int index, float at) {
         gSelectedKeyframeTime = -1.f;
         gPreviewDirty = true;
         gPreviewDebounce = 0.f;
+        TimelineCurveGraphRangeInvalidate();
     }
     return okay;
 }
@@ -2108,7 +2109,7 @@ static bool PlutoTimelineSetPropertyJsonMode(const char *path, const char *value
     /* Speed changes clip length, so the full timeline must resync even while dragging. */
     bool speedEdit = strcmp(path, "props.transform.speed") == 0;
     bool ok = (live && !speedEdit) ? PlutoTimelineCallFast(request) : PlutoTimelineCall(request);
-    if (ok) gPreviewDirty = true;
+    if (ok) { gPreviewDirty = true; TimelineCurveGraphRangeInvalidate(); }
     return ok;
 }
 
@@ -2132,7 +2133,10 @@ static bool PlutoTimelineSetPropertiesAtJsonMode(const char *propertiesJson, dou
         id, propertiesJson, at, live ? "true" : "false");
     if (n <= 0 || (size_t)n >= sizeof(request)) return false;
     bool ok = live ? PlutoTimelineCallFast(request) : PlutoTimelineCall(request);
-    if (ok) gPreviewDirty = true;
+    if (ok) {
+        gPreviewDirty = true;
+        if (gCurveDragValueField < 0) TimelineCurveGraphRangeInvalidate();
+    }
     return ok;
 }
 
@@ -2175,7 +2179,7 @@ static bool PlutoTimelineMoveKeyframe(int index, float from, float to, bool live
         if (live && fabsf(to - from) > 0.0005f) {
             TimelineClipUi *clip = &gTimelineClips[index];
             for (int k = 0; k < clip->keyframeCount; k++) {
-                if (fabsf(clip->keyframes[k].time - from) <= 0.001f) {
+                if (fabsf(clip->keyframes[k].time - from) <= 0.00005f) {
                     clip->keyframes[k].time = to;
                     break;
                 }

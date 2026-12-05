@@ -1640,11 +1640,18 @@ int main(void) {
         }
         gValueEditCommitPending = false;
         PlutoTextAutoUpdateTick();
-        if (gPreviewDirty && gPreviewInFlightCount < STELLA_PREVIEW_REQUESTS) {
+        bool curvePreviewThrottle = gCurveEditorOpen &&
+            (gCurveTimelineScrubbing || gCurveDragValueField >= 0);
+        int previewRequestLimit = curvePreviewThrottle ? 1 : STELLA_PREVIEW_REQUESTS;
+        if (gPreviewDirty && gPreviewInFlightCount < previewRequestLimit) {
             gPreviewDebounce += gDt;
+            bool normalTimelineScrub = gTimelineScrubbing && !gCurveTimelineScrubbing;
             bool responsiveEdit = gTimelinePropertyEditOpen || gKeyframeDragClip >= 0 ||
                 gValueDragging || gRotDrag || gSlDrag[0];
-            if (gPreviewDebounce >= (gTimelineScrubbing || gTimelinePlaying || gPreviewNavigating || responsiveEdit ? 0.f : .075f)) {
+            if (curvePreviewThrottle) responsiveEdit = false;
+            float previewCadence = curvePreviewThrottle ? .04f :
+                (normalTimelineScrub || gTimelinePlaying || gPreviewNavigating || responsiveEdit ? 0.f : .075f);
+            if (gPreviewDebounce >= previewCadence) {
                 if (PlutoRequestPreview()) { gPreviewDirty = false; gPreviewDebounce = 0.f; }
                 else { gPreviewDebounce = .045f; }
             }

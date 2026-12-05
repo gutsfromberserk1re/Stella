@@ -1899,13 +1899,17 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
             Clay_BoundingBox bb = Clay_GetElementData(CLAY_IDI("TimelineClip", clipIndex)).boundingBox;
             if (bb.width <= 0.f || bb.height <= 0.f) continue;
             Rectangle r = {bb.x, bb.y, bb.width, bb.height};
+            Clay_BoundingBox ruler = Clay_GetElementData(CLAY_ID("Ruler")).boundingBox;
+            Clay_BoundingBox lane = Clay_GetElementData(CLAY_IDI("TrackLane", clip->track)).boundingBox;
             for (int k = 0; k < clip->keyframeCount; k++) {
                 float time = clip->keyframes[k].time;
                 if (time < clip->start || time > clip->start + clip->duration) continue;
-                float progress = Clampf((time - clip->start) / fmaxf(.001f, clip->duration), 0.f, 1.f);
-                float inset = fminf(7.5f, r.width * .5f);
-                float x = r.width > inset * 2.f ? r.x + inset + progress * (r.width - inset * 2.f)
-                                                : r.x + r.width * .5f;
+                /* Keep diamonds on the same pixel-per-second axis as the
+                   playhead, even when a short clip is drawn wider than its
+                   actual duration at low timeline zoom. */
+                float originX = ruler.width > 0.f ? ruler.x : lane.x;
+                float x = (ruler.width > 0.f || lane.width > 0.f) ? originX + gTimelinePan + time * TimelinePps()
+                                           : r.x + (time - clip->start) * TimelinePps();
                 float y = r.y + 13.f, halfW = 7.5f, halfH = 10.f;
                 bool activeKey = fabsf(time - gPlayhead) <= (.5f / (float)fmaxf(1, gPreviewFps) + .001f);
                 bool selectedKey = gSelectedKeyframeClip == clipIndex && fabsf(time - gSelectedKeyframeTime) < .02f;

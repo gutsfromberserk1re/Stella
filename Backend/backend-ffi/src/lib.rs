@@ -3059,7 +3059,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
                 let list = clip.extra.get("keyframes").and_then(Value::as_array)
                     .ok_or("Clip has no keyframes")?;
                 if !list.iter().any(|keyframe|
-                    (keyframe["time"].as_f64().unwrap_or(f64::NAN) - at).abs() < 0.001) {
+                    (keyframe["time"].as_f64().unwrap_or(f64::NAN) - at).abs() < 0.00005) {
                     return Err("Keyframe could not be found".into());
                 }
             }
@@ -3069,7 +3069,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
             let list = clip.extra.get_mut("keyframes").and_then(Value::as_array_mut)
                 .ok_or("Clip has no keyframes")?;
             let index = list.iter().position(|keyframe|
-                (keyframe["time"].as_f64().unwrap_or(f64::NAN) - at).abs() < 0.001)
+                (keyframe["time"].as_f64().unwrap_or(f64::NAN) - at).abs() < 0.00005)
                 .ok_or("Keyframe could not be found")?;
             list.remove(index);
             commit_history_change(backend, before)?;
@@ -3091,7 +3091,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
                 }
                 let list = clip.extra.get("keyframes").and_then(Value::as_array)
                     .ok_or("Clip has no keyframes")?;
-                let index = list.iter().position(|keyframe| (keyframe["time"].as_f64().unwrap_or(-1.0) - from).abs() < 0.001)
+                let index = list.iter().position(|keyframe| (keyframe["time"].as_f64().unwrap_or(-1.0) - from).abs() < 0.00005)
                     .ok_or("Keyframe could not be found")?;
                 if list.iter().enumerate().any(|(other, keyframe)| other != index &&
                     (keyframe["time"].as_f64().unwrap_or(-1.0) - to).abs() < 0.0001) {
@@ -3103,7 +3103,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
                 .ok_or_else(|| format!("Clip {id} was not found"))?;
             let list = clip.extra.get_mut("keyframes").and_then(Value::as_array_mut)
                 .ok_or("Clip has no keyframes")?;
-            let index = list.iter().position(|keyframe| (keyframe["time"].as_f64().unwrap_or(-1.0) - from).abs() < 0.001)
+            let index = list.iter().position(|keyframe| (keyframe["time"].as_f64().unwrap_or(-1.0) - from).abs() < 0.00005)
                 .ok_or("Keyframe could not be found")?;
             list[index]["time"] = json!(to);
             list.sort_by(|a, b| a["time"].as_f64().unwrap_or(0.0).total_cmp(&b["time"].as_f64().unwrap_or(0.0)));
@@ -3125,7 +3125,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
             let before = begin_history_change(backend, &timeline, live)?;
             let clip = timeline.clips.iter_mut().find(|clip| clip.id == id).ok_or_else(|| format!("Clip {id} was not found"))?;
             let keyframes = clip.extra.get_mut("keyframes").and_then(Value::as_array_mut).ok_or("Clip has no keyframes")?;
-            let keyframe = keyframes.iter_mut().find(|frame| (frame["time"].as_f64().unwrap_or(f64::NAN) - at).abs() < 0.001).ok_or("Keyframe could not be found")?;
+            let keyframe = keyframes.iter_mut().find(|frame| (frame["time"].as_f64().unwrap_or(f64::NAN) - at).abs() < 0.00005).ok_or("Keyframe could not be found")?;
             keyframe["curve"] = json!(curve);
             commit_history_change(backend, before)?;
             if live { Ok(json!({"changed": true})) }
@@ -3246,7 +3246,7 @@ fn update_keyframe_property_on_clip(clip: &mut Clip, path: &str, value: Value, a
     let at = at.clamp(clip.start, clip.end());
     let Some(list) = clip.extra.get_mut("keyframes").and_then(Value::as_array_mut) else { return; };
     if let Some(keyframe) = list.iter_mut().find(|keyframe|
-        (keyframe["time"].as_f64().unwrap_or(f64::NEG_INFINITY) - at).abs() <= 0.001) {
+        (keyframe["time"].as_f64().unwrap_or(f64::NEG_INFINITY) - at).abs() <= 0.00005) {
         if let Some(field) = field {
             if !keyframe["values"].is_object() { keyframe["values"] = json!({}); }
             keyframe["values"][field] = value;
