@@ -1818,10 +1818,10 @@ static void DrawTimelinePlayhead(float x, float top, float height) {
 }
 
 static void DrawTimelineKeyframeDiamond(Vector2 center, float radius) {
-    const Color fill = {238, 239, 242, 255};
-    const Color outline = {10, 11, 13, 255};
-    const float thickness = 2.6f;
-    DrawPoly(center, 4, radius - thickness * .35f, 45.f, fill);
+    const Color fill = {190, 192, 196, 255};
+    const Color outline = {13, 14, 17, 255};
+    const float thickness = 2.8f;
+    DrawPoly(center, 4, radius - thickness * .72f, 45.f, fill);
     Vector2 points[4];
     for (int i = 0; i < 4; i++) {
         float angle = (45.f + 90.f * (float)i) * (PI / 180.f);
@@ -1938,7 +1938,7 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
                 float x = (ruler.width > 0.f || lane.width > 0.f) ? originX + gTimelinePan + time * TimelinePps()
                                            : r.x + (time - clip->start) * TimelinePps();
                 float y = r.y + r.height * .5f;
-                DrawTimelineKeyframeDiamond((Vector2){x, y}, 8.f);
+                DrawTimelineKeyframeDiamond((Vector2){x, y}, 11.5f);
             }
         }
         if (viewportBox.width > 0.f && viewportBox.height > 0.f) EndScissorMode();
