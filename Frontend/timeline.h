@@ -914,7 +914,7 @@ static Rectangle TimelineCurveTimelineRect(Rectangle panel) {
     float maxTimelineWidth = panel.width - 80.f - parameterWidth - presetWidth - 160.f;
     float width = gCurveTimelinePaneWidth > 0.f
         ? Clampf(gCurveTimelinePaneWidth, 176.f, fmaxf(176.f, maxTimelineWidth))
-        : fminf(panel.width * .52f, fmaxf(176.f, maxTimelineWidth));
+        : fminf(panel.width * .44f, fmaxf(176.f, maxTimelineWidth));
     return (Rectangle){panel.x + 12.f, panel.y + 38.f, width, fmaxf(70.f, panel.height - 52.f)};
 }
 
@@ -986,11 +986,11 @@ static void TimelineCurveChannelLabel(const char *path, char *label, size_t capa
         return;
     }
     if (strcmp(shortPath, "scale.w") == 0 || strcmp(shortPath, "scaleW") == 0) {
-        snprintf(label, capacity, "Scale Width");
+        snprintf(label, capacity, "Scale X");
         return;
     }
     if (strcmp(shortPath, "scale.h") == 0 || strcmp(shortPath, "scaleH") == 0) {
-        snprintf(label, capacity, "Scale Height");
+        snprintf(label, capacity, "Scale Y");
         return;
     }
     if (strcmp(shortPath, "rotation") == 0) {
@@ -1002,24 +1002,46 @@ static void TimelineCurveChannelLabel(const char *path, char *label, size_t capa
         return;
     }
     const char *parts = canonical;
-    if (strncmp(parts, "colors.", 7) == 0) parts += 7;
-    else if (strncmp(parts, "effects.", 8) == 0) parts += 8;
-    else if (strncmp(parts, "transform.", 10) == 0) parts += 10;
-    const char *last = strrchr(parts, '.');
-    const char *previous = last ? last : parts;
-    if (last) {
-        size_t prefixLength = (size_t)(last - parts);
-        const char *before = NULL;
-        for (const char *p = parts; p < last; p++) if (*p == '.') before = p;
-        if (before) { previous = before + 1; prefixLength = (size_t)(last - previous); }
-        else prefixLength = (size_t)(last - parts);
-        snprintf(label, capacity, "%.*s · %s", (int)fminf((float)prefixLength, 42.f), previous, last + 1);
-    } else snprintf(label, capacity, "%s", parts);
-    for (char *p = label; *p; p++) {
-        if (p == label || p[-1] == ' ') {
-            if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
+    const char *root = strpbrk(parts, ".");
+    if (root && (strncmp(parts, "colors.", 7) == 0 || strncmp(parts, "effects.", 8) == 0 ||
+                 strncmp(parts, "text.", 5) == 0 || strncmp(parts, "transform.", 10) == 0))
+        parts = root + 1;
+    size_t used = 0;
+    while (*parts && used + 1 < capacity) {
+        const char *end = strchr(parts, '.');
+        size_t partLength = end ? (size_t)(end - parts) : strlen(parts);
+        if (partLength) {
+            if (used && used + 4 < capacity) {
+                memcpy(label + used, " · ", 4);
+                used += 3;
+            }
+            char previous = 0;
+            bool capitalizeNext = true;
+            for (size_t i = 0; i < partLength && used + 2 < capacity; i++) {
+                char ch = parts[i];
+                if (ch == '_' || ch == '-') {
+                    if (used && label[used - 1] != ' ') label[used++] = ' ';
+                    capitalizeNext = true;
+                    previous = ' ';
+                    continue;
+                }
+                bool upper = ch >= 'A' && ch <= 'Z';
+                bool previousLower = previous >= 'a' && previous <= 'z';
+                if (upper && previousLower && used + 2 < capacity) {
+                    label[used++] = ' ';
+                    capitalizeNext = true;
+                }
+                if (capitalizeNext && ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+                else if (!capitalizeNext && ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+                label[used++] = ch;
+                capitalizeNext = false;
+                previous = parts[i];
+            }
         }
+        if (!end) break;
+        parts = end + 1;
     }
+    label[used < capacity ? used : capacity - 1] = 0;
     if (!label[0]) snprintf(label, capacity, "Property");
 }
 
@@ -1090,6 +1112,18 @@ static const char *TimelineCurveFieldName(int field) {
 
 static const char *TimelineCurveFieldPath(int field) {
     return field >= 0 && field < gCurveChannelCount ? gCurveChannels[field].path : "";
+}
+
+static bool TimelineCurveChannelIsDiscrete(int field) {
+    const char *path = TimelineCurveFieldPath(field);
+    const char *last = strrchr(path, '.');
+    last = last ? last + 1 : path;
+    return strcmp(last, "enabled") == 0 || strcmp(path, "text.color") == 0 ||
+        strcmp(path, "text.align") == 0 || strcmp(path, "text.fontFamily") == 0 ||
+        strcmp(path, "text.bold") == 0 || strcmp(path, "text.italic") == 0 ||
+        strcmp(path, "text.underline") == 0 || strcmp(path, "text.outline") == 0 ||
+        strcmp(path, "text.shadow") == 0 || strcmp(path, "text.background") == 0 ||
+        strcmp(path, "text.autoFit") == 0;
 }
 
 static Color TimelineCurveFieldColor(int field) {
@@ -1348,6 +1382,10 @@ static bool TimelineCurveChannelValueAtTime(const TimelineClipUi *clip, int chan
     if (next < 0) { *value = previousValue; return true; }
     const float t0 = clip->keyframes[previous].time;
     const float t1 = clip->keyframes[next].time;
+    if (TimelineCurveChannelIsDiscrete(channel)) {
+        *value = at >= t1 - .000001f ? nextValue : previousValue;
+        return true;
+    }
     const float amount = t1 > t0 + .000001f ? fmaxf(0.f, fminf(1.f, (at - t0) / (t1 - t0))) : 1.f;
     const float eased = TimelineCurveEase(amount, clip->keyframes[previous].curve);
     *value = previousValue + (nextValue - previousValue) * eased;
@@ -1383,13 +1421,20 @@ static void TimelineCurveGraphDrawSeries(const TimelineClipUi *clip, Rectangle g
             float y0 = (previousValue - minimum) / (maximum - minimum);
             float y1 = (value - minimum) / (maximum - minimum);
             Vector2 prior = TimelineCurveGraphPoint(graph, x0, y0);
-            for (int sample = 1; sample <= 28; sample++) {
-                float amount = sample / 28.f;
-                float eased = TimelineCurveEase(amount, aKey->curve);
-                Vector2 next = TimelineCurveGraphPoint(graph, x0 + (x1 - x0) * amount,
-                    (previousValue + (value - previousValue) * eased - minimum) / (maximum - minimum));
-                DrawLineEx(prior, next, 2.f, color);
-                prior = next;
+            if (TimelineCurveChannelIsDiscrete(field)) {
+                Vector2 horizontal = TimelineCurveGraphPoint(graph, x1, y0);
+                DrawLineEx(prior, horizontal, 2.f, color);
+                Vector2 vertical = TimelineCurveGraphPoint(graph, x1, y1);
+                DrawLineEx(horizontal, vertical, 2.f, color);
+            } else {
+                for (int sample = 1; sample <= 28; sample++) {
+                    float amount = sample / 28.f;
+                    float eased = TimelineCurveEase(amount, aKey->curve);
+                    Vector2 next = TimelineCurveGraphPoint(graph, x0 + (x1 - x0) * amount,
+                        (previousValue + (value - previousValue) * eased - minimum) / (maximum - minimum));
+                    DrawLineEx(prior, next, 2.f, color);
+                    prior = next;
+                }
             }
             previous = i;
             previousValue = value;
@@ -1431,6 +1476,7 @@ static bool TimelineCurveGraphNearestKey(const TimelineClipUi *clip, Rectangle g
 
 static bool TimelineCurveGraphSetValue(float at, int field, float value) {
     if (field < 0 || field >= gCurveChannelCount || gTimelineSelected < 0 || gTimelineSelected >= gTimelineClipCount) return false;
+    if (TimelineCurveChannelIsDiscrete(field)) value = value >= 0.5f ? 1.f : 0.f;
     char escapedPath[256], updates[512];
     PlutoJsonEscape(TimelineCurveFieldPath(field), escapedPath, sizeof(escapedPath));
     snprintf(updates, sizeof(updates), "[{\"path\":\"%s\",\"value\":%.6f}]", escapedPath, value);

@@ -126,7 +126,7 @@ fn populate_polygon_mask(mask: &Value, mask0: &mut [f32; 4], points_out: &mut [[
     *mask0 = [1.0, count as f32, 0.0, 0.0];
 }
 
-fn resolve_keyframed_props(props: &Value, keyframes: &Value, time: f64) -> Value {
+pub(crate) fn resolve_keyframed_props(props: &Value, keyframes: &Value, time: f64) -> Value {
     const FIELDS: [(&str, &[&str]); 6] = [
         ("x", &["transform", "position", "x"]),
         ("y", &["transform", "position", "y"]),
@@ -204,7 +204,18 @@ fn resolve_keyframed_props(props: &Value, keyframes: &Value, time: f64) -> Value
         }).collect();
         if points.is_empty() { continue; }
         points.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let value = if time <= points[0].0 {
+        let parts: Vec<&str> = path.split('.').collect();
+        if parts.is_empty() || parts.iter().any(|part| part.is_empty()) { continue; }
+        let mut original = &resolved;
+        for part in &parts { original = &original[*part]; }
+        let is_boolean = original.is_boolean() || path.ends_with(".enabled") || matches!(path,
+            "text.bold" | "text.italic" | "text.underline" | "text.outline" |
+            "text.shadow" | "text.background" | "text.autoFit");
+        let is_discrete = is_boolean || matches!(path.as_str(), "text.color" | "text.align" | "text.fontFamily");
+        let value = if is_discrete {
+            if time <= points[0].0 { points[0].1 }
+            else { points.iter().rev().find(|point| point.0 <= time).unwrap_or(&points[0]).1 }
+        } else if time <= points[0].0 {
             points[0].1
         } else if time >= points[points.len() - 1].0 {
             points[points.len() - 1].1
@@ -228,14 +239,12 @@ fn resolve_keyframed_props(props: &Value, keyframes: &Value, time: f64) -> Value
             } else { amount };
             v0 + (v1 - v0) * eased
         };
-        let parts: Vec<&str> = path.split('.').collect();
-        if parts.is_empty() || parts.iter().any(|part| part.is_empty()) { continue; }
         let mut cursor = &mut resolved;
         for part in &parts[..parts.len() - 1] {
             if !cursor[*part].is_object() { cursor[*part] = serde_json::json!({}); }
             cursor = &mut cursor[*part];
         }
-        cursor[parts[parts.len() - 1]] = serde_json::json!(value);
+        cursor[parts[parts.len() - 1]] = if is_boolean { serde_json::json!(value >= 0.5) } else { serde_json::json!(value) };
     }
     resolved
 }

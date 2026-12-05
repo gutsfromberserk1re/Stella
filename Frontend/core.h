@@ -597,7 +597,7 @@ static bool PlutoImportJobAdd(uint64_t id, const char *path) {
 static char gBackendMessage[256];
 
 #define MAX_TIMELINE_CLIPS 256
-#define TIMELINE_MAX_KEYFRAME_PROPERTIES 24
+#define TIMELINE_MAX_KEYFRAME_PROPERTIES 64
 typedef struct {
     char path[128];
     float value;

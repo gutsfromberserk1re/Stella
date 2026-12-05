@@ -2885,6 +2885,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
             let id = request["id"].as_str().ok_or("Title clip id is required")?;
             let path = request["path"].as_str().ok_or("Title image path is required")?;
             let text = request["text"].clone();
+            let requested_at = request["at"].as_f64().filter(|value| value.is_finite());
             if !text.is_object() { return Err("Title properties must be an object".into()); }
             let clip = timeline.clips.iter_mut().find(|clip| clip.id == id)
                 .ok_or_else(|| format!("Title clip {id} was not found"))?;
@@ -2892,12 +2893,23 @@ fn dispatch(request: Value) -> Result<Value, String> {
                clip.extra.get("props").and_then(|props| props.get("text")).and_then(|value| value.get("isTitle")).and_then(Value::as_bool) != Some(true) {
                 return Err("The selected clip is not a Stella title".into());
             }
+            let old_text = clip.extra.get("props").and_then(|props| props.get("text"))
+                .cloned().unwrap_or_else(|| json!({}));
+            let mut keyed_text_properties = Vec::new();
+            collect_changed_keyframeable_properties(&old_text, &text, "text", &mut keyed_text_properties);
+            let previous_text_values: Vec<Option<Value>> = keyed_text_properties.iter().map(|(property_path, _)| {
+                json_value_at_path(&old_text, property_path.strip_prefix("text.").unwrap_or(property_path)).cloned()
+            }).collect();
+            let at = requested_at.unwrap_or(clip.start).clamp(clip.start, clip.end());
             clip.extra.insert("path".into(), json!(path));
             clip.extra.insert("kind".into(), json!("image"));
             clip.extra.insert("hasAudio".into(), json!(false));
             let props = clip.extra.entry("props".into()).or_insert_with(|| json!({}));
             if !props.is_object() { *props = json!({}); }
             props["text"] = text;
+            for ((property_path, value), previous_value) in keyed_text_properties.into_iter().zip(previous_text_values) {
+                update_keyframe_property_on_clip_with_previous(clip, &property_path, value, at, previous_value);
+            }
             commit_history_change(backend, before)?;
             if live { Ok(json!({"changed": true})) }
             else { serde_json::to_value(timeline.clone()).map_err(|e| e.to_string()) }
@@ -3023,6 +3035,15 @@ fn dispatch(request: Value) -> Result<Value, String> {
         "timeline_add_keyframe" => {
             let id = request["id"].as_str().ok_or("Clip id is required")?;
             let at = request["at"].as_f64().filter(|value| value.is_finite() && *value >= 0.0).ok_or("Keyframe time is invalid")?;
+            let (current_props, current_keyframes, touched_paths) = {
+                let clip = timeline.clips.iter().find(|clip| clip.id == id)
+                    .ok_or_else(|| format!("Clip {id} was not found"))?;
+                (clip.extra.get("props").cloned().unwrap_or_else(|| json!({})),
+                 clip.extra.get("keyframes").cloned().unwrap_or_else(|| json!([])),
+                 clip.extra.get("_keyframeEditedPaths").and_then(Value::as_array)
+                    .map(|paths| paths.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
+                    .unwrap_or_default())
+            };
             {
                 let clip = timeline.clips.iter().find(|clip| clip.id == id)
                     .ok_or_else(|| format!("Clip {id} was not found"))?;
@@ -3033,6 +3054,10 @@ fn dispatch(request: Value) -> Result<Value, String> {
                     if !keyframes.is_array() { return Err("Clip keyframes are invalid".into()); }
                 }
             }
+            /* Seed each key with the clip's already-edited inspector values.
+               Existing animated properties are sampled at this time so adding
+               a key does not pull their curves back to the static clip value. */
+            let properties = keyframeable_properties_at(&current_props, &current_keyframes, at, &touched_paths);
             let before = begin_history_change(backend, &timeline, false)?;
             let clip = timeline.clips.iter_mut().find(|clip| clip.id == id)
                 .ok_or_else(|| format!("Clip {id} was not found"))?;
@@ -3040,8 +3065,16 @@ fn dispatch(request: Value) -> Result<Value, String> {
             let list = keyframes.as_array_mut().ok_or("Clip keyframes are invalid")?;
             if let Some(existing) = list.iter_mut().find(|keyframe| (keyframe["time"].as_f64().unwrap_or(-1.0) - at).abs() < 0.0001) {
                 existing["values"] = request["values"].clone();
+                for (path, value) in properties {
+                    set_keyframe_property_value(existing, &path, value);
+                }
             } else {
-                list.push(json!({"time": at, "values": request["values"].clone(), "curve": [0.3333, 0.3333, 0.6667, 0.6667]}));
+                let properties: Vec<Value> = properties.into_iter()
+                    .take(MAX_KEYFRAME_PROPERTIES)
+                    .map(|(path, value)| json!({"path": path, "value": value}))
+                    .collect();
+                list.push(json!({"time": at, "values": request["values"].clone(),
+                    "properties": properties, "curve": [0.3333, 0.3333, 0.6667, 0.6667]}));
             }
             list.sort_by(|a, b| a["time"].as_f64().unwrap_or(0.0).total_cmp(&b["time"].as_f64().unwrap_or(0.0)));
             commit_history_change(backend, before)?;
@@ -3142,9 +3175,12 @@ fn dispatch(request: Value) -> Result<Value, String> {
             let id = request["id"].as_str().ok_or("Clip id is required")?;
             let path = request["path"].as_str().ok_or("Property path is required")?;
             let value = request["value"].clone();
+            let previous_value = timeline.clips.iter().find(|clip| clip.id == id)
+                .and_then(|clip| clip.extra.get("props"))
+                .and_then(|props| json_value_at_path(props, path)).cloned();
             set_timeline_clip_property(&mut timeline, id, path, value.clone())?;
             if let Some(at) = request["at"].as_f64().filter(|value| value.is_finite()) {
-                update_keyframe_property(&mut timeline, id, path, value, at);
+                update_keyframe_property_with_previous(&mut timeline, id, path, value, at, previous_value);
             }
             commit_history_change(backend, before)?;
             let speed_edit = path.strip_prefix("props.").unwrap_or(path) == "transform.speed";
@@ -3179,9 +3215,14 @@ fn dispatch(request: Value) -> Result<Value, String> {
                 let shared = is_group_shared_property(path) && group_id.is_some();
                 for (index, clip) in &mut working {
                     if *index == selected_index || shared {
+                        let previous_value = if *index == selected_index {
+                            clip.extra.get("props").and_then(|props| json_value_at_path(props, path)).cloned()
+                        } else { None };
                         set_clip_property(clip, path, value.clone())?;
                         if *index == selected_index {
-                            if let Some(at) = at { update_keyframe_property_on_clip(clip, path, value.clone(), at); }
+                            if let Some(at) = at {
+                                update_keyframe_property_on_clip_with_previous(clip, path, value.clone(), at, previous_value);
+                            }
                         }
                     }
                 }
@@ -3236,28 +3277,128 @@ fn keyframe_value_name(path: &str) -> Option<&'static str> {
     }
 }
 
+const MAX_KEYFRAME_PROPERTIES: usize = 64;
+
+fn keyframe_property_path(path: &str, value: &Value) -> Option<String> {
+    let path = path.strip_prefix("props.").unwrap_or(path);
+    if path.is_empty() || path.len() >= 128 || path.split('.').any(|part| part.is_empty()) ||
+        !(path.starts_with("transform.") || path.starts_with("colors.") ||
+          path.starts_with("effects.") || path.starts_with("text.")) ||
+        keyframe_value_name(path).is_some() ||
+        path == "transform.speed" || path.ends_with(".linked") ||
+        path == "colors.hsl.selected" || path == "effects.blur.mode" ||
+        matches!(path, "text.isTitle" | "text.isSubtitle" | "text.sourceClipId" |
+            "text.content" | "text.fontName" | "text.fontPath") {
+        return None;
+    }
+    if matches!(path, "text.x" | "text.y" | "text.boxW" | "text.boxH" | "text.color") {
+        return None;
+    }
+    if value.as_f64().is_some_and(f64::is_finite) || value.is_boolean() {
+        Some(path.to_owned())
+    } else {
+        None
+    }
+}
+
+fn collect_changed_keyframeable_properties(old: &Value, new: &Value, prefix: &str, out: &mut Vec<(String, Value)>) {
+    let Some(object) = new.as_object() else { return; };
+    for (name, child) in object {
+        if out.len() >= MAX_KEYFRAME_PROPERTIES { break; }
+        let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
+        if keyframe_property_path(&path, child).is_some() {
+            if old.get(name) != Some(child) {
+                let value = child.as_bool().map(|enabled| json!(if enabled { 1.0 } else { 0.0 }))
+                    .or_else(|| child.as_f64().filter(|number| number.is_finite()).map(|number| json!(number)));
+                if let Some(value) = value { out.push((path, value)); }
+            }
+        } else if child.is_object() {
+            collect_changed_keyframeable_properties(old.get(name).unwrap_or(&Value::Null), child, &path, out);
+        }
+    }
+}
+
+fn keyframeable_properties_at(props: &Value, keyframes: &Value, at: f64, touched_paths: &[String]) -> Vec<(String, Value)> {
+    let resolved = renderer::resolve_keyframed_props(props, keyframes, at);
+    let mut properties = Vec::new();
+    for path in touched_paths {
+        if properties.len() >= MAX_KEYFRAME_PROPERTIES { break; }
+        let Some(value) = json_value_at_path(&resolved, path) else { continue; };
+        if keyframe_property_path(path, value).is_none() { continue; }
+        let value = value.as_bool().map(|enabled| json!(if enabled { 1.0 } else { 0.0 }))
+            .or_else(|| value.as_f64().filter(|number| number.is_finite()).map(|number| json!(number)));
+        if let Some(value) = value { properties.push((path.clone(), value)); }
+    }
+    properties
+}
+
+fn set_keyframe_property_value(keyframe: &mut Value, path: &str, value: Value) {
+    if !keyframe["properties"].is_array() { keyframe["properties"] = json!([]); }
+    let Some(properties) = keyframe["properties"].as_array_mut() else { return; };
+    if let Some(property) = properties.iter_mut().find(|property| property["path"].as_str() == Some(path)) {
+        property["value"] = value;
+    } else if properties.len() < MAX_KEYFRAME_PROPERTIES {
+        properties.push(json!({"path": path, "value": value}));
+    }
+}
+
+fn mark_keyframe_property_touched(clip: &mut Clip, path: &str, value: &Value) {
+    let Some(property_path) = keyframe_property_path(path, value) else { return; };
+    if keyframe_value_name(&property_path).is_some() { return; }
+    let paths = clip.extra.entry("_keyframeEditedPaths".into()).or_insert_with(|| json!([]));
+    if !paths.is_array() { *paths = json!([]); }
+    let Some(paths) = paths.as_array_mut() else { return; };
+    if paths.iter().filter_map(Value::as_str).any(|existing| existing == property_path) { return; }
+    if paths.len() < MAX_KEYFRAME_PROPERTIES { paths.push(json!(property_path)); }
+}
+
+fn json_value_at_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
+    let path = path.strip_prefix("props.").unwrap_or(path);
+    let mut value = root;
+    for part in path.split('.') { value = value.get(part)?; }
+    Some(value)
+}
+
 fn update_keyframe_property_on_clip(clip: &mut Clip, path: &str, value: Value, at: f64) {
+    update_keyframe_property_on_clip_with_previous(clip, path, value, at, None);
+}
+
+fn update_keyframe_property_on_clip_with_previous(
+    clip: &mut Clip, path: &str, value: Value, at: f64, previous_value: Option<Value>,
+) {
     let field = keyframe_value_name(path);
     let property_path = path.strip_prefix("props.").unwrap_or(path);
     let numeric_value = value.as_f64().filter(|value| value.is_finite());
-    if field.is_none() && (numeric_value.is_none() || property_path == "transform.speed" ||
-        property_path == "colors.hsl.selected") { return; }
+    let stored_value = numeric_value.map(|number| json!(number))
+        .or_else(|| value.as_bool().map(|enabled| json!(if enabled { 1.0 } else { 0.0 })));
+    if field.is_none() && (stored_value.is_none() || keyframe_property_path(property_path, &value).is_none()) { return; }
+    if field.is_none() { mark_keyframe_property_touched(clip, property_path, &value); }
     /* Never let inspector edits create animation markers outside their clip. */
     let at = at.clamp(clip.start, clip.end());
     let Some(list) = clip.extra.get_mut("keyframes").and_then(Value::as_array_mut) else { return; };
+    if field.is_none() && !list.iter().any(|keyframe| keyframe["properties"].as_array().is_some_and(|properties|
+        properties.iter().any(|property| property["path"].as_str().is_some_and(|candidate|
+            candidate.strip_prefix("props.").unwrap_or(candidate) == property_path)))) {
+        let previous_value = previous_value.or_else(|| property_path.ends_with(".enabled").then_some(json!(false)));
+        if let Some(previous_value) = previous_value {
+            let previous = previous_value.as_bool().map(|enabled| json!(if enabled { 1.0 } else { 0.0 }))
+                .or_else(|| previous_value.as_f64().filter(|number| number.is_finite()).map(|number| json!(number)));
+            if let Some(previous) = previous {
+                if let Some(keyframe) = list.iter_mut()
+                    .filter(|keyframe| keyframe["time"].as_f64().unwrap_or(f64::INFINITY) < at - 0.00005)
+                    .max_by(|a, b| a["time"].as_f64().unwrap_or(0.0).total_cmp(&b["time"].as_f64().unwrap_or(0.0))) {
+                    set_keyframe_property_value(keyframe, property_path, previous);
+                }
+            }
+        }
+    }
     if let Some(keyframe) = list.iter_mut().find(|keyframe|
         (keyframe["time"].as_f64().unwrap_or(f64::NEG_INFINITY) - at).abs() <= 0.00005) {
         if let Some(field) = field {
             if !keyframe["values"].is_object() { keyframe["values"] = json!({}); }
             keyframe["values"][field] = value;
         } else {
-            if !keyframe["properties"].is_array() { keyframe["properties"] = json!([]); }
-            let properties = keyframe["properties"].as_array_mut().expect("properties array was just initialized");
-            if let Some(property) = properties.iter_mut().find(|property| property["path"].as_str() == Some(property_path)) {
-                property["value"] = json!(numeric_value.unwrap());
-            } else if properties.len() < 24 {
-                properties.push(json!({"path": property_path, "value": numeric_value.unwrap()}));
-            }
+            set_keyframe_property_value(keyframe, property_path, stored_value.unwrap());
         }
     } else if !list.is_empty() {
         /* Inspector edits on an animated property must land on the playhead.
@@ -3274,7 +3415,7 @@ fn update_keyframe_property_on_clip(clip: &mut Clip, path: &str, value: Value, a
         } else {
             list.push(json!({
                 "time": at,
-                "properties": [{"path": property_path, "value": numeric_value.unwrap()}],
+                "properties": [{"path": property_path, "value": stored_value.unwrap()}],
                 "curve": [0.3333, 0.3333, 0.6667, 0.6667]
             }));
         }
@@ -3282,9 +3423,11 @@ fn update_keyframe_property_on_clip(clip: &mut Clip, path: &str, value: Value, a
     }
 }
 
-fn update_keyframe_property(timeline: &mut Timeline, id: &str, path: &str, value: Value, at: f64) {
+fn update_keyframe_property_with_previous(
+    timeline: &mut Timeline, id: &str, path: &str, value: Value, at: f64, previous_value: Option<Value>,
+) {
     if let Some(clip) = timeline.clips.iter_mut().find(|clip| clip.id == id) {
-        update_keyframe_property_on_clip(clip, path, value, at);
+        update_keyframe_property_on_clip_with_previous(clip, path, value, at, previous_value);
     }
 }
 

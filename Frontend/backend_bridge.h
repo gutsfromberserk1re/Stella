@@ -1211,8 +1211,8 @@ static bool PlutoTimelineUpdateTitleClip(const char *clipId, const char *path, c
     PlutoJsonEscape(clipId, escapedId, sizeof(escapedId));
     PlutoJsonEscape(path, escapedPath, sizeof(escapedPath));
     int n = snprintf(request, sizeof(request),
-        "{\"command\":\"timeline_update_title_clip\",\"id\":\"%s\",\"path\":\"%s\",\"text\":%s,\"live\":%s}",
-        escapedId, escapedPath, textJson, live ? "true" : "false");
+        "{\"command\":\"timeline_update_title_clip\",\"id\":\"%s\",\"path\":\"%s\",\"text\":%s,\"at\":%.6f,\"live\":%s}",
+        escapedId, escapedPath, textJson, gPlayhead, live ? "true" : "false");
     if (n <= 0 || (size_t)n >= sizeof(request)) return false;
     bool okay;
     if (live) {
