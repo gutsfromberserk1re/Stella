@@ -316,3 +316,36 @@ jobs:
           name: Stella-Windows-x64-full
           path: ci-build/out/dist/*
           if-no-files-found: error
+
+      # Keep the existing ZIP-style package artifacts and publish the same full
+      # runtime as a regular per-user Windows installer as an additional artifact.
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress --yes
+
+      - name: Build Stella installer
+        shell: pwsh
+        run: |
+          $candidates = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          )
+          $iscc = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $iscc) { throw 'Inno Setup compiler (ISCC.exe) was not found after installation.' }
+          Push-Location Installer
+          try {
+            & $iscc 'Stella.iss'
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+          if (-not (Test-Path -LiteralPath 'ci-build\out\installer\Stella-Setup-x64.exe')) {
+            throw 'Stella installer output was not created.'
+          }
+
+      - name: Upload Stella installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stella-Windows-x64-Installer
+          path: ci-build/out/installer/Stella-Setup-x64.exe
+          if-no-files-found: error
