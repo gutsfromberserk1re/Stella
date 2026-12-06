@@ -905,6 +905,26 @@ static bool PlutoSyncTimeline(const char *json) {
             PlutoJsonNumberRange(begin, end, "dur", &duration);
             clip->sourceOffset = PlutoReadNumber(begin, end, "sourceOffset", 0.f);
             clip->sourceDuration = PlutoReadNumber(begin, end, "sourceDuration", 0.f);
+            {
+                const char *rampKey = strstr(begin, "\"speedRamp\":[");
+                if (rampKey && rampKey < end) {
+                    const char *rp = rampKey + strlen("\"speedRamp\":[");
+                    while (rp < end && *rp != ']' && clip->speedRampCount < 32) {
+                        const char *ob = strchr(rp, '{');
+                        const char *oe = ob ? strchr(ob, '}') : NULL;
+                        if (!ob || !oe || oe >= end) break;
+                        double rt = 0.0, rs = 1.0;
+                        if (PlutoJsonNumberRange(ob, oe + 1, "t", &rt) && PlutoJsonNumberRange(ob, oe + 1, "s", &rs) &&
+                            isfinite(rt) && isfinite(rs)) {
+                            clip->speedRamp[clip->speedRampCount][0] = (float)rt;
+                            clip->speedRamp[clip->speedRampCount][1] = (float)rs;
+                            clip->speedRampCount++;
+                        }
+                        rp = oe + 1;
+                        while (rp < end && (*rp == ',' || *rp == ' ')) rp++;
+                    }
+                }
+            }
             clip->baseTransform[0] = PlutoReadNumber(begin, end, "props.transform.position.x", 0.f);
             clip->baseTransform[1] = PlutoReadNumber(begin, end, "props.transform.position.y", 0.f);
             clip->baseTransform[2] = PlutoReadNumber(begin, end, "props.transform.scale.w", 100.f);

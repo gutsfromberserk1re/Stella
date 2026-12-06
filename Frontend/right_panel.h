@@ -1348,7 +1348,19 @@ static void TransformView(void) {
         /* Playback speed sits directly below Opacity; Crop/Distort remain lower. */
         CLAY_AUTO_ID({.layout = {COLM, .sizing = {GROW, FIT}, .childGap = 7}}) {
             CLAY_AUTO_ID({.layout = {.sizing = {GROW, FIX(28)}, .childAlignment = AL_Y}}) {
-                RightPanelTx("Speed", 18, C_TEXT, 0);
+                /* Double-click the word "Speed" to open the speed ramp next to the timeline. */
+                Clay_ElementId speedLabelId = CLAY_ID("SpeedLabel");
+                CLAY(speedLabelId, {.layout = {.sizing = {FIT, FIT}}}) { RightPanelTx("Speed", 18, C_TEXT, 0); }
+                {
+                    static double lastSpeedLabelClick = -10.0;
+                    bool overLabel = Clay_PointerOver(speedLabelId);
+                    if (overLabel) gHand = true;
+                    if (overLabel && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                        double now = GetTime();
+                        if (now - lastSpeedLabelClick < .35) { gRampOpen = !gRampOpen; lastSpeedLabelClick = -10.0; }
+                        else lastSpeedLabelClick = now;
+                    }
+                }
                 HSPACE
                 float speedValue = gSpeed;
                 Clay_ElementId speedValueId = CLAY_ID("SpeedValue");

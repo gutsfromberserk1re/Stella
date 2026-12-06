@@ -1053,6 +1053,7 @@ static void TopBar(void) {
 #include "center_panel.h"
 #include "right_panel.h"
 #include "timeline.h"
+#include "speed_ramp.h"
 #include "export_panel.h"
 
 static void DrawRecoveryPrompt(void) {
@@ -1149,7 +1150,10 @@ static Clay_RenderCommandArray BuildUI(void) {
                 RightPanel();
             }
             Splitter(2);
-            Timeline();
+            CLAY(CLAY_ID("TimelineRow"), {.layout = {.sizing = {GROW, CLAY_SIZING_FIXED(gTimeH)}}}) {
+                Timeline();
+                SpeedRampPanel();
+            }
             if (STELLA_GRAPH_EDITOR_ENABLED && gCurveEditorOpen && gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
                 Clay_ElementId curveSplitId = CLAY_ID("CurveDockResize");
                 Bs curveSplitState = Interact(curveSplitId);
@@ -1712,6 +1716,7 @@ int main(void) {
         BeginDrawing();
         ClearBackground((Color){7, 7, 8, 255});
         RenderUI(cmds);
+        DrawSpeedRamp();
         DrawTextFontMenuOverlay();
         DrawPreviewQualityDropdown();
         DrawPreviewFpsDropdown();

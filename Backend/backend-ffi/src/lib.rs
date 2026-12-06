@@ -1744,12 +1744,18 @@ fn render_wgpu_export_frame(
         let adjustment_mask = adjustment_mask_for_clip(clip, &timeline.clips, frame_at);
         let speed = props.pointer("/transform/speed").and_then(Value::as_f64)
             .unwrap_or(1.0).clamp(0.25, 10.0);
+        let speed_ramp = speed_ramp_points(base_props);
+        let speed = if speed_ramp.is_some() { clip_mean_speed(base_props) } else { speed };
         let source_time = if let Some(duration) = transition_source_context.get(&clip.id) {
             if frame_at < clip.start {
                 transition_preroll_source_time(source_offset, *duration * speed, (frame_at - (clip.start - duration)) * speed)
             } else {
                 transition_postroll_source_offset(source_offset, *duration * speed) + (frame_at - clip.start).max(0.0) * speed
             }
+        } else if let Some(points) = &speed_ramp {
+            let span = clip.duration.max(1e-9);
+            let u = ((frame_at - clip.start) / span).clamp(0.0, 1.0);
+            (source_offset + span * speed_ramp_integral(points, u)).max(0.0)
         } else {
             (source_offset + (frame_at - clip.start) * speed).max(0.0)
         };
@@ -2464,12 +2470,15 @@ impl PreviewEngine {
         let mut visible_active = Vec::with_capacity(active.len());
         let mut layer_uniforms = Vec::with_capacity(active.len());
         let mut source_speeds = Vec::with_capacity(active.len());
+        let mut source_ramps: Vec<Option<Vec<(f64, f64)>>> = Vec::with_capacity(active.len());
         for clip in active.iter().copied() {
             let props = effective_props_for_clip(clip, &timeline.clips, frame_at);
             let base_props = clip.extra.get("props").unwrap_or(&Value::Null);
             let adjustment_mask = adjustment_mask_for_clip(clip, &timeline.clips, frame_at);
             let speed = props.pointer("/transform/speed").and_then(Value::as_f64)
                 .unwrap_or(1.0).clamp(0.25, 10.0);
+            let speed_ramp = speed_ramp_points(base_props);
+            let speed = if speed_ramp.is_some() { clip_mean_speed(base_props) } else { speed };
             let keyframes = clip.extra.get("keyframes").unwrap_or(&Value::Null);
             let transition = incoming_transitions.get(&clip.id).map(|(kind, duration)| {
                 (kind.as_str(), ((frame_at - (clip.start - duration)) / duration.max(1e-9)) as f32)
@@ -2486,6 +2495,7 @@ impl PreviewEngine {
             visible_active.push(clip);
             layer_uniforms.push(uniforms);
             source_speeds.push(speed);
+            source_ramps.push(speed_ramp);
         }
         active = visible_active;
 
@@ -2525,10 +2535,20 @@ impl PreviewEngine {
                 } else {
                     transition_postroll_source_offset(source_offset, *duration * speed) + (frame_at - clip.start).max(0.0) * speed
                 }
+            } else if let Some(points) = &source_ramps[layer_index] {
+                let span = clip.duration.max(1e-9);
+                let u = ((frame_at - clip.start) / span).clamp(0.0, 1.0);
+                (source_offset + span * speed_ramp_integral(points, u)).max(0.0)
             } else {
                 (source_offset + (frame_at - clip.start) * speed).max(0.0)
             };
-            let remaining = (clip.end() - frame_at).max(0.0) * speed;
+            let remaining = if let Some(points) = &source_ramps[layer_index] {
+                let span = clip.duration.max(1e-9);
+                let u = ((frame_at - clip.start) / span).clamp(0.0, 1.0);
+                span * (speed_ramp_integral(points, 1.0) - speed_ramp_integral(points, u))
+            } else {
+                (clip.end() - frame_at).max(0.0) * speed
+            };
             let uniforms = layer_uniforms[layer_index];
             // Decode close to the layer's displayed pixel size. A 15% picture-in-picture
             // clip needs far fewer source pixels than a full-canvas background. Keep a
@@ -3362,6 +3382,71 @@ fn collect_changed_keyframeable_properties(old: &Value, new: &Value, prefix: &st
     }
 }
 
+/* ---- Speed ramp -------------------------------------------------------
+   props.transform.speedRamp = [{"t": 0..1, "s": speed multiplier}, ...]
+   `t` is the normalised position along the clip on the timeline. Between two
+   points the speed eases with a smoothstep in log-speed space; the Stella
+   frontend draws exactly the same curve. Source time is the integral of it. */
+fn speed_ramp_points(props: &Value) -> Option<Vec<(f64, f64)>> {
+    let array = props.pointer("/transform/speedRamp")?.as_array()?;
+    let mut points: Vec<(f64, f64)> = array.iter().filter_map(|point| {
+        let t = point["t"].as_f64()?;
+        let s = point["s"].as_f64()?;
+        (t.is_finite() && s.is_finite()).then(|| (t.clamp(0.0, 1.0), s.clamp(0.1, 10.0)))
+    }).collect();
+    if points.len() < 2 { return None; }
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(points)
+}
+
+fn speed_ramp_rate(points: &[(f64, f64)], u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
+    if u <= points[0].0 { return points[0].1; }
+    for pair in points.windows(2) {
+        let (t0, s0) = pair[0];
+        let (t1, s1) = pair[1];
+        if u <= t1 {
+            let f = ((u - t0) / (t1 - t0).max(1e-9)).clamp(0.0, 1.0);
+            let eased = f * f * (3.0 - 2.0 * f);
+            return (s0.ln() + (s1.ln() - s0.ln()) * eased).exp();
+        }
+    }
+    points[points.len() - 1].1
+}
+
+/* Integral of the rate from 0 to u (u normalised): source seconds per timeline second, summed. */
+fn speed_ramp_integral(points: &[(f64, f64)], u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
+    let mut bounds = vec![0.0];
+    bounds.extend(points.iter().map(|p| p.0));
+    bounds.push(1.0);
+    let mut total = 0.0;
+    for pair in bounds.windows(2) {
+        let a = pair[0];
+        if a >= u { break; }
+        let b = pair[1].min(u);
+        if b <= a { continue; }
+        const STEPS: usize = 24;
+        let h = (b - a) / STEPS as f64;
+        let mut sum = speed_ramp_rate(points, a) + speed_ramp_rate(points, b);
+        for i in 1..STEPS {
+            let weight = if i % 2 == 1 { 4.0 } else { 2.0 };
+            sum += weight * speed_ramp_rate(points, a + h * i as f64);
+        }
+        total += sum * h / 3.0;
+    }
+    total
+}
+
+/* Average playback speed of a clip: the ramp's mean, or the constant speed. */
+fn clip_mean_speed(props: &Value) -> f64 {
+    match speed_ramp_points(props) {
+        Some(points) => speed_ramp_integral(&points, 1.0).clamp(0.05, 10.0),
+        None => props.pointer("/transform/speed").and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0).clamp(0.25, 10.0),
+    }
+}
+
 fn keyframeable_properties_at(props: &Value, keyframes: &Value, at: f64, touched_paths: &[String]) -> Vec<(String, Value)> {
     let resolved = renderer::resolve_keyframed_props(props, keyframes, at);
     let mut properties = Vec::new();
@@ -3498,12 +3583,24 @@ fn set_clip_property(clip: &mut Clip, path: &str, value: Value) -> Result<(), St
     // Changing playback speed changes how long the clip is on the timeline:
     // the same source span now takes span / speed seconds.
     let speed_edit = path == "transform.speed";
-    let old_speed = props.pointer("/transform/speed").and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0).clamp(0.25, 10.0);
+    let ramp_edit = path == "transform.speedRamp";
+    let old_speed = clip_mean_speed(&props);
     let new_speed = value.as_f64().filter(|v| v.is_finite() && *v > 0.0).map(|v| v.clamp(0.25, 10.0));
     let value = match (speed_edit, new_speed) { (true, Some(v)) => json!(v), _ => value };
     set_json_path(&mut props, &parts, value);
+    /* A plain speed edit replaces any speed ramp. */
+    if speed_edit && new_speed.is_some() {
+        if let Some(transform) = props.get_mut("transform").and_then(Value::as_object_mut) {
+            transform.remove("speedRamp");
+        }
+    }
+    let new_mean = if ramp_edit { Some(clip_mean_speed(&props)) } else { None };
     clip.extra.insert("props".into(), props);
+    if let Some(new_mean) = new_mean {
+        /* Same source span, new average speed: the clip gets shorter or longer. */
+        let source_span = clip.duration * old_speed;
+        clip.duration = (source_span / new_mean).max(0.05);
+    }
     if speed_edit {
         if let Some(new_speed) = new_speed {
             let source_span = clip.duration * old_speed;
@@ -3528,7 +3625,7 @@ fn set_timeline_clip_property(timeline: &mut Timeline, id: &str, path: &str, val
     } else { vec![selected] };
     let mut updated = Vec::with_capacity(indices.len());
     let mut indices = indices;
-    if path.strip_prefix("props.").unwrap_or(path) == "transform.speed" {
+    if matches!(path.strip_prefix("props.").unwrap_or(path), "transform.speed" | "transform.speedRamp") {
         if let Some(linked) = timeline.clips[selected].linked_clip_id.clone() {
             if let Some(li) = timeline.clips.iter().position(|c| c.id == linked) {
                 if !indices.contains(&li) { indices.push(li); }

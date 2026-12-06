@@ -440,7 +440,7 @@ static Rectangle gLFadeR; static float gLFadeA;      /* fade overlay while switc
 /* resizable panels (defaults already include the FIX() +2.25 so the look is unchanged) */
 #define LEFT_MIN   250.f
 #define LEFT_MAX   440.f
-#define RIGHT_MIN  376.25f   /* inspector cards are laid out for this width, so it can only grow */
+#define RIGHT_MIN  388.25f   /* inspector cards are laid out for this width, so it can only grow */
 #define RIGHT_MAX  520.f
 #define TL_MIN     200.f
 #define TL_MAX     560.f
@@ -455,6 +455,7 @@ static int   gResize;                                 /* cursor: 0 normal, 1 hor
 static float gNum[4] = {0, 0, 100, 100};              /* X, Y, W, H */
 static float gMini[8];                                /* crop/distort numeric fields */
 static float gRot, gRotT; static bool gRotDrag;
+static bool gRampOpen;           /* speed ramp panel next to the timeline */
 static float gSpeed = 1.0f;       /* playback multiplier: 0.25x..10x */
 #define NSL 48
 static float gSl[NSL], gSlT[NSL]; static bool gSlDrag[NSL]; /* slider 0..1 (0 = opacity, 40/41 = fades) */
@@ -646,6 +647,8 @@ typedef struct {
     bool hasAudio, audioFadeIn, audioFadeOut, isSubtitle, isTitle, isAdjustment, hasMask;
     TimelineKeyframeUi *keyframes; /* heap array, grown on demand: no keyframe limit */
     int keyframeCount, keyframeCap;
+    float speedRamp[32][2]; /* {t, speed} points of props.transform.speedRamp */
+    int speedRampCount;
 } TimelineClipUi;
 static bool gTimelineClipDeclared[MAX_TIMELINE_CLIPS];
 static int gKeyframeDragClip = -1, gKeyframeDragIndex = -1;
