@@ -1891,6 +1891,11 @@ static void DrawTimelineKeyframeDiamond(Vector2 center, float radius, Color fill
         Tri(outer[i], outer[next], inner[i], fill);
         Tri(outer[next], inner[next], inner[i], fill);
     }
+    /* Fill the center as well, so the keyframe remains easy to spot over clip art. */
+    for (int i = 0; i < 32; i++) {
+        int next = (i + 1) & 31;
+        Tri(center, inner[i], inner[next], fill);
+    }
 }
 
 static void RenderUI(Clay_RenderCommandArray cmds) {
@@ -1972,7 +1977,6 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
         FillRR(ghost, 6, (Color){255, 255, 255, 24});
         StrokeRR(ghost, 6, 1.f, (Color){220, 226, 244, 130});
     }
-    if (gPH) DrawTimelinePlayhead(gPHPos.x, gPHPos.y - 4.f, gPHLen);
     /* Keyframe diamonds are an overlay pass so clip titles, thumbnails and
        other timeline content can never paint over them. */
     {
@@ -2012,6 +2016,8 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
         }
         if (viewportBox.width > 0.f && viewportBox.height > 0.f) EndScissorMode();
     }
+    /* Draw the playhead over the keyframe markers so it stays visible at intersections. */
+    if (gPH) DrawTimelinePlayhead(gPHPos.x, gPHPos.y - 4.f, gPHLen);
     for (int i = 0; i < gTransitionButtonCount; i++) {
         TransitionButton *button = &gTransitionButtons[i];
         Rectangle r = button->rect;                       /* 24px badge centred on the cut */
