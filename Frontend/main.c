@@ -1534,6 +1534,16 @@ int main(void) {
                 if (IsKeyPressed(KEY_S)) PlutoTimelineSnap(!gTimelineSnap);
             }
         }
+        if (gEditValueId == 0 && !textEntryOwnsKeyboard &&
+            gShiftDown && !gCtrlDown && !altDown && IsKeyPressed(KEY_Q) &&
+            gTimelineSelected >= 0 && gTimelineSelected < gTimelineClipCount) {
+            PlutoTimelineEndPropertyEdit();
+            if (PlutoTimelineAddKeyframe(gPlayhead)) {
+                gSelectedKeyframeClip = gTimelineSelected;
+                gSelectedKeyframeTime = gPlayhead;
+                TimelineCurveGraphRangeInvalidate();
+            }
+        }
         bool kPressed = IsKeyPressed(KEY_K);
         bool kShift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
         if (gEditValueId == 0 && !textEntryOwnsKeyboard && !gTimelinePlaying && kPressed) {

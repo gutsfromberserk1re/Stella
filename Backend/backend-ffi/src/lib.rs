@@ -3493,7 +3493,7 @@ fn update_keyframe_property_on_clip(clip: &mut Clip, path: &str, value: Value, a
 }
 
 fn update_keyframe_property_on_clip_with_previous(
-    clip: &mut Clip, path: &str, value: Value, at: f64, previous_value: Option<Value>,
+    clip: &mut Clip, path: &str, value: Value, at: f64, _previous_value: Option<Value>,
 ) {
     let field = keyframe_value_name(path);
     let property_path = path.strip_prefix("props.").unwrap_or(path);
@@ -3502,54 +3502,34 @@ fn update_keyframe_property_on_clip_with_previous(
         .or_else(|| value.as_bool().map(|enabled| json!(if enabled { 1.0 } else { 0.0 })));
     if field.is_none() && (stored_value.is_none() || keyframe_property_path(property_path, &value).is_none()) { return; }
     if field.is_none() { mark_keyframe_property_touched(clip, property_path, &value); }
-    /* Never let inspector edits create animation markers outside their clip. */
+    /* Inspector edits update an explicitly placed keyframe at this time, but
+       never create a keyframe or add a new inspector channel to another tab's key. */
     let at = at.clamp(clip.start, clip.end());
     let Some(list) = clip.extra.get_mut("keyframes").and_then(Value::as_array_mut) else { return; };
-    if field.is_none() && !list.iter().any(|keyframe| keyframe["properties"].as_array().is_some_and(|properties|
-        properties.iter().any(|property| property["path"].as_str().is_some_and(|candidate|
-            candidate.strip_prefix("props.").unwrap_or(candidate) == property_path)))) {
-        let previous_value = previous_value.or_else(|| property_path.ends_with(".enabled").then_some(json!(false)));
-        if let Some(previous_value) = previous_value {
-            let previous = previous_value.as_bool().map(|enabled| json!(if enabled { 1.0 } else { 0.0 }))
-                .or_else(|| previous_value.as_f64().filter(|number| number.is_finite()).map(|number| json!(number)));
-            if let Some(previous) = previous {
-                if let Some(keyframe) = list.iter_mut()
-                    .filter(|keyframe| keyframe["time"].as_f64().unwrap_or(f64::INFINITY) < at - 0.00005)
-                    .max_by(|a, b| a["time"].as_f64().unwrap_or(0.0).total_cmp(&b["time"].as_f64().unwrap_or(0.0))) {
-                    set_keyframe_property_value(keyframe, property_path, previous);
-                }
-            }
-        }
-    }
+    let tab = if field.is_some() { "transform" } else {
+        property_path.split('.').next().unwrap_or("")
+    };
     if let Some(keyframe) = list.iter_mut().find(|keyframe|
-        (keyframe["time"].as_f64().unwrap_or(f64::NEG_INFINITY) - at).abs() <= 0.00005) {
+        (keyframe["time"].as_f64().unwrap_or(f64::NEG_INFINITY) - at).abs() <= 0.00005 &&
+        keyframe_has_inspector_tab(keyframe, tab)) {
         if let Some(field) = field {
             if !keyframe["values"].is_object() { keyframe["values"] = json!({}); }
             keyframe["values"][field] = value;
         } else {
             set_keyframe_property_value(keyframe, property_path, stored_value.unwrap());
         }
-    } else if !list.is_empty() {
-        /* Inspector edits on an animated property must land on the playhead.
-           Without a key here, the next animation evaluation restores the
-           interpolated value and makes the edit look like it was ignored. */
-        if let Some(field) = field {
-            let mut values = serde_json::Map::new();
-            values.insert(field.to_owned(), value);
-            list.push(json!({
-                "time": at,
-                "values": Value::Object(values),
-                "curve": [0.3333, 0.3333, 0.6667, 0.6667]
-            }));
-        } else {
-            list.push(json!({
-                "time": at,
-                "properties": [{"path": property_path, "value": stored_value.unwrap()}],
-                "curve": [0.3333, 0.3333, 0.6667, 0.6667]
-            }));
-        }
-        list.sort_by(|a, b| a["time"].as_f64().unwrap_or(0.0).total_cmp(&b["time"].as_f64().unwrap_or(0.0)));
     }
+}
+
+fn keyframe_has_inspector_tab(keyframe: &Value, tab: &str) -> bool {
+    if tab == "transform" && keyframe["values"].as_object().is_some_and(|values| !values.is_empty()) {
+        return true;
+    }
+    let prefix = format!("{tab}.");
+    keyframe["properties"].as_array().is_some_and(|properties| properties.iter().any(|property| {
+        property["path"].as_str().is_some_and(|path|
+            path.strip_prefix("props.").unwrap_or(path).starts_with(&prefix))
+    }))
 }
 
 fn update_keyframe_property_with_previous(

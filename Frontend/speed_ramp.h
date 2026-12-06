@@ -8,13 +8,17 @@
 #define RAMP_MAX_PTS   32
 #define RAMP_MIN_SPEED 0.1f
 #define RAMP_MAX_SPEED 10.f
-#define RAMP_MAX_ZOOM  40.f
+#define RAMP_MIN_ZOOM_CAP 40.f   /* the real cap grows with clip length so you can reach single frames */
 
 static float gRampSlide;                    /* 0 closed .. 1 open (animated) */
 static float gRampZoom = 1.f, gRampView = 0.f;   /* visible window: [view, view + 1/zoom] */
 static float gRampPts[RAMP_MAX_PTS][2];     /* working copy: {t, speed} */
 static int   gRampN, gRampSel = -1, gRampDrag = -1;
 static bool  gRampScrub, gRampDragMoved, gRampZoomDrag;
+static bool  gRampHand, gRampPan;           /* hand tool toggle / panning in progress */
+static int   gRampPanButton = MOUSE_BUTTON_LEFT;
+static float gRampMaxZoom = RAMP_MIN_ZOOM_CAP;
+static Vector2 gRampLastM, gRampPointPx;    /* last mouse position / dragged point's on-screen position */
 static char  gRampClipId[64];
 
 static float RampPanelFullWidth(void) {
@@ -55,15 +59,15 @@ static float RampSpeedAtY(Rectangle pl, float y) {
     float t = 1.f - (y - pl.y - 26.f) / fmaxf(1.f, pl.height - 52.f);
     return powf(10.f, Clampf(t, 0.f, 1.f) * 2.f - 1.f);
 }
-static float RampXOf(Rectangle pl, float u) { return pl.x + (u - gRampView) * gRampZoom * pl.width; }
-static float RampUAtX(Rectangle pl, float x) { return gRampView + (x - pl.x) / (gRampZoom * pl.width); }
+static float RampXOf(Rectangle pl, float u) { return (float)(pl.x + ((double)u - (double)gRampView) * (double)gRampZoom * (double)pl.width); }
+static float RampUAtX(Rectangle pl, float x) { return (float)((double)gRampView + ((double)x - (double)pl.x) / ((double)gRampZoom * (double)pl.width)); }
 static void RampClampView(void) { gRampView = Clampf(gRampView, 0.f, fmaxf(0.f, 1.f - 1.f / gRampZoom)); }
 
 /* Zoom while keeping `anchorU` at the same place on screen. */
 static void RampSetZoom(float zoom, float anchorU) {
     float oldSpan = 1.f / gRampZoom;
     float frac = oldSpan > 0.f ? (anchorU - gRampView) / oldSpan : .5f;
-    gRampZoom = Clampf(zoom, 1.f, RAMP_MAX_ZOOM);
+    gRampZoom = Clampf(zoom, 1.f, gRampMaxZoom);
     gRampView = anchorU - frac / gRampZoom;
     RampClampView();
 }
@@ -88,13 +92,13 @@ static void RampSync(TimelineClipUi *clip) {
 }
 
 static bool RampCommit(TimelineClipUi *clip, bool clear) {
-    char id[128], request[3072];
+    char id[128], request[3584];
     PlutoJsonEscape(clip->id, id, sizeof(id));
     int n = snprintf(request, sizeof(request),
         "{\"command\":\"timeline_set_clip_property\",\"id\":\"%s\",\"path\":\"props.transform.speedRamp\",\"value\":[", id);
     if (!clear)
         for (int i = 0; i < gRampN && n > 0 && (size_t)n < sizeof(request) - 80; i++)
-            n += snprintf(request + n, sizeof(request) - (size_t)n, "%s{\"t\":%.5f,\"s\":%.4f}", i ? "," : "",
+            n += snprintf(request + n, sizeof(request) - (size_t)n, "%s{\"t\":%.9f,\"s\":%.4f}", i ? "," : "",
                           gRampPts[i][0], gRampPts[i][1]);
     n += snprintf(request + n, sizeof(request) - (size_t)n, "],\"at\":%.6f,\"live\":false}", gPlayhead);
     if (n <= 0 || (size_t)n >= sizeof(request)) return false;
@@ -115,9 +119,21 @@ static float RampPlayheadU(const TimelineClipUi *clip) {
 static int RampPointAtPlayhead(const TimelineClipUi *clip) {
     float dur = fmaxf(.001f, clip->duration);
     float u = RampPlayheadU(clip);
-    float tol = .5f / fmaxf(1.f, (float)gPreviewFps) / dur + .0005f;
+    float tol = .5f / fmaxf(1.f, (float)gPreviewFps) / dur;     /* exactly half a frame, whatever the clip length */
     for (int i = 0; i < gRampN; i++) if (fabsf(gRampPts[i][0] - u) <= tol) return i;
     return -1;
+}
+
+static void RampAddPointAt(TimelineClipUi *clip, float u) {
+    if (gRampN >= RAMP_MAX_PTS || u <= 0.f || u >= 1.f) return;
+    float s = RampRate(gRampPts, gRampN, u);        /* the curve is unchanged by the new point */
+    int pos = 0;
+    while (pos < gRampN && gRampPts[pos][0] < u) pos++;
+    memmove(&gRampPts[pos + 1], &gRampPts[pos], sizeof(float) * 2 * (size_t)(gRampN - pos));
+    gRampPts[pos][0] = u; gRampPts[pos][1] = s;
+    gRampN++;
+    gRampSel = pos;
+    RampCommit(clip, false);
 }
 
 /* + adds a point at the playhead; when the playhead is on one it becomes - and removes it. */
@@ -131,17 +147,7 @@ static void RampToggleAtPlayhead(TimelineClipUi *clip) {
         gRampN--;
         gRampSel = -1;
         RampCommit(clip, false);
-    } else {
-        if (gRampN >= RAMP_MAX_PTS) return;
-        float s = RampRate(gRampPts, gRampN, u);
-        int pos = 0;
-        while (pos < gRampN && gRampPts[pos][0] < u) pos++;
-        memmove(&gRampPts[pos + 1], &gRampPts[pos], sizeof(float) * 2 * (size_t)(gRampN - pos));
-        gRampPts[pos][0] = u; gRampPts[pos][1] = s;
-        gRampN++;
-        gRampSel = pos;
-        RampCommit(clip, false);
-    }
+    } else RampAddPointAt(clip, u);
 }
 
 static Rectangle RampBox(const char *name) {
@@ -157,6 +163,8 @@ static void SpeedRampLogic(void) {
     if (g.width < 60.f || g.height < 40.f) return;
     Rectangle pl = RampPlot(g);
     Vector2 m = GetMousePosition();
+    /* deep enough to land on a single frame: about 6 frames fill the graph at full zoom */
+    gRampMaxZoom = fmaxf(RAMP_MIN_ZOOM_CAP, clip->duration * fmaxf(1.f, (float)gPreviewFps) / 6.f);
     bool inGraph = CheckCollisionPointRec(m, g);
     float dur = fmaxf(.001f, clip->duration);
     float phU = RampPlayheadU(clip);
@@ -165,7 +173,7 @@ static void SpeedRampLogic(void) {
     /* wheel: zoom around the pointer; shift+wheel pans */
     if (inGraph && fabsf(gWheelDelta) > .001f && !gCtrlDown) {
         if (gShiftDown) { gRampView -= gWheelDelta * .08f / gRampZoom; RampClampView(); }
-        else RampSetZoom(gRampZoom * powf(1.2f, gWheelDelta), RampUAtX(pl, m.x));
+        else RampSetZoom(gRampZoom * powf(1.3f, gWheelDelta), RampUAtX(pl, m.x));
     }
     /* keep the playhead in view when it moves from the timeline */
     if (gRampZoom > 1.001f && !gRampScrub && !gRampZoomDrag && fabsf(phU - lastPhU) > 1e-5f && phU >= 0.f && phU <= 1.f) {
@@ -176,14 +184,16 @@ static void SpeedRampLogic(void) {
 
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         Rectangle zoomOut = RampBox("RampZoomOut"), zoomIn = RampBox("RampZoomIn"), zoomTrack = RampBox("RampZoomTrack");
-        Rectangle addBtn = RampBox("RampAdd"), resetBtn = RampBox("RampReset");
+        Rectangle addBtn = RampBox("RampAdd"), resetBtn = RampBox("RampReset"), handBtn = RampBox("RampHand");
         zoomTrack.y -= 8.f; zoomTrack.height += 16.f;
         float anchor = (phU >= gRampView && phU <= gRampView + 1.f / gRampZoom) ? phU : gRampView + .5f / gRampZoom;
-        if (CheckCollisionPointRec(m, zoomOut)) RampSetZoom(gRampZoom / 1.4f, anchor);
-        else if (CheckCollisionPointRec(m, zoomIn)) RampSetZoom(gRampZoom * 1.4f, anchor);
+        if (CheckCollisionPointRec(m, zoomOut)) RampSetZoom(gRampZoom / 2.f, anchor);
+        else if (CheckCollisionPointRec(m, zoomIn)) RampSetZoom(gRampZoom * 2.f, anchor);
         else if (CheckCollisionPointRec(m, zoomTrack)) gRampZoomDrag = true;
+        else if (CheckCollisionPointRec(m, handBtn)) gRampHand = !gRampHand;
         else if (CheckCollisionPointRec(m, addBtn)) RampToggleAtPlayhead(clip);
         else if (clip->speedRampCount >= 2 && CheckCollisionPointRec(m, resetBtn)) { RampCommit(clip, true); gRampSel = -1; }
+        else if (inGraph && gRampHand) { gRampPan = true; gRampPanButton = MOUSE_BUTTON_LEFT; gRampSel = -1; }
         else if (inGraph) {
             int hit = -1; float best = 15.f;
             for (int i = 0; i < gRampN; i++) {
@@ -191,9 +201,36 @@ static void SpeedRampLogic(void) {
                 float d = sqrtf(dx * dx + dy * dy);
                 if (d <= best) { best = d; hit = i; }
             }
-            if (hit >= 0) { gRampSel = hit; gRampDrag = hit; gRampDragMoved = false; }
-            else { gRampSel = -1; gRampScrub = true; }
+            if (hit >= 0) {
+                gRampSel = hit; gRampDrag = hit; gRampDragMoved = false;
+                gRampPointPx = (Vector2){RampXOf(pl, gRampPts[hit][0]), RampYOf(pl, gRampPts[hit][1])};
+            }
+            else {
+                static double lastGraphClick = -10.0; static Vector2 lastGraphPos;
+                double now = GetTime();
+                float u = Clampf(RampUAtX(pl, m.x), 0.f, 1.f);
+                bool dbl = now - lastGraphClick < .35 && fabsf(m.x - lastGraphPos.x) < 6.f && fabsf(m.y - lastGraphPos.y) < 6.f;
+                if (dbl) {
+                    float fps = fmaxf(1.f, (float)gPreviewFps);
+                    float tf = floorf((clip->start + u * dur) * fps + .5f) / fps;       /* snap to a frame */
+                    float uf = (tf - clip->start) / dur;
+                    bool taken = false;
+                    for (int i = 0; i < gRampN; i++) if (fabsf(gRampPts[i][0] - uf) < .25f / fps / dur) taken = true;
+                    if (!taken) RampAddPointAt(clip, uf);
+                    lastGraphClick = -10.0;
+                } else { lastGraphClick = now; lastGraphPos = m; }
+                gRampSel = -1; gRampScrub = true;
+            }
         }
+    }
+
+    if (inGraph && IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE)) { gRampPan = true; gRampPanButton = MOUSE_BUTTON_MIDDLE; }
+    if (gRampPan) {
+        gHand = true;
+        if (IsMouseButtonDown(gRampPanButton)) {
+            gRampView -= (m.x - gRampLastM.x) / (gRampZoom * pl.width);
+            RampClampView();
+        } else gRampPan = false;
     }
 
     if (gRampZoomDrag) {
@@ -201,18 +238,25 @@ static void SpeedRampLogic(void) {
             Rectangle zt = RampBox("RampZoomTrack");
             float t = Clampf((m.x - zt.x) / fmaxf(1.f, zt.width), 0.f, 1.f);
             float anchor = (phU >= gRampView && phU <= gRampView + 1.f / gRampZoom) ? phU : gRampView + .5f / gRampZoom;
-            RampSetZoom(expf(t * logf(RAMP_MAX_ZOOM)), anchor);
+            RampSetZoom(expf(t * logf(gRampMaxZoom)), anchor);
         } else gRampZoomDrag = false;
     }
 
     if (gRampDrag >= 0) {
         if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
             int i = gRampDrag;
-            float s = RampSpeedAtY(pl, m.y);
-            if (fabsf(RampYOf(pl, s) - RampYOf(pl, 1.f)) < 6.f) s = 1.f;     /* magnet to 1x */
+            /* Hold Shift for fine control: the point moves at 1/8 of the mouse speed. */
+            float k = gShiftDown ? .125f : 1.f;
+            gRampPointPx.x += (m.x - gRampLastM.x) * k;
+            gRampPointPx.y += (m.y - gRampLastM.y) * k;
+            gRampPointPx.y = Clampf(gRampPointPx.y, RampYOf(pl, RAMP_MAX_SPEED), RampYOf(pl, RAMP_MIN_SPEED));
+            float s = RampSpeedAtY(pl, gRampPointPx.y);
+            if (!gShiftDown && fabsf(RampYOf(pl, s) - RampYOf(pl, 1.f)) < 6.f) s = 1.f;     /* magnet to 1x */
             float t = gRampPts[i][0];
-            if (i > 0 && i < gRampN - 1)
-                t = Clampf(RampUAtX(pl, m.x), gRampPts[i - 1][0] + .002f, gRampPts[i + 1][0] - .002f);
+            if (i > 0 && i < gRampN - 1) {
+                float minGap = .5f / fmaxf(1.f, (float)gPreviewFps) / dur;               /* half a frame */
+                t = Clampf(RampUAtX(pl, gRampPointPx.x), gRampPts[i - 1][0] + minGap, gRampPts[i + 1][0] - minGap);
+            }
             if (fabsf(s - gRampPts[i][1]) > 1e-4f || fabsf(t - gRampPts[i][0]) > 1e-5f) gRampDragMoved = true;
             gRampPts[i][0] = t; gRampPts[i][1] = s;
         } else {
@@ -230,6 +274,7 @@ static void SpeedRampLogic(void) {
             gPlayhead = Clampf(t, 0.f, TimelineDuration());
         } else gRampScrub = false;
     }
+    gRampLastM = m;
 }
 
 static void SpeedRampPanel(void) {
@@ -256,7 +301,8 @@ static void SpeedRampPanel(void) {
                 CLAY(CLAY_ID("RampZoomTrack"), {.layout = {.sizing = {FIX(150), FIX(22)}}}) {}
                 CLAY(CLAY_ID("RampZoomIn"), {.layout = {.sizing = {FIX(22), FIX(22)}}}) {}
                 HSPACE
-                CLAY(CLAY_ID("RampReset"), {.layout = {.sizing = {FIX(64), FIX(32)}}}) {}
+                CLAY(CLAY_ID("RampHand"), {.layout = {.sizing = {FIX(36), FIX(32)}}}) {}
+                CLAY(CLAY_ID("RampReset"), {.layout = {.sizing = {FIX(34), FIX(32)}}}) {}
                 CLAY(CLAY_ID("RampAdd"), {.layout = {.sizing = {FIX(36), FIX(32)}}}) {}
             }
         }
@@ -316,6 +362,33 @@ static void DrawSpeedRamp(void) {
             TxtAt(0, "10x", g.x + 6.f, y10 - 18.f, 12.f, dim);
             TxtAt(0, "1x", g.x + 6.f, y1 - 18.f, 12.f, dim);
             TxtAt(0, "0.1x", g.x + 6.f, y01 + 3.f, 12.f, dim);
+            /* time ruler along the bottom: step chosen so labels stay ~80px apart */
+            {
+                float fps = fmaxf(1.f, (float)gPreviewFps);
+                float secPerPx = clip->duration / (pl.width * gRampZoom);
+                static const float steps[] = {0.f, .1f, .2f, .5f, 1.f, 2.f, 5.f, 10.f, 30.f, 60.f, 120.f, 300.f, 600.f};
+                float step = 600.f;
+                for (int si = 0; si < 13; si++) {
+                    float cand = si == 0 ? 1.f / fps : steps[si];
+                    if (cand / secPerPx >= 80.f) { step = cand; break; }
+                }
+                float t0 = RampUAtX(pl, g.x) * clip->duration, t1 = RampUAtX(pl, g.x + g.width) * clip->duration;
+                int n0 = (int)floorf(t0 / step), n1 = (int)ceilf(t1 / step);
+                if (n1 - n0 > 400) n1 = n0 + 400;
+                for (int n = n0; n <= n1; n++) {
+                    float tt = (float)n * step;
+                    if (tt < -1e-4f || tt > clip->duration + 1e-4f) continue;
+                    float x = RampXOf(pl, tt / clip->duration);
+                    DrawLineEx((Vector2){x, g.y + g.height - 16.f}, (Vector2){x, g.y + g.height}, 1.f, (Color){255, 255, 255, 60});
+                    char tl[24];
+                    float shown = tt;
+                    if (step >= 60.f) snprintf(tl, sizeof(tl), "%d:%02d", (int)(shown / 60.f), (int)fmodf(shown, 60.f));
+                    else if (step >= 1.f) snprintf(tl, sizeof(tl), "%.0fs", shown);
+                    else if (step > 1.f / fps + 1e-4f) snprintf(tl, sizeof(tl), "%.1fs", shown);
+                    else snprintf(tl, sizeof(tl), "%.2fs", shown);
+                    TxtAt(0, tl, x + 3.f, g.y + g.height - 17.f, 11.f, (Color){255, 255, 255, 105});
+                }
+            }
             /* curve */
             float prevX = 0.f, prevY = 0.f; bool havePrev = false;
             for (float x = pl.x; x <= pl.x + pl.width + .5f; x += 2.f) {
@@ -334,6 +407,13 @@ static void DrawSpeedRamp(void) {
                 DrawCircleV(c, 8.5f, (Color){8, 9, 11, 255});
                 DrawCircleV(c, 7.f, sel ? accent : white);
                 DrawCircleV(c, 4.2f, sel ? (Color){20, 36, 70, 255} : (Color){14, 15, 18, 255});
+            }
+            if (gRampSel >= 0 && gRampSel < gRampN) {
+                char pt[40];
+                snprintf(pt, sizeof(pt), "%.2fx", gRampPts[gRampSel][1]);
+                float px = RampXOf(pl, gRampPts[gRampSel][0]), py = RampYOf(pl, gRampPts[gRampSel][1]);
+                float tw = TxtW(0, pt, 12.f);
+                TxtAt(0, pt, Clampf(px - tw * .5f, g.x + 4.f, g.x + g.width - tw - 4.f), py + 12.f, 12.f, white);
             }
             /* the ramp playhead mirrors the timeline playhead exactly */
             float phU = RampPlayheadU(clip);
@@ -362,30 +442,39 @@ static void DrawSpeedRamp(void) {
     DrawIcon(I_ZOOM_OUT, (Rectangle){zo.x + 2.f, zo.y + 2.f, 18.f, 18.f}, CheckCollisionPointRec(m, zo) ? white : dim, 0.f);
     DrawIcon(I_ZOOM_IN, (Rectangle){zi.x + 2.f, zi.y + 2.f, 18.f, 18.f}, CheckCollisionPointRec(m, zi) ? white : dim, 0.f);
     float zy = zt.y + zt.height * .5f;
-    float zf = Clampf(logf(gRampZoom) / logf(RAMP_MAX_ZOOM), 0.f, 1.f);
+    float zf = Clampf(logf(gRampZoom) / logf(fmaxf(2.f, gRampMaxZoom)), 0.f, 1.f);
     DrawLineEx((Vector2){zt.x, zy}, (Vector2){zt.x + zt.width, zy}, 3.f, (Color){58, 60, 68, 255});
     DrawLineEx((Vector2){zt.x, zy}, (Vector2){zt.x + zt.width * zf, zy}, 3.f, (Color){170, 174, 184, 255});
     DrawCircleV((Vector2){zt.x + zt.width * zf, zy}, 6.5f, (Color){226, 228, 234, 255});
     if (CheckCollisionPointRec(m, zt) || gRampZoomDrag) gHand = true;
+    /* hand tool: drag the graph around while zoomed in (middle mouse works too) */
+    Rectangle hb = RampBox("RampHand");
+    bool overHand = CheckCollisionPointRec(m, hb);
+    if (overHand) gHand = true;
+    if (gRampHand) FillRR(hb, 9.f, (Color){46, 52, 70, 255});
+    else if (overHand) FillRR(hb, 9.f, (Color){34, 36, 43, 255});
+    DrawIcon(I_HAND, (Rectangle){hb.x + (hb.width - 18.f) * .5f, hb.y + (hb.height - 18.f) * .5f, 18.f, 18.f},
+             gRampHand ? accent : (overHand ? white : dim), 0.f);
+    if (gRampHand && CheckCollisionPointRec(m, g)) gHand = true;
+    /* reset: icon only, shown while a ramp exists */
     if (clip && clip->speedRampCount >= 2) {
         Rectangle rb = RampBox("RampReset");
         bool over = CheckCollisionPointRec(m, rb);
         if (over) gHand = true;
-        FillRR(rb, 9.f, over ? (Color){46, 48, 56, 255} : (Color){32, 33, 39, 255});
-        TxtAt(0, "Reset", rb.x + (rb.width - TxtW(0, "Reset", 13.f)) * .5f, rb.y + 7.f, 13.f, over ? white : dim);
+        if (over) FillRR(rb, 9.f, (Color){34, 36, 43, 255});
+        DrawIcon(I_RESET, (Rectangle){rb.x + (rb.width - 16.f) * .5f, rb.y + (rb.height - 16.f) * .5f, 16.f, 16.f},
+                 over ? white : dim, 0.f);
     }
-    /* + / - toggle: becomes a minus while the ramp playhead sits on a point */
+    /* + / - : no border, thin precise glyph; becomes a minus while the playhead sits on a point */
     Rectangle ab = RampBox("RampAdd");
     bool onPoint = clip && RampPointAtPlayhead(clip) >= 0;
     bool removable = onPoint && RampPointAtPlayhead(clip) > 0 && RampPointAtPlayhead(clip) < gRampN - 1;
     bool usable = clip && RampPlayheadU(clip) >= 0.f && RampPlayheadU(clip) <= 1.f && (!onPoint || removable);
     bool overAdd = usable && CheckCollisionPointRec(m, ab);
-    if (overAdd) gHand = true;
-    FillRR(ab, 9.f, overAdd ? (Color){54, 58, 70, 255} : (Color){36, 38, 45, 255});
-    StrokeRR(ab, 9.f, 1.f, (Color){62, 65, 75, 255});
-    Color glyph = usable ? white : (Color){90, 93, 102, 255};
-    Vector2 ac = {ab.x + ab.width * .5f, ab.y + ab.height * .5f};
-    DrawLineEx((Vector2){ac.x - 7.f, ac.y}, (Vector2){ac.x + 7.f, ac.y}, 2.2f, glyph);
-    if (!onPoint) DrawLineEx((Vector2){ac.x, ac.y - 7.f}, (Vector2){ac.x, ac.y + 7.f}, 2.2f, glyph);
+    if (overAdd) { gHand = true; FillRR(ab, 9.f, (Color){34, 36, 43, 255}); }
+    Color glyph = usable ? (overAdd ? white : (Color){214, 217, 224, 255}) : (Color){80, 83, 92, 255};
+    Vector2 ac = {roundf(ab.x + ab.width * .5f), roundf(ab.y + ab.height * .5f)};
+    DrawLineEx((Vector2){ac.x - 6.f, ac.y}, (Vector2){ac.x + 6.f, ac.y}, 1.6f, glyph);
+    if (!onPoint) DrawLineEx((Vector2){ac.x, ac.y - 6.f}, (Vector2){ac.x, ac.y + 6.f}, 1.6f, glyph);
     EndScissorMode();
 }
