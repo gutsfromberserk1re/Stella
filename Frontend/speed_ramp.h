@@ -278,6 +278,15 @@ static void SpeedRampLogic(void) {
 }
 
 static void SpeedRampPanel(void) {
+    /* Temporarily disabled: speed-ramp editing is not reliable enough to expose yet.
+       Keep the implementation below for a later pass, but hide the panel and clear
+       any in-progress interaction so a future re-enable starts from a clean state. */
+    gRampOpen = false;
+    gRampSlide = 0.f;
+    gRampScrub = gRampZoomDrag = gRampPan = false;
+    gRampDrag = -1;
+    return;
+
     gRampSlide = Anim(CLAY_ID("RampSlideAnim").id, gRampOpen ? 1.f : 0.f, 14.f);
     if (!gRampOpen && gRampSlide < .004f) gRampSlide = 0.f;
     SpeedRampLogic();
@@ -320,6 +329,9 @@ static void DrawRampDashedH(float x0, float x1, float y, Color c) {
 }
 
 static void DrawSpeedRamp(void) {
+    /* Keep the editor implementation intact while its UI is disabled. */
+    return;
+
     if (gRampSlide < .01f) return;
     Rectangle panel = RampBox("RampPanel");
     if (panel.width < 8.f) return;

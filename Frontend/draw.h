@@ -1961,21 +1961,30 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
     }
     if (gScisN > 0) { gScisN = 0; EndScissorMode(); }
     if (gMediaDropPreviewVisible && gMediaDropPreview.width > 0.f) {
-        Rectangle ghost = gMediaDropPreview;
-        bool audioGhost = gMediaDropPreviewClip >= 0
-            ? (gMediaDropPreviewClip < gTimelineClipCount && gTimelineClips[gMediaDropPreviewClip].track >= TIMELINE_MAX_VIDEO_TRACKS)
-            : (gMediaDropPreviewMedia >= 0 && gMediaDropPreviewMedia < gImportedCount && strcmp(gImported[gMediaDropPreviewMedia].kind, "audio") == 0);
-        int mediaIndex = gMediaDropPreviewClip >= 0 && gMediaDropPreviewClip < gTimelineClipCount
-            ? gTimelineClips[gMediaDropPreviewClip].mediaIndex : gMediaDropPreviewMedia;
-        if (audioGhost) GradRR(ghost, 6, (Color){7, 21, 43, 142}, (Color){8, 69, 94, 142});
-        else if (mediaIndex >= 0 && mediaIndex < gImportedCount && gImported[mediaIndex].thumbnail.id) {
-            Texture2D thumb = gImported[mediaIndex].thumbnail;
-            DrawTexturePro(thumb, (Rectangle){0, 0, (float)thumb.width, (float)thumb.height}, ghost,
-                           (Vector2){0, 0}, 0.f, (Color){255, 255, 255, 118});
-            FillRR(ghost, 6, (Color){14, 18, 28, 105});
-        } else GradRR(ghost, 6, (Color){92, 112, 166, 128}, (Color){53, 82, 139, 128});
-        FillRR(ghost, 6, (Color){255, 255, 255, 24});
-        StrokeRR(ghost, 6, 1.f, (Color){220, 226, 244, 130});
+        /* This overlay is drawn after Clay's scissor stack is closed, so apply
+           the timeline viewport clip explicitly; otherwise it paints over a
+           docked panel when the ghost extends past the timeline's right edge. */
+        Clay_BoundingBox viewportBox = Clay_GetElementData(CLAY_ID("TrackViewport")).boundingBox;
+        if (viewportBox.width > 0.f && viewportBox.height > 0.f) {
+            BeginScissorMode((int)viewportBox.x, (int)viewportBox.y,
+                             (int)viewportBox.width, (int)viewportBox.height);
+            Rectangle ghost = gMediaDropPreview;
+            bool audioGhost = gMediaDropPreviewClip >= 0
+                ? (gMediaDropPreviewClip < gTimelineClipCount && gTimelineClips[gMediaDropPreviewClip].track >= TIMELINE_MAX_VIDEO_TRACKS)
+                : (gMediaDropPreviewMedia >= 0 && gMediaDropPreviewMedia < gImportedCount && strcmp(gImported[gMediaDropPreviewMedia].kind, "audio") == 0);
+            int mediaIndex = gMediaDropPreviewClip >= 0 && gMediaDropPreviewClip < gTimelineClipCount
+                ? gTimelineClips[gMediaDropPreviewClip].mediaIndex : gMediaDropPreviewMedia;
+            if (audioGhost) GradRR(ghost, 6, (Color){7, 21, 43, 142}, (Color){8, 69, 94, 142});
+            else if (mediaIndex >= 0 && mediaIndex < gImportedCount && gImported[mediaIndex].thumbnail.id) {
+                Texture2D thumb = gImported[mediaIndex].thumbnail;
+                DrawTexturePro(thumb, (Rectangle){0, 0, (float)thumb.width, (float)thumb.height}, ghost,
+                               (Vector2){0, 0}, 0.f, (Color){255, 255, 255, 118});
+                FillRR(ghost, 6, (Color){14, 18, 28, 105});
+            } else GradRR(ghost, 6, (Color){92, 112, 166, 128}, (Color){53, 82, 139, 128});
+            FillRR(ghost, 6, (Color){255, 255, 255, 24});
+            StrokeRR(ghost, 6, 1.f, (Color){220, 226, 244, 130});
+            EndScissorMode();
+        }
     }
     /* Keyframe diamonds are an overlay pass so clip titles, thumbnails and
        other timeline content can never paint over them. */
