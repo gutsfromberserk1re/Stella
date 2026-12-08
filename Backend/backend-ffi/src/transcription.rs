@@ -325,12 +325,15 @@ fn decode_selected_audio(
                 &mut samples,
             )?;
 
-            if cursor >= selected_end {
+            if sample_rate != 0 && cursor >= selected_end {
                 break;
             }
         }
 
-        if cursor >= selected_end {
+        // `selected_end` is only known after the first decoded frame. Some
+        // decoders need several packets before producing output, so never
+        // treat "range not initialised yet" as "range already covered".
+        if sample_rate != 0 && cursor >= selected_end {
             break;
         }
 
@@ -369,6 +372,24 @@ fn decode_selected_audio(
         })?;
 
     while decoder.receive_frame(&mut decoded).is_ok() {
+        if sample_rate == 0 {
+            sample_rate = decoded.rate();
+
+            if sample_rate == 0 {
+                return Err(
+                    "Audio stream reported a zero sample rate".into(),
+                );
+            }
+
+            selected_start =
+                (source_offset * sample_rate as f64).round() as u64;
+
+            selected_end =
+                ((source_offset + source_duration)
+                    * sample_rate as f64)
+                    .round() as u64;
+        }
+
         append_frame_mono(
             &decoded,
             &mut cursor,
