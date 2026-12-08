@@ -507,14 +507,18 @@ static float TimelineSnapStart(float start, float duration, int targetTrack, int
 /* Mirrors Rust's shared video-storyline magnetic insertion. V1-V6 are one
    sequence; audio lanes remain independent. Existing cross-track overlaps are
    retained as intentional overlays while uncovered gaps are projected closed. */
-static bool TimelineSameMagneticLane(int a, int b) {
+static inline bool TimelineSameMagneticLane(int a, int b) {
     return (a >= 0 && a < TIMELINE_MAX_VIDEO_TRACKS &&
             b >= 0 && b < TIMELINE_MAX_VIDEO_TRACKS) || a == b;
 }
 
 static float TimelineMagneticStart(float start, float duration, int targetTrack, int movingIndex,
                                    const char *excludeGroup) {
-    (void)duration;
+    (void)duration; (void)movingIndex; (void)excludeGroup;
+    /* Magnetic placement is disabled: clips stay exactly where they are dropped
+       (the separate snap-to-edges toggle is unaffected). */
+    return fmaxf(0.f, start);
+#if 0
     if (targetTrack < 0 || targetTrack >= TIMELINE_MAX_VIDEO_TRACKS + TIMELINE_MAX_AUDIO_TRACKS)
         return fmaxf(0.f, start);
 
@@ -595,6 +599,7 @@ static float TimelineMagneticStart(float start, float duration, int targetTrack,
         }
     }
     return fmaxf(0.f, bestStart);
+#endif
 }
 
 static const char *TimelineTrackLabel(int track) {
