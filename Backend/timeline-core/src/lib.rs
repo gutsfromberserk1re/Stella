@@ -1852,6 +1852,7 @@ mod tests {
     #[test]
     fn deleting_a_video_clip_closes_the_shared_video_sequence() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         timeline.clips.push(video_clip("before", 0.0, 2.0));
         timeline.clips.push(video_clip("remove", 2.0, 3.0));
         timeline.clips.push(video_clip("same-lane-follower", 7.0, 2.0));
@@ -1904,6 +1905,7 @@ mod tests {
     #[test]
     fn adding_to_any_video_track_joins_the_shared_sequence() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         timeline.clips.push(video_clip("v1-first", 0.0, 3.0));
         let mut second = video_clip("v2-second", 3.0, 2.0);
         second.track = TrackId::V2;
@@ -1919,16 +1921,17 @@ mod tests {
     }
 
     #[test]
-    fn legacy_timeline_json_defaults_magnetic_mode_on() {
+    fn legacy_timeline_json_defaults_magnetic_mode_off() {
         let value = serde_json::json!({"clips": [], "durationSeconds": 60.0, "snapping": false});
         let timeline: Timeline = serde_json::from_value(value).unwrap();
         assert!(!timeline.snapping);
-        assert!(timeline.magnetic);
+        assert!(!timeline.magnetic, "magnetic editing is disabled by default");
     }
 
     #[test]
     fn magnetic_placement_is_independent_of_proximity_snapping_when_adding_video() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         timeline.clips.push(video_clip("one", 0.0, 2.0));
         timeline.snapping = false;
         let mut added_clip = video_clip("two", 5.37, 1.0);
@@ -1945,6 +1948,7 @@ mod tests {
     #[test]
     fn magnetic_placement_uses_the_shared_video_sequence_not_audio_splits() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         timeline.clips.push(video_clip("v1-left", 0.0, 3.0));
         timeline.clips.push(video_clip("v1-right", 3.0, 2.0));
         let mut upper = video_clip("v2-existing", 6.0, 2.0);
@@ -2001,6 +2005,7 @@ mod tests {
     #[test]
     fn first_media_on_an_empty_storyline_snaps_to_zero_immediately() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         timeline.snapping = false;
         let mut clip = video_clip("dropped", 25.0, 4.0);
         clip.extra.insert("keyframes".into(), serde_json::json!([
@@ -2016,6 +2021,7 @@ mod tests {
     #[test]
     fn legacy_head_gap_is_closed_when_new_media_is_added() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         timeline.snapping = false;
         timeline.clips.push(video_clip("old", 12.0, 3.0));
         timeline.add_clip(video_clip("new", 60.0, 2.0)).unwrap();
@@ -2028,6 +2034,7 @@ mod tests {
     #[test]
     fn distant_video_insertion_joins_the_end_of_the_shared_sequence() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         timeline.clips.push(video_clip("v1-left", 0.0, 3.0));
         timeline.clips.push(video_clip("v1-right", 3.0, 2.0));
         let mut added = video_clip("v2-at-pointer", 40.0, 1.0);
@@ -2041,6 +2048,7 @@ mod tests {
     #[test]
     fn magnetic_audio_tracks_are_independent_and_close_their_own_gaps() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         let mut first = video_clip("a1-first", 0.0, 2.0);
         first.track = TrackId::A1;
         first.extra.insert("kind".into(), serde_json::json!("audio"));
@@ -2085,6 +2093,7 @@ mod tests {
     #[test]
     fn moving_a_clip_compacts_both_the_vacated_and_destination_rows() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         let mut source_a = video_clip("v2-a", 0.0, 2.0);
         source_a.track = TrackId::V2;
         let mut moving = video_clip("v2-moving", 2.0, 2.0);
@@ -2152,6 +2161,7 @@ mod tests {
     #[test]
     fn title_insertion_joins_the_shared_video_sequence_on_v6() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         timeline.clips.push(video_clip("v1-a", 0.0, 4.0));
         let mut v6_a = video_clip("v6-a", 0.0, 2.0);
         v6_a.track = TrackId::V6;
@@ -2175,6 +2185,7 @@ mod tests {
     #[test]
     fn title_clips_are_placed_on_the_text_lane_without_jumping_to_another_track() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         let mut existing = video_clip("v6-existing", 0.0, 2.0);
         existing.track = TrackId::V6;
         timeline.clips.push(existing);
@@ -2253,6 +2264,7 @@ mod tests {
     #[test]
     fn adding_to_an_occupied_lane_ripples_that_lane_instead_of_changing_tracks() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         let mut first = video_clip("v2-first", 0.0, 2.0);
         first.track = TrackId::V2;
         timeline.clips.push(first);
@@ -2287,6 +2299,7 @@ mod tests {
     #[test]
     fn moving_with_magnet_on_closes_the_vacated_lane_gap_and_moves_follower_keyframes() {
         let mut timeline = Timeline::default();
+        timeline.magnetic = true; // magnetic editing is opt-in; this test covers that path
         timeline.clips.push(video_clip("one", 0.0, 2.0));
         let mut follower = video_clip("two", 2.0, 3.0);
         follower.extra.insert("keyframes".into(), serde_json::json!([
