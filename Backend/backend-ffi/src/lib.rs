@@ -2825,7 +2825,8 @@ fn dispatch(request: Value) -> Result<Value, String> {
             let mut validated = Timeline::new(restored.clips)
                 .map_err(|e| format!("Invalid recovery timeline: {e:?}"))?;
             validated.snapping = restored.snapping;
-            validated.magnetic = restored.magnetic;
+            // Magnetic editing is permanently off; ignore any saved value.
+            validated.magnetic = false;
             *timeline = validated;
             *backend.property_edit.lock().map_err(|_| "Property edit lock failed")? = None;
             backend.undo.lock().map_err(|_| "Undo history lock failed")?.clear();
@@ -2837,10 +2838,9 @@ fn dispatch(request: Value) -> Result<Value, String> {
             let clips: Vec<Clip> =
                 serde_json::from_value(request["clips"].clone()).map_err(|e| e.to_string())?;
             let snapping = timeline.snapping;
-            let magnetic = timeline.magnetic;
             *timeline = Timeline::new(clips).map_err(|e| format!("{e:?}"))?;
             timeline.snapping = snapping;
-            timeline.magnetic = magnetic;
+            timeline.magnetic = false;
             save_history(backend, before)?;
             serde_json::to_value(timeline.clone()).map_err(|e| e.to_string())
         }
