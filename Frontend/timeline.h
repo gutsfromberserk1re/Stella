@@ -2926,6 +2926,9 @@ static void Timeline(void) {
     gMediaDropPreviewVisible = false;
     gMediaDropPreviewClip = -1;
     gMediaDropPreviewMedia = -1;
+    /* Lanes exposed for a drag must not outlive it: with no clip or media
+       drag active, collapse any lanes that are empty again. */
+    if (gClipDragIndex < 0 && gMediaDragIndex < 0) gTimelinePendingVideoTrack = -1;
     TimelineRebuildVisibleVideoTracks();
     TimelineExpandVideoTracksForDrag();
     TimelineRebuildVisibleAudioTracks();
