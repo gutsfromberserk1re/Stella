@@ -3976,7 +3976,7 @@ static void DrawSubtitleTranscribePopup(void) {
 
     const int screenW = GetScreenWidth();
     const int screenH = GetScreenHeight();
-    const float scale = fminf(1.f, fminf((screenW - 32.f) / 560.f, (screenH - 32.f) / 420.f));
+    const float scale = fminf(1.2f, fminf((screenW - 32.f) / 560.f, (screenH - 32.f) / 420.f));
     const float s = fmaxf(.72f, scale);
     const float width = fminf(560.f * s, (float)screenW - 32.f);
     const float height = fminf(420.f * s, (float)screenH - 32.f);
@@ -4015,8 +4015,8 @@ static void DrawSubtitleTranscribePopup(void) {
 
     RightPanelTxtAt(0, "Generate subtitles", iconTile.x + 52.f * s, card.y + 23.f * s,
           20.f * fontScale, (Color){242, 242, 244, 255});
-    RightPanelTxtAt(0, "Choose a transcription quality · up to 30 minutes per clip",
-          iconTile.x + 52.f * s, card.y + 49.f * s, 11.5f * fontScale,
+    RightPanelTxtAt(0, "Choose quality · up to 30 minutes per clip",
+          iconTile.x + 52.f * s, card.y + 49.f * s, 12.5f * fontScale,
           (Color){154, 156, 165, 255});
 
     Rectangle closeRect = {card.x + width - pad - 34.f * s, card.y + 25.f * s,
@@ -4056,10 +4056,10 @@ static void DrawSubtitleTranscribePopup(void) {
                                  (unsigned char)(136.f + 66.f * emphasis),
                                  (unsigned char)(145.f + 76.f * emphasis), 255};
         RightPanelTxtAt(0, tierNames[i], segment.x + 10.f * s, segment.y + 11.f * s,
-              15.f * fontScale / 1.20f, labelColor);
+              14.f * fontScale, labelColor);
         const char *tag = active ? "SELECTED" : tierTags[i];
         RightPanelTxtAt(0, tag, segment.x + 10.f * s, segment.y + 34.f * s,
-              10.2f * fontScale / 1.20f, tagColor);
+              9.5f * fontScale, tagColor);
         if (!transcribing && (IsMouseButtonPressed)(MOUSE_BUTTON_LEFT) && hover)
             gSubtitleSelectedTier = i;
     }
@@ -4073,7 +4073,7 @@ static void DrawSubtitleTranscribePopup(void) {
         (gSubtitleSourceLabel[0] ? gSubtitleSourceLabel : "Timeline clip") : "No audio clip selected";
     char fittedSource[512];
     PlutoWhisperFitLabel(fittedSource, sizeof(fittedSource), sourceName,
-                         innerW - 148.f * s, 12.5f * fontScale);
+                         innerW - 148.f * s, 13.5f * fontScale);
 
     Rectangle info = {card.x + pad, card.y + 156.f * s, innerW, 126.f * s};
     FillRR(info, 14.f * s, (Color){26, 27, 32, 255});
@@ -4088,10 +4088,10 @@ static void DrawSubtitleTranscribePopup(void) {
                        (Vector2){info.x + info.width - 1.f * s, rowY},
                        1.f * s, (Color){35, 36, 42, 255});
         RightPanelTxtAt(0, labels[row], info.x + 14.f * s, rowY + 13.f * s,
-              12.f * fontScale, (Color){154, 156, 165, 255});
-        float valueWidth = RightPanelTxtW(0, values[row], 12.5f * fontScale);
+              13.f * fontScale, (Color){154, 156, 165, 255});
+        float valueWidth = RightPanelTxtW(0, values[row], 13.5f * fontScale);
         RightPanelTxtAt(0, values[row], info.x + info.width - 14.f * s - valueWidth,
-              rowY + 12.5f * s, 12.5f * fontScale,
+              rowY + 12.f * s, 13.5f * fontScale,
               (Color){236, 236, 240, 255});
     }
 
@@ -4129,9 +4129,9 @@ static void DrawSubtitleTranscribePopup(void) {
                 4.f * s, statusColor);
     char fittedStatus[320];
     PlutoWhisperFitLabel(fittedStatus, sizeof(fittedStatus), status,
-                         innerW - 26.f * s, 11.f * fontScale);
+                         innerW - 26.f * s, 12.5f * fontScale);
     RightPanelTxtAt(0, fittedStatus, card.x + pad + 18.f * s, statusY + 1.f * s,
-          11.f * fontScale, statusColor);
+          12.5f * fontScale, statusColor);
 
     if (busy) {
         float progress = transcribing ? gSubtitleTranscriptionProgress : model->progress;
@@ -4150,10 +4150,10 @@ static void DrawSubtitleTranscribePopup(void) {
            cancelHover ? (Color){27, 28, 33, 255} : (Color){22, 23, 27, 255});
     StrokeRR(cancelRect, 11.f * s, 1.f * s, (Color){42, 43, 50, 255});
     const char *cancelLabel = "Cancel";
-    float cancelTextW = RightPanelTxtW(0, cancelLabel, 13.f * fontScale);
+    float cancelTextW = RightPanelTxtW(0, cancelLabel, 14.5f * fontScale);
     RightPanelTxtAt(0, cancelLabel,
           cancelRect.x + (cancelRect.width - cancelTextW) * .5f,
-          cancelRect.y + 14.f * s, 13.f * fontScale,
+          cancelRect.y + 13.f * s, 14.5f * fontScale,
           (Color){201, 202, 208, 255});
 
     Rectangle action = {cancelRect.x + cancelRect.width + 10.f * s, footerY,
@@ -4179,10 +4179,10 @@ static void DrawSubtitleTranscribePopup(void) {
     else
         snprintf(actionText, sizeof(actionText), "Download %s model · %s", tierNames[tier], modelSizes[tier]);
 
-    float actionTextSize = 13.f * fontScale;
+    float actionTextSize = 14.5f * fontScale;
     float actionTextW = RightPanelTxtW(0, actionText, actionTextSize);
     RightPanelTxtAt(0, actionText, action.x + (action.width - actionTextW) * .5f,
-          action.y + 14.f * s, actionTextSize,
+          action.y + 13.f * s, actionTextSize,
           actionEnabled ? (Color){242, 242, 244, 255} : (Color){133, 136, 145, 255});
 
     if ((IsMouseButtonPressed)(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, cancelRect)) {
