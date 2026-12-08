@@ -771,10 +771,6 @@ static void DrawWavePeaks(const WavePeaks *w, Rectangle band, float srcStart, fl
 /* The custom icon sheen temporarily narrows the active scissor. Keep the
    renderer's enclosing Clay clip in scope so the highlight never escapes a panel. */
 static Rectangle gScis[16];
-/* Clay element id owning each stack entry (0 = custom PushDrawScissor entry).
-   Lets RenderUI ignore SCISSOR_END commands whose START was culled/skipped
-   instead of popping an unrelated enclosing clip (e.g. the inspector viewport). */
-static uint32_t gScisId[16];
 static int gScisN;
 static void ApplyScissor(void);
 
@@ -791,7 +787,6 @@ static bool PushDrawScissor(Rectangle clip) {
         x1 = fminf(x1, parent.x + parent.width);
         y1 = fminf(y1, parent.y + parent.height);
     }
-    gScisId[gScisN] = 0;
     gScis[gScisN++] = (Rectangle){x0, y0, fmaxf(0.f, x1 - x0), fmaxf(0.f, y1 - y0)};
     ApplyScissor();
     return true;
@@ -1949,24 +1944,14 @@ static void RenderUI(Clay_RenderCommandArray cmds) {
                 x1 = fminf(x1, p.x + p.width); y1 = fminf(y1, p.y + p.height);
             }
             Rectangle n = {x0, y0, fmaxf(0.f, x1 - x0), fmaxf(0.f, y1 - y0)};
-            if (gScisN < 16) { gScisId[gScisN] = rc->id; gScis[gScisN++] = n; }
+            if (gScisN < 16) gScis[gScisN++] = n;
             ApplyScissor();
         } break;
-        case CLAY_RENDER_COMMAND_TYPE_SCISSOR_END: {
-            /* Pop only the entry that this END belongs to. If its START was
-               never pushed (culled off-screen, or stack full) leave the
-               enclosing clips alone; popping here is what made scrolled
-               content escape the inspector panel. */
-            int match = -1;
-            for (int k = gScisN - 1; k >= 0; k--) {
-                if (gScisId[k] == rc->id && rc->id != 0) { match = k; break; }
-            }
-            if (match >= 0) {
-                gScisN = match;
-                EndScissorMode();
-                ApplyScissor();
-            }
-        } break;
+        case CLAY_RENDER_COMMAND_TYPE_SCISSOR_END:
+            if (gScisN > 0) gScisN--;
+            EndScissorMode();
+            ApplyScissor();
+            break;
         case CLAY_RENDER_COMMAND_TYPE_CUSTOM: {
             Cust *cu = (Cust *)rc->renderData.custom.customData;
             if (cu) DrawCustom(cu, r);
