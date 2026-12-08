@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 const MIN_TIMELINE_SECONDS: f64 = 60.0;
 const EPSILON: f64 = 1e-7;
 
-fn default_true() -> bool { true }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum TrackId {
@@ -104,7 +103,9 @@ pub struct Timeline {
     pub clips: Vec<Clip>,
     pub duration_seconds: f64,
     pub snapping: bool,
-    #[serde(default = "default_true")]
+    /* Magnetic ripple/gap-closing editing is disabled. The field is kept so
+       older project/recovery files still deserialize, but it is always false. */
+    #[serde(default)]
     pub magnetic: bool,
 }
 
@@ -114,7 +115,7 @@ impl Default for Timeline {
             clips: Vec::new(),
             duration_seconds: MIN_TIMELINE_SECONDS,
             snapping: true,
-            magnetic: true,
+            magnetic: false,
         }
     }
 }
